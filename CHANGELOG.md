@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-11-28
+
+### Added
+
+- **Confirmation before quitting with unsaved changes** (VERM-123). Quitting while an editor holds
+  changes you have not saved — Settings, **+ Add projects**, a workspace's AI credential, master
+  plan or prerequisites, or the Jira projects picker — asks **Save and quit**, **Quit without
+  saving** or **Cancel**, and lists what is unsaved. **Save and quit** quits only once every save
+  has succeeded; a failed save keeps the editor open with your changes so you can try again.
+  Quitting also waits for saves already under way, and if the workspace layout and board settings
+  cannot be written to YouTrack, Vermilian says so before it exits.
+- **Closing the window on macOS stays separate from quitting** (VERM-123). Closing the window with
+  unsaved changes asks **Save and close**, **Close without saving** or **Cancel**, and the window
+  finishes any pending workspace save before it goes; Vermilian keeps running. If a later quit, with no window open, cannot save, a system dialog
+  offers **Try again**, **Quit without saving** or **Cancel**.
+
+### Fixed
+
+- **Vermilian opens on the workspace you last chose** (VERM-123). If the workspace list was briefly
+  incomplete at start-up, as on the first launch after upgrading from 1.7.0 to 1.8.0, Vermilian
+  opened on another workspace and the next click saved that one as your choice. It now treats such
+  a start-up answer as provisional: it checks again every 5 seconds for up to a minute, switches to
+  your saved workspace as soon as it is listed, and never overwrites your saved choice in the
+  meantime. When the saved workspace is missing, the log records the workspace IDs involved, never
+  their names.
+
 ## [1.8.0] - 2026-11-27
 
 ### Changed
@@ -1119,7 +1145,8 @@ First public release. Vermilian is feature-complete against its specification.
   warns on first launch; the Homebrew Cask clears the quarantine flag, or run
   `xattr -dr com.apple.quarantine /Applications/Vermilian.app` for the manual `.dmg`.
 
-[Unreleased]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/kevinpinscoe/vermilian/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/kevinpinscoe/vermilian/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/kevinpinscoe/vermilian/releases/tag/v1.6.0

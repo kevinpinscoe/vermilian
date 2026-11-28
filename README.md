@@ -18,7 +18,7 @@ Vermilian also features a fully functional Kanban board for quick task review.
 
 ## Status
 
-**v1.8.0 — current release.** Vermilian is feature-complete against its specification and
+**v1.8.1 — current release.** Vermilian is feature-complete against its specification and
 available from [GitHub Releases](https://github.com/kevinpinscoe/vermilian/releases) and package
 managers (see [Installation](#installation)). See the [changelog](CHANGELOG.md) for what changed in
 each release.
@@ -31,7 +31,8 @@ each release.
   search scoped to the active project (or the whole workspace when no project is selected) that
   follows the workspace's backend, so a Jira workspace searches its own Jira projects; the task detail panel with inline field editing; the full Pomodoro focus
   timer (state machine, focus-mode lock, quit protection, crash-recovery checkpointing, and an
-  automatic YouTrack worklog on stop); the AI and daily stand-up flows; layered credential storage
+  automatic YouTrack worklog on stop); a **Save and quit / Quit without saving / Cancel**
+  confirmation when you quit with unsaved edits (on macOS, closing the window asks separately); the AI and daily stand-up flows; layered credential storage
   (shell command, file, OS keychain, or OpenBao) that never writes a secret as plain text (Settings refuses the save when the keychain cannot
   encrypt, and offers **Encrypt now** for plain-text copies left by older versions);
   cross-machine workspace/project sync via a YouTrack Knowledge Base Article (self-healing against
