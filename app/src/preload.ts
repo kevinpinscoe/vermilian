@@ -13,6 +13,7 @@ import {
   type TestYouTrackArgs,
   type TestClaudeArgs,
   type TestJiraArgs,
+  type ContowerWorkArgs,
   type GetWorklogTypesArgs,
   type GetIssuesArgs,
   type SearchIssuesArgs,
@@ -72,6 +73,8 @@ const api: VermilianAPI = {
   saveJiraProfile: (profile: Partial<JiraProfile>) => ipcRenderer.invoke(IPC.saveJiraProfile, profile),
   saveJiraToken: (token: string) => ipcRenderer.invoke(IPC.saveJiraToken, token),
   testJira: (args: TestJiraArgs) => ipcRenderer.invoke(IPC.testJira, args),
+  contowerHealth: (args?: { socketPath: string }) => ipcRenderer.invoke(IPC.contowerHealth, args),
+  contowerWork: (args: ContowerWorkArgs) => ipcRenderer.invoke(IPC.contowerWork, args),
   listMyJiraIssues: () => ipcRenderer.invoke(IPC.listMyJiraIssues),
   aiCreateTask: (args: AiCreateTaskArgs) => ipcRenderer.invoke(IPC.aiCreateTask, args),
   standupGenerate: (args: StandupGenerateArgs) => ipcRenderer.invoke(IPC.standupGenerate, args),
@@ -169,6 +172,7 @@ const api: VermilianAPI = {
     ? {
         debugGetProcessLaunches: () => ipcRenderer.invoke('e2e:getProcessLaunches'),
         debugGetRequiredTokenReads: () => ipcRenderer.invoke('e2e:getRequiredTokenReads'),
+        debugGetContowerCalls: () => ipcRenderer.invoke('e2e:getContowerCalls'),
       }
     : {}),
   debugRenameProject: (shortName: string, name: string) => ipcRenderer.invoke('e2e:renameProject', shortName, name),

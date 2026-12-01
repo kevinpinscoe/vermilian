@@ -133,6 +133,8 @@ import * as articleConfig from './services/articleConfig';
 import { getActiveWorkspaceMasterPlan, getMasterPlanState } from './services/masterPlan';
 import type { MasterPlanState } from '../shared/masterPlan';
 import * as jiraProfile from './services/jiraProfile';
+import { createContowerClient, type ContowerWorkspaceTarget } from './services/contowerClient';
+import os from 'node:os';
 import * as workspaceArticles from './services/workspaceArticles';
 import type { WorkspaceArticleClient } from './services/workspaceArticles';
 import { youtrackStorageActivationClient, youtrackWorkspaceArticleClient, youtrackWorkspaceMigrationClient } from './api/workspaceArticleClient';
@@ -435,6 +437,8 @@ function notifySyncStatus(status: ConfigSyncStatus): void {
 }
 
 export function registerIpc(): void {
+  // VERM-126: ConTower client calls received, for the e2e boundary test.
+  let contowerCalls = 0;
   // Broadcast config-sync lifecycle events to every open renderer window so it
   // can surface toasts / banners (write failures, conflicts, version mismatch).
   articleConfig.setStatusNotifier(notifySyncStatus);
@@ -1358,6 +1362,7 @@ export function registerIpc(): void {
     if (__VERMILIAN_E2E_BUILD__) {
       ipcMain.handle('e2e:getProcessLaunches', () => e2eProcessLaunches());
       ipcMain.handle('e2e:getRequiredTokenReads', () => fakeYouTrackForE2E.requiredTokenReadsForTests());
+      ipcMain.handle('e2e:getContowerCalls', () => contowerCalls);
     }
     ipcMain.handle('e2e:renameProject', (_e, shortName: string, name: string): boolean => fakeYouTrackForE2E.renameProjectForTests(shortName, name));
     ipcMain.handle('e2e:setUnreadableIssues', (_e, keys: string[]) => fakeYouTrackForE2E.setUnreadableIssuesForTests(Array.isArray(keys) ? keys : []));
@@ -2456,6 +2461,37 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.runwayItemsMoveToNumber, (_e, args) => runwayItems.moveToNumber(args));
   ipcMain.handle(IPC.runwayItemsMoveUp, (_e, args) => runwayItems.moveUp(args));
   ipcMain.handle(IPC.runwayItemsMoveDown, (_e, args) => runwayItems.moveDown(args));
+
+  // Work in ConTower (VERM-126): the optional ConTower API client. The
+  // workspace's tracker and instance are resolved here from its configuration
+  // (rules in services/contowerClient.ts, unit-tested there). Only these two
+  // handlers reach it; no Runway, sort or import handler does (VERM-106).
+  async function contowerWorkspace(workspaceId: string): Promise<ContowerWorkspaceTarget> {
+    if (workspaceStorageMode() === 'per-workspace') {
+      const doc = await perWorkspaceDocument(workspaceId);
+      if (!doc) return null;
+      return doc.backend.kind === 'jira'
+        ? { kind: 'jira', cloudId: doc.backend.cloudId }
+        : { kind: 'youtrack', serverUrl: doc.backend.serverUrl };
+    }
+    const legacy = await loadLegacyWorkspaceConfig();
+    if (!legacy?.workspaces.some((w) => w.id === workspaceId)) return null;
+    return { kind: 'youtrack', serverUrl: (await readConfig()).youtrackUrl };
+  }
+  const contower = createContowerClient({
+    config: async () => (await readConfig()).contower,
+    platform: process.platform,
+    env: process.env,
+    homedir: os.homedir(),
+    uid: typeof process.getuid === 'function' ? process.getuid() : null,
+    appVersion: app.getVersion(),
+    resolveWorkspace: contowerWorkspace,
+    onCall: () => {
+      contowerCalls += 1;
+    },
+  });
+  ipcMain.handle(IPC.contowerHealth, (_e, args) => contower.health(args));
+  ipcMain.handle(IPC.contowerWork, (_e, args) => contower.work(args));
 
   // Runway tickets' tracker data (VERM-84), read on the workspace's own
   // connection only:

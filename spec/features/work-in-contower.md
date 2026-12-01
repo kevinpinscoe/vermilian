@@ -37,7 +37,8 @@ ConTower serves a local **HTTP API on an owner-only Unix domain socket**:
 - bodies are JSON, at most 16 KiB each way;
 - default socket paths are Linux `$XDG_RUNTIME_DIR/contower/api.sock` (falling back to
   `~/.local/state/contower/api.sock`) and macOS `~/Library/Application Support/ConTower/api.sock`.
-  Vermilian's setting holds the path, prefilled with that default.
+  Vermilian's setting (Settings → ConTower, off by default) holds the path; empty means that
+  default, and **Test connection** probes `/v1/health` on the path being edited (VERM-126).
 
 Vermilian's main process makes the call with Node's `http` client over the socket. It starts no
 child process for this feature, so the child-process boundary test is unchanged. Before

@@ -98,6 +98,27 @@ export interface AppConfig {
   // workspace only. An older app-config.json may still carry it; it is
   // read with the rest of the file and ignored.
   standupWindow: StandupWindow;
+  // Work in ConTower (VERM-126, epic VERM-124): this host's optional ConTower
+  // connection. Off by default; an empty socketPath means the platform default
+  // (main/services/contowerClient.ts). Never a credential.
+  contower: ContowerConfig;
+}
+
+export interface ContowerConfig {
+  enabled: boolean;
+  socketPath: string;
+}
+
+export const DEFAULT_CONTOWER_CONFIG: ContowerConfig = { enabled: false, socketPath: '' };
+
+// Keeps only a well-formed ContowerConfig; anything else is the default.
+export function sanitiseContowerConfig(value: unknown): ContowerConfig {
+  if (typeof value !== 'object' || value === null) return { ...DEFAULT_CONTOWER_CONFIG };
+  const v = value as Record<string, unknown>;
+  return {
+    enabled: v.enabled === true,
+    socketPath: typeof v.socketPath === 'string' ? v.socketPath.trim() : '',
+  };
 }
 
 // Defaults follow ADR-0006 (Claude model defaults) and task-timer.md / settings.md.
@@ -125,4 +146,5 @@ export const DEFAULT_CONFIG: AppConfig = {
   dailyNotesFolder: '',
   theme: 'light',
   standupWindow: '48h',
+  contower: { ...DEFAULT_CONTOWER_CONFIG },
 };

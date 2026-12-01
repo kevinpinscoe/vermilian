@@ -21,6 +21,7 @@ import { AISection } from './sections/AISection';
 import { JiraSection } from './sections/JiraSection';
 import { TimerPomodoroSection } from './sections/TimerPomodoroSection';
 import { DailyNotesSection } from './sections/DailyNotesSection';
+import { ContowerSection } from './sections/ContowerSection';
 import { DefaultAssigneeSection } from './sections/DefaultAssigneeSection';
 import { withDefaultAssignee } from '../project-board/defaultAssignee';
 import { AppearanceSection } from './sections/AppearanceSection';
@@ -59,6 +60,8 @@ function draftFromConfig(c: AppConfig): SettingsDraft {
     osNotifications: c.osNotifications,
     defaultWorklogType: c.defaultWorklogType,
     dailyNotesFolder: c.dailyNotesFolder,
+    contowerEnabled: c.contower.enabled,
+    contowerSocketPath: c.contower.socketPath,
   };
 }
 
@@ -238,6 +241,7 @@ export function SettingsView({ canCancel, onClose }: Props) {
         osNotifications: draft.osNotifications,
         defaultWorklogType: draft.defaultWorklogType,
         dailyNotesFolder: draft.dailyNotesFolder,
+        contower: { enabled: draft.contowerEnabled, socketPath: draft.contowerSocketPath.trim() },
         ...(assigneeDraft !== null && assigneeWorkspaceId
           ? { defaultAssignees: withDefaultAssignee(config?.defaultAssignees ?? {}, assigneeWorkspaceId, assigneeDraft) }
           : {}),
@@ -395,6 +399,7 @@ export function SettingsView({ canCancel, onClose }: Props) {
         <JiraSection draft={draft} update={update} hasToken={cred.hasJiraToken} onTest={testJira} test={jiraTest} />
         <TimerPomodoroSection draft={draft} update={update} worklogTypes={worklogTypes} />
         <DailyNotesSection draft={draft} update={update} />
+        <ContowerSection draft={draft} update={update} />
         {canCancel && assigneeWorkspaceId && (
           <DefaultAssigneeSection
             workspaceId={assigneeWorkspaceId}

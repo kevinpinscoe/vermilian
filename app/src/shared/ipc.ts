@@ -3,6 +3,7 @@
 // `window.vermilian` (exposed by preload through contextBridge).
 
 import type { AppConfig } from './config';
+import type { HandoffChoice, HandoffOutcome, UnavailableReason } from './contowerHandoff';
 import type { QuitChoice, UnsavedQuitRequest, UnsavedState } from './quitGuard';
 import type { BoardIssue, VermilianConfig, YouTrackProject } from './workspace';
 import type { MasterPlanState, Outcome } from './masterPlan';
@@ -181,7 +182,34 @@ export const IPC = {
   // includeResolved: false) can't answer; every other section is derived
   // client-side from that same board cache (see renderer/features/daily-review).
   dailyReviewGet: 'priorityDesk:dailyReviewGet',
+  // Work in ConTower (VERM-126): the optional ConTower API client. Only an
+  // explicit request reaches these; no Runway, sort or import handler does.
+  contowerHealth: 'contower:health',
+  contowerWork: 'contower:work',
 } as const;
+
+// Work in ConTower (VERM-126). The renderer names the workspace and the issue;
+// the main process takes the tracker and instance (YouTrack server URL or Jira
+// cloudId) from that workspace's configuration, never from the renderer.
+export interface ContowerWorkArgs {
+  workspaceId: string;
+  issue: {
+    /** YouTrack entity ID (`2-45`) or Jira numeric issue ID. */
+    nativeId: string;
+    /** Readable key, display only. */
+    key: string;
+    summary?: string;
+    url?: string;
+  };
+  /** One UUID per click; a retry of the same click reuses it. */
+  requestId: string;
+  followsRequestId?: string;
+  choice?: HandoffChoice;
+}
+
+export type ContowerHealthResult =
+  | { ok: true; appVersion: string; socketPath: string }
+  | { ok: false; reason: UnavailableReason; message: string; socketPath: string };
 
 export interface CredentialStatus {
   hasYouTrackToken: boolean;
@@ -871,6 +899,10 @@ export interface VermilianAPI {
   saveJiraProfile(profile: Partial<JiraProfile>): Promise<SaveJiraProfileResult>;
   saveJiraToken(token: string): Promise<SaveSecretResult>;
   testJira(args: TestJiraArgs): Promise<TestJiraResult>;
+  /** Work in ConTower (VERM-126): probe /v1/health — the saved setting, or (Settings' Test) the path given. */
+  contowerHealth(args?: { socketPath: string }): Promise<ContowerHealthResult>;
+  /** Work in ConTower (VERM-126): send one work request; never throws. */
+  contowerWork(args: ContowerWorkArgs): Promise<HandoffOutcome>;
   listMyJiraIssues(): Promise<ListJiraIssuesResult>;
   aiCreateTask(args: AiCreateTaskArgs): Promise<AiCreateTaskResult>;
   standupGenerate(args: StandupGenerateArgs): Promise<StandupGenerateResult>;
@@ -1011,6 +1043,8 @@ export interface VermilianAPI {
   // the fake accepted with the token VERMILIAN_E2E_YT_REQUIRE_TOKEN names.
   debugGetProcessLaunches?(): Promise<Array<{ seq: number; kind: string; program: string; sha256: string }>>;
   debugGetRequiredTokenReads?(): Promise<number>;
+  /** VERM-126 (e2e build only): how many ConTower client calls the main process received. */
+  debugGetContowerCalls?(): Promise<number>;
   // e2e-only (VERM-120): rename a fake YouTrack project while the app runs.
   debugRenameProject?(shortName: string, name: string): Promise<boolean>;
   // e2e-only (VERM-105): the fake YouTrack's keys whose reads fail with 404.
