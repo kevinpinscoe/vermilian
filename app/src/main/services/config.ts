@@ -4,7 +4,7 @@
 import { app } from 'electron';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { AppConfig, DEFAULT_CONFIG } from '../../shared/config';
+import { AppConfig, DEFAULT_CONFIG, sanitiseContowerConfig } from '../../shared/config';
 import { sanitiseCredentialSources } from '../../shared/credentialRefs';
 import { sanitiseOpenBaoScopes } from '../../shared/openbao';
 import { sanitiseRunwaySorts } from '../../shared/runwaySort';
@@ -29,6 +29,7 @@ function merge(partial: Partial<AppConfig>): AppConfig {
     defaultAssignees: stringEntries(partial.defaultAssignees),
     allTasksSorts: sanitiseRunwaySorts(partial.allTasksSorts),
     kanbanSorts: sanitiseRunwaySorts(partial.kanbanSorts),
+    contower: sanitiseContowerConfig(partial.contower),
   };
 }
 

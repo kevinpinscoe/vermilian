@@ -25,6 +25,9 @@ export interface SettingsDraft {
   osNotifications: boolean;
   defaultWorklogType: string;
   dailyNotesFolder: string;
+  // Work in ConTower (VERM-126), this host only.
+  contowerEnabled: boolean;
+  contowerSocketPath: string;
 }
 
 export type UpdateDraft = (patch: Partial<SettingsDraft>) => void;

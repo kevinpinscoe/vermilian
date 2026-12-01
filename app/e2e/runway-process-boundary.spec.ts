@@ -267,5 +267,7 @@ test.describe('Runway, sort and import start no agent, send nothing to tmux and 
     expect(all.length).toBeGreaterThan(0);
     expect(all.filter((l) => l.kind === 'openPath' || l.kind === 'openExternal')).toEqual([]);
     expect(all.filter((l) => /claude|tmux|contower/i.test(l.program))).toEqual([]);
+    // VERM-126: and no Runway, sort or import handler reached the ConTower client.
+    expect(await page.evaluate(async () => (await window.vermilian.debugGetContowerCalls?.()) ?? -1)).toBe(0);
   });
 });
