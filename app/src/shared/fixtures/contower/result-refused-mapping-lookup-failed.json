@@ -1,0 +1,12 @@
+{
+  "contract": "vermilian-contower",
+  "version": 1,
+  "requestId": "00000000-0000-4000-8000-000000000005",
+  "completedAt": "2026-12-01T15:00:01Z",
+  "host": "workstation.example.test",
+  "outcome": "refused",
+  "reason": {
+    "code": "mapping-lookup-failed",
+    "message": "Could not resolve PLAT-7 on the configured Jira site; no lane was allocated."
+  }
+}

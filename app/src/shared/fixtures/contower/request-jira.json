@@ -1,0 +1,18 @@
+{
+  "contract": "vermilian-contower",
+  "version": 1,
+  "requestId": "00000000-0000-4000-8000-000000000002",
+  "createdAt": "2026-12-01T15:00:00Z",
+  "ticket": {
+    "tracker": "jira",
+    "instance": "0b9e7c1a-5d3f-4e2a-9c61-7f0a2b3c4d5e",
+    "nativeId": "10042",
+    "key": "PLAT-7",
+    "summary": "Synthetic platform ticket",
+    "url": "https://example.atlassian.net/browse/PLAT-7"
+  },
+  "client": {
+    "app": "vermilian",
+    "version": "1.9.0"
+  }
+}
