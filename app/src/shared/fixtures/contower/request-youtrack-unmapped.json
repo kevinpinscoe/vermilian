@@ -1,0 +1,17 @@
+{
+  "contract": "vermilian-contower",
+  "version": 1,
+  "requestId": "00000000-0000-4000-8000-000000000006",
+  "createdAt": "2026-12-01T15:00:00Z",
+  "ticket": {
+    "tracker": "youtrack",
+    "instance": "https://youtrack.example.test",
+    "nativeId": "2-47",
+    "key": "OPS-4",
+    "summary": "YouTrack ticket with an empty Ticket field"
+  },
+  "client": {
+    "app": "vermilian",
+    "version": "1.9.0"
+  }
+}

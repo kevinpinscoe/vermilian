@@ -1,0 +1,15 @@
+{
+  "contract": "vermilian-contower",
+  "version": 1,
+  "requestId": "00000000-0000-4000-8000-000000000001",
+  "completedAt": "2026-12-01T15:00:01Z",
+  "host": "workstation.example.test",
+  "outcome": "focused",
+  "lane": {
+    "laneId": "srv-a#4242#1764600000|@7",
+    "laneName": "READ-12"
+  },
+  "match": {
+    "via": "identity"
+  }
+}

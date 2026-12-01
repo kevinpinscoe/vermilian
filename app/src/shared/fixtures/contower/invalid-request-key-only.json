@@ -1,0 +1,14 @@
+{
+  "contract": "vermilian-contower",
+  "version": 1,
+  "requestId": "00000000-0000-4000-8000-000000000009",
+  "createdAt": "2026-12-01T15:00:00Z",
+  "ticket": {
+    "tracker": "jira",
+    "key": "PLAT-7"
+  },
+  "client": {
+    "app": "vermilian",
+    "version": "1.9.0"
+  }
+}

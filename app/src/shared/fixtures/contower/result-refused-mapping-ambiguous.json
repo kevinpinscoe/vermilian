@@ -1,0 +1,12 @@
+{
+  "contract": "vermilian-contower",
+  "version": 1,
+  "requestId": "00000000-0000-4000-8000-000000000002",
+  "completedAt": "2026-12-01T15:00:01Z",
+  "host": "workstation.example.test",
+  "outcome": "refused",
+  "reason": {
+    "code": "mapping-ambiguous",
+    "message": "PLAT-7 is named in the Ticket field of two YouTrack issues (OPS-3, OPS-9); no lane was allocated."
+  }
+}

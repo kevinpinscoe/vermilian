@@ -1,0 +1,18 @@
+{
+  "contract": "vermilian-contower",
+  "version": 1,
+  "requestId": "00000000-0000-4000-8000-000000000005",
+  "createdAt": "2026-12-01T15:00:00Z",
+  "ticket": {
+    "tracker": "youtrack",
+    "instance": "https://youtrack.example.test",
+    "nativeId": "2-46",
+    "key": "OPS-3",
+    "summary": "YouTrack ticket whose Ticket field holds PLAT-7",
+    "url": "https://youtrack.example.test/issue/OPS-3"
+  },
+  "client": {
+    "app": "vermilian",
+    "version": "1.9.0"
+  }
+}

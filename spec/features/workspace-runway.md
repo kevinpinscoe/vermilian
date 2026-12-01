@@ -488,7 +488,8 @@ no board projects), with Desk slots set afterwards using today's Desk controls:
 
 Any Priority Desk change; project-ownership or Add-projects changes; automatic cross-machine
 sync; writing to Jira; creating or editing tracker links; mixed-tracker Runways; Markdown export;
-ConTower implementation; starting an agent from Vermilian; new sorts on project boards.
+ConTower implementation; starting an agent from any Runway, sort or import action (the separate,
+explicit Work in ConTower button is specified in `work-in-contower.md`); new sorts on project boards.
 
 ## Wireframe
 
