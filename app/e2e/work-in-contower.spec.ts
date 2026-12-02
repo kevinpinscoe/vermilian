@@ -16,6 +16,7 @@ import os from 'os';
 import path from 'path';
 import { test, expect, type Page, type ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
+import { expectDialogLayout } from './helpers/dialogLayout';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
 
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
@@ -28,9 +29,10 @@ let server: http.Server | undefined;
 let dir: string;
 let sock: string;
 /** Every /v1/work body ConTower received, parsed. */
-let received: Array<{ requestId: string; ticket: Record<string, unknown> }>;
-/** The fixture the next /v1/work answer is built from. */
+let received: Array<{ requestId: string; ticket: Record<string, unknown>; followsRequestId?: string; choice?: Record<string, unknown> }>;
+/** The fixture the next /v1/work answer is built from; a follow-up (a request with a choice) uses `followUpWith`. */
 let answerWith: string;
+let followUpWith: string;
 /** Milliseconds to hold each /v1/work answer. */
 let delayMs: number;
 
@@ -39,6 +41,7 @@ test.beforeEach(() => {
   sock = path.join(dir, 'api.sock');
   received = [];
   answerWith = 'result-started.json';
+  followUpWith = 'result-focused.json';
   delayMs = 0;
 });
 
@@ -62,7 +65,7 @@ async function startConTower() {
       if (req.method === 'POST' && req.url === '/v1/work') {
         const request = JSON.parse(body);
         received.push(request);
-        const reply = { ...fixture(answerWith), requestId: request.requestId };
+        const reply = { ...fixture(request.choice ? followUpWith : answerWith), requestId: request.requestId };
         setTimeout(() => send(200, reply), delayMs);
         return;
       }
@@ -225,4 +228,124 @@ test('Jira panel: when the cloudId cannot be detected, nothing is sent and the s
   await expect(result).toContainText('https://example.atlassian.net');
   await expect(result).toContainText('site URL');
   expect(received).toEqual([]);
+});
+
+// ── VERM-128: the two choices the v1 contract can ask for ────────────────────
+
+test('choose-lane: the chooser lists each candidate; the chosen lane goes back linked to the first request; Cancel sends nothing', async () => {
+  await startConTower();
+  answerWith = 'result-choose-lane.json';
+  followUpWith = 'result-focused.json';
+  app = await launchAppWithUserDataDir(profileWithConTower(), { VERMILIAN_E2E_YT_CONTOWER_FIXTURES: '1' });
+  const page = await app.firstWindow();
+  await openCtw45(page);
+  const button = tid(page, 'work-in-contower-btn');
+  const dialog = page.locator('#contower-choose-lane-modal');
+  const choose = fixture('result-choose-lane.json');
+
+  // Cancel: the dialog closes and nothing further is sent.
+  await button.click();
+  await expectDialogLayout('contower-choose-lane', dialog, dialog.getByRole('heading', { name: 'Choose a ConTower lane', exact: true }), {
+    Cancel: tid(page, 'contower-choice-cancel'),
+  });
+  const rows = tid(page, 'contower-lane-candidate');
+  await expect(rows).toHaveCount(choose.candidates.length);
+  for (const c of choose.candidates) {
+    const row = rows.filter({ has: page.locator(`text="${c.laneName}"`) }).first();
+    await expect(row).toContainText(choose.host);
+    await expect(row).toContainText(c.state);
+    await expect(row).toContainText(c.ticketKey);
+  }
+  await tid(page, 'contower-choice-cancel').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(tid(page, 'work-in-contower-result')).toHaveCount(0);
+  expect(received).toHaveLength(1);
+
+  // Choose the second lane: a follow-up with a new request ID, linked to the one that asked.
+  await button.click();
+  await expect(rows).toHaveCount(choose.candidates.length);
+  expect(received).toHaveLength(2);
+  const asked = received[1];
+  await rows.nth(1).getByRole('button', { name: 'Use this lane' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(tid(page, 'work-in-contower-result')).toHaveAttribute('data-outcome', 'focused');
+  expect(received).toHaveLength(3);
+  const followUp = received[2];
+  expect(followUp.choice).toEqual({ kind: 'lane', laneId: choose.candidates[1].laneId });
+  expect(followUp.followsRequestId).toBe(asked.requestId);
+  expect(followUp.requestId).not.toBe(asked.requestId);
+  expect(followUp.ticket).toEqual(asked.ticket);
+  expect(asked.choice).toBeUndefined();
+});
+
+test('ended-session-known: Start fresh is asked before it is sent; Cancel and Escape send nothing', async () => {
+  await startConTower();
+  answerWith = 'result-ended-session-known.json';
+  followUpWith = 'result-started.json';
+  app = await launchAppWithUserDataDir(profileWithConTower(), { VERMILIAN_E2E_YT_CONTOWER_FIXTURES: '1' });
+  const page = await app.firstWindow();
+  await openCtw45(page);
+  const button = tid(page, 'work-in-contower-btn');
+  const dialog = page.locator('#contower-start-fresh-modal');
+  const ended = fixture('result-ended-session-known.json');
+
+  await button.click();
+  await expectDialogLayout('contower-start-fresh', dialog, dialog.getByRole('heading', { name: 'Start fresh in ConTower?', exact: true }), {
+    Cancel: tid(page, 'contower-choice-cancel'),
+    'Start fresh': tid(page, 'contower-start-fresh'),
+  });
+  await expect(tid(page, 'contower-start-fresh-message')).toContainText(ended.sessionLabel);
+  await expect(tid(page, 'contower-start-fresh-message')).toContainText('not resumed');
+  await tid(page, 'contower-choice-cancel').click();
+  await expect(dialog).toHaveCount(0);
+  expect(received).toHaveLength(1);
+
+  // Escape closes the dialog, sends nothing, and leaves the ticket open.
+  await button.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(tid(page, 'task-detail-panel')).toBeVisible();
+  expect(received).toHaveLength(2);
+
+  await button.click();
+  await expect(dialog).toBeVisible();
+  const asked = received[2];
+  await tid(page, 'contower-start-fresh').click();
+  await expect(tid(page, 'work-in-contower-result')).toHaveAttribute('data-outcome', 'started');
+  expect(received).toHaveLength(4);
+  expect(received[3].choice).toEqual({ kind: 'start-fresh' });
+  expect(received[3].followsRequestId).toBe(asked.requestId);
+});
+
+test('Jira panel: Escape on a choice dialog closes the dialog only, and sends nothing', async () => {
+  await startConTower();
+  answerWith = 'result-choose-lane.json';
+  app = await launchAppWithUserDataDir(profileWithConTower(), {
+    VERMILIAN_E2E_WORKSPACE_STORAGE: 'per-workspace',
+    VERMILIAN_E2E_JIRA_CLOUD_ID: CLOUD_ID,
+  });
+  const page = await app.firstWindow();
+  await openJiraWorkspace(page, 'ws-e2ejch128');
+  await tid(page, 'work-in-contower-btn').click();
+  const dialog = page.locator('#contower-choose-lane-modal');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(tid(page, 'jira-issue-detail-panel')).toBeVisible();
+  expect(received).toHaveLength(1);
+});
+
+test('an unambiguous answer opens no dialog', async () => {
+  await startConTower();
+  app = await launchAppWithUserDataDir(profileWithConTower(), { VERMILIAN_E2E_YT_CONTOWER_FIXTURES: '1' });
+  const page = await app.firstWindow();
+  await openCtw45(page);
+  for (const name of ['result-started.json', 'result-focused.json', 'result-no-capacity.json', 'result-refused-mapping-ambiguous.json']) {
+    answerWith = name;
+    await tid(page, 'work-in-contower-btn').click();
+    await expect(tid(page, 'work-in-contower-result')).toHaveAttribute('data-outcome', fixture(name).outcome);
+    await expect(page.locator('#contower-choose-lane-modal, #contower-start-fresh-modal')).toHaveCount(0);
+  }
+  expect(received.every((r) => r.choice === undefined)).toBe(true);
 });

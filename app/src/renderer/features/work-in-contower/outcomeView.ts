@@ -1,9 +1,9 @@
 // What the Work in ConTower button shows for each outcome (VERM-127, contract
 // VERM-125). Pure: no React, no Electron, unit-tested.
 //
-// Choosing between several lanes and Start fresh are explicit choices sent
-// back as a follow-up; they arrive in VERM-128, so for now those two outcomes
-// say what ConTower found and that the choice is made in ConTower.
+// Choosing between several lanes and Start fresh are explicit choices made in
+// a dialog (VERM-128), so the panel normally never shows those two outcomes as
+// a message; their views remain for completeness.
 
 import type { HandoffOutcome } from '../../../shared/contowerHandoff';
 
@@ -52,4 +52,13 @@ export function outcomeView(o: HandoffOutcome, ticketKey: string): OutcomeView {
     case 'not-sent':
       return { tone: 'negative', title: 'Not sent to ConTower', text: o.message };
   }
+}
+
+/** The Start fresh question for a known ended session (VERM-128). */
+export function endedSessionMessage(r: Extract<HandoffOutcome, { outcome: 'ended-session-known' }>, ticketKey: string): string {
+  const label = r.sessionLabel ? ` (${r.sessionLabel})` : '';
+  return (
+    `ConTower on ${r.host} knows an ended session for ${ticketKey}${label}. ` +
+    'Start fresh begins a new session in a free lane; the ended session is not resumed.'
+  );
 }
