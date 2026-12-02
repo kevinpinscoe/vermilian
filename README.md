@@ -18,7 +18,7 @@ Vermilian also features a fully functional Kanban board for quick task review.
 
 ## Status
 
-**v1.8.2 — current release.** Vermilian is feature-complete against its specification and
+**v1.9.0 — current release.** Vermilian is feature-complete against its specification and
 available from [GitHub Releases](https://github.com/kevinpinscoe/vermilian/releases) and package
 managers (see [Installation](#installation)). See the [changelog](CHANGELOG.md) for what changed in
 each release.
@@ -56,6 +56,9 @@ each release.
   **Workspace Runways** (v1.7.0): each workspace's own ordered list of tickets, numbered Runway #,
   with sections and notes, All tasks sorts by Runway #, tracker priority and ticket ID, blockers
   and order conflicts, the Runway # on Desk cards, and an append-only Markdown schedule import;
+  **Work in ConTower** (v1.8.2, announced in v1.9.0; optional and off by default): a button in the
+  YouTrack and Jira ticket panels that asks ConTower, a separate desktop app on the same computer,
+  to work that ticket;
   and light/dark themes.
 - **Tested:** over 2,400 unit tests cover the core logic (board grouping/sorting/filtering, the timer
   state machine, API transforms, search query building, workspace-config sync, the Priority

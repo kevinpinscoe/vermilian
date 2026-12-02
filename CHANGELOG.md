@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-02
+
+This release announces **Work in ConTower** and has no functional change from v1.8.2, which already
+contains it. If you use v1.8.2, you do not need to update.
+
+### Changed
+
+- **Work in ConTower is now documented** (VERM-129). It stays optional and off by default. To use
+  it, install ConTower 0.3.0 or later on the same computer (Linux or macOS) and turn on
+  **Settings → ConTower**. The button in a ticket's panel then goes to the lane already working the
+  ticket, or starts work in a lane you have marked in ConTower. Opening a ticket never sends
+  anything.
+
 ## [1.8.2] - 2026-12-02
 
 ### Added
@@ -1164,7 +1177,8 @@ First public release. Vermilian is feature-complete against its specification.
   warns on first launch; the Homebrew Cask clears the quarantine flag, or run
   `xattr -dr com.apple.quarantine /Applications/Vermilian.app` for the manual `.dmg`.
 
-[Unreleased]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.2...HEAD
+[Unreleased]: https://github.com/kevinpinscoe/vermilian/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.2...v1.9.0
 [1.8.2]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/kevinpinscoe/vermilian/compare/v1.7.0...v1.8.0
