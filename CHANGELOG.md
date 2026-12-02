@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-02
+
 ### Fixed
 
 - **Saving no longer reverts another computer's configuration changes** (VERM-151). With
@@ -1155,7 +1157,8 @@ First public release. Vermilian is feature-complete against its specification.
   warns on first launch; the Homebrew Cask clears the quarantine flag, or run
   `xattr -dr com.apple.quarantine /Applications/Vermilian.app` for the manual `.dmg`.
 
-[Unreleased]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.1...HEAD
+[Unreleased]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.2...HEAD
+[1.8.2]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.1...v1.8.2
 [1.8.1]: https://github.com/kevinpinscoe/vermilian/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/kevinpinscoe/vermilian/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/kevinpinscoe/vermilian/compare/v1.6.0...v1.7.0
