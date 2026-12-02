@@ -147,3 +147,14 @@
   background: var(--primary-background-color, #ffffff);
   color: var(--primary-text-color);
 }
+
+/* Work in ConTower (VERM-127): the panel's actions area and outcome */
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.contowerResult {
+  padding: 8px 16px 0;
+}

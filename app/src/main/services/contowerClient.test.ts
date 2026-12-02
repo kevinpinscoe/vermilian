@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContowerConfig } from '../../shared/config';
 import type { HandoffOutcome } from '../../shared/contowerHandoff';
 import type { ContowerWorkArgs } from '../../shared/ipc';
@@ -219,6 +219,38 @@ describe('work requests', () => {
     const out = await client().work(args({ workspaceId: 'ws-jira-nocloud', issue: { nativeId: '10042', key: 'PLAT-7' } }));
     expect(outcomeOf(out)).toBe('not-sent:jira-cloud-id-missing');
     expect(received).toEqual([]);
+  });
+
+  // VERM-127: detection runs on the click; on success the click carries on.
+  const NOCLOUD_SITE: ContowerWorkspaceTarget = { kind: 'jira', cloudId: '', siteUrl: 'https://example.atlassian.net' };
+
+  it('detects a missing Jira cloudId on the click and sends with it', async () => {
+    await serve(answer('result-started.json'));
+    const detect = vi.fn(async () => '0b9e7c1a-5d3f-4e2a-9c61-7f0a2b3c4d5e');
+    const out = await client({ resolveWorkspace: async () => NOCLOUD_SITE, detectJiraCloudId: detect }).work(
+      args({ workspaceId: 'ws-jira-nocloud', issue: { nativeId: '10042', key: 'PLAT-7' } }),
+    );
+    expect(outcomeOf(out)).toBe('started');
+    expect(detect).toHaveBeenCalledWith('ws-jira-nocloud', 'https://example.atlassian.net');
+    expect(JSON.parse(received[1].body).ticket.instance).toBe('0b9e7c1a-5d3f-4e2a-9c61-7f0a2b3c4d5e');
+  });
+
+  it('sends nothing and names the step when detection fails', async () => {
+    await serve(answer('result-started.json'));
+    const out = await client({ resolveWorkspace: async () => NOCLOUD_SITE, detectJiraCloudId: async () => null }).work(
+      args({ workspaceId: 'ws-jira-nocloud', issue: { nativeId: '10042', key: 'PLAT-7' } }),
+    );
+    expect(outcomeOf(out)).toBe('not-sent:jira-cloud-id-missing');
+    expect(out.outcome === 'not-sent' && out.message).toContain('https://example.atlassian.net');
+    expect(out.outcome === 'not-sent' && out.message).toContain('site URL');
+    expect(received).toEqual([]);
+  });
+
+  it('does not detect when the workspace already has a cloudId', async () => {
+    await serve(answer('result-focused.json'));
+    const detect = vi.fn(async () => 'other');
+    await client({ detectJiraCloudId: detect }).work(args({ workspaceId: 'ws-jira', issue: { nativeId: '10042', key: 'PLAT-7' } }));
+    expect(detect).not.toHaveBeenCalled();
   });
 
   it('does not send for an unknown workspace, a bad request id or a bad native id', async () => {

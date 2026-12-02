@@ -2471,12 +2471,32 @@ export function registerIpc(): void {
       const doc = await perWorkspaceDocument(workspaceId);
       if (!doc) return null;
       return doc.backend.kind === 'jira'
-        ? { kind: 'jira', cloudId: doc.backend.cloudId }
+        ? { kind: 'jira', cloudId: doc.backend.cloudId, siteUrl: doc.backend.siteUrl }
         : { kind: 'youtrack', serverUrl: doc.backend.serverUrl };
     }
     const legacy = await loadLegacyWorkspaceConfig();
     if (!legacy?.workspaces.some((w) => w.id === workspaceId)) return null;
     return { kind: 'youtrack', serverUrl: (await readConfig()).youtrackUrl };
+  }
+  // A Jira workspace with no cloudId yet (VERM-127): detect it without any
+  // interaction (tenant_info needs no auth) and save it on that workspace, so
+  // the click carries on. Saving is best effort: the detected value is used
+  // for this click either way. E2e reads it from VERMILIAN_E2E_JIRA_CLOUD_ID.
+  async function detectContowerJiraCloudId(workspaceId: string, siteUrl: string): Promise<string | null> {
+    const cloudId = IS_E2E ? process.env.VERMILIAN_E2E_JIRA_CLOUD_ID?.trim() || null : await jira.detectCloudId(siteUrl);
+    if (!cloudId) return null;
+    const saved = await guardedWorkspaceWrite(async (client) => {
+      const read = await workspaceArticles.readWorkspaceArticle(client, workspaceId);
+      if (!read.ok) return { ok: false, error: read.message };
+      if (read.entry.status !== 'ok') return { ok: false, error: read.entry.message };
+      const base = read.entry.document;
+      if (base.backend.kind !== 'jira') return { ok: false, error: 'The workspace is not a Jira workspace.' };
+      if (base.backend.cloudId) return { ok: true };
+      const r = await workspaceArticles.updateWorkspaceArticle(client, base, { ...base, backend: { ...base.backend, cloudId } });
+      return r.ok ? { ok: true } : { ok: false, error: r.message };
+    });
+    if (!saved.ok) console.warn(`[vermilian] ConTower: detected Jira cloudId not saved on workspace ${workspaceId}: ${saved.error}`);
+    return cloudId;
   }
   const contower = createContowerClient({
     config: async () => (await readConfig()).contower,
@@ -2486,6 +2506,7 @@ export function registerIpc(): void {
     uid: typeof process.getuid === 'function' ? process.getuid() : null,
     appVersion: app.getVersion(),
     resolveWorkspace: contowerWorkspace,
+    detectJiraCloudId: detectContowerJiraCloudId,
     onCall: () => {
       contowerCalls += 1;
     },

@@ -274,3 +274,8 @@
 .editLinkBtn:hover {
   color: var(--primary-color, #0073ea);
 }
+
+/* Work in ConTower outcome (VERM-127) */
+.contowerResult {
+  padding: 8px 16px 0;
+}

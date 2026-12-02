@@ -1,0 +1,228 @@
+/**
+ * Work in ConTower button (VERM-127, epic VERM-124): the one explicit action
+ * on the YouTrack and Jira ticket detail panels that asks ConTower to open or
+ * start work on the ticket.
+ *
+ * A fake ConTower is served from this test process on a temporary owner-only
+ * Unix socket and answers with the contract fixtures (requestId echoed), so
+ * the packaged app's real client path runs end to end with no TCP. It records
+ * every request, which is how "only a click sends" and "a double-click sends
+ * one request" are asserted. Synthetic keys, names and hosts only.
+ */
+
+import fs from 'fs';
+import http from 'http';
+import os from 'os';
+import path from 'path';
+import { test, expect, type Page, type ElectronApplication } from '@playwright/test';
+import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
+import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
+
+const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
+const FIXTURES = path.join(__dirname, '..', 'src', 'shared', 'fixtures', 'contower');
+const fixture = (name: string) => JSON.parse(fs.readFileSync(path.join(FIXTURES, name), 'utf8'));
+const CLOUD_ID = '0b9e7c1a-5d3f-4e2a-9c61-7f0a2b3c4d5e';
+
+let app: ElectronApplication | undefined;
+let server: http.Server | undefined;
+let dir: string;
+let sock: string;
+/** Every /v1/work body ConTower received, parsed. */
+let received: Array<{ requestId: string; ticket: Record<string, unknown> }>;
+/** The fixture the next /v1/work answer is built from. */
+let answerWith: string;
+/** Milliseconds to hold each /v1/work answer. */
+let delayMs: number;
+
+test.beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verm-ct127-')); // 0700
+  sock = path.join(dir, 'api.sock');
+  received = [];
+  answerWith = 'result-started.json';
+  delayMs = 0;
+});
+
+test.afterEach(async () => {
+  await app?.close();
+  app = undefined;
+  await stopConTower();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+async function startConTower() {
+  server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const send = (status: number, value: unknown) => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(value));
+      };
+      if (req.method === 'GET' && req.url === '/v1/health') return send(200, fixture('health.json'));
+      if (req.method === 'POST' && req.url === '/v1/work') {
+        const request = JSON.parse(body);
+        received.push(request);
+        const reply = { ...fixture(answerWith), requestId: request.requestId };
+        setTimeout(() => send(200, reply), delayMs);
+        return;
+      }
+      send(404, {});
+    });
+  });
+  await new Promise<void>((r) => server!.listen(sock, r));
+  fs.chmodSync(sock, 0o600);
+}
+
+async function stopConTower() {
+  if (server) await new Promise<void>((r) => server!.close(() => r()));
+  server = undefined;
+}
+
+/** A profile with ConTower turned on, pointed at the fake's socket. */
+function profileWithConTower(): string {
+  const userData = freshUserDataDir();
+  fs.mkdirSync(userData, { recursive: true });
+  fs.writeFileSync(path.join(userData, 'app-config.json'), JSON.stringify({ contower: { enabled: true, socketPath: sock } }));
+  return userData;
+}
+
+const clientCalls = (page: Page) => page.evaluate(async () => (await window.vermilian.debugGetContowerCalls?.()) ?? -1);
+
+async function openYouTrackTicket(page: Page, project = 'Test Project', taskId = '0-e1-1', key = 'TEST-1') {
+  await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+  await page.locator('[data-testid="nav-project"]').filter({ hasText: project }).first().click();
+  await page.locator(`[data-task-id="${taskId}"] [data-testid="issue-id"]`).click();
+  await expect(tid(page, 'task-detail-panel')).toBeVisible();
+  await expect(tid(page, 'detail-issue-id')).toHaveText(key);
+}
+
+// CTW-45 is entity 2-45 in the fake YouTrack (VERMILIAN_E2E_YT_CONTOWER_FIXTURES).
+const openCtw45 = (page: Page) => openYouTrackTicket(page, 'ConTower Handoff', '2-45', 'CTW-45');
+
+async function openJiraWorkspace(page: Page, workspaceId: string) {
+  await page.waitForSelector('[data-testid="topbar-settings-btn"]', { timeout: 15_000 });
+  // Fictional values only (ADR-0011 §10). No cloudId yet.
+  const jira: WorkspaceDocument = {
+    schema: WORKSPACE_SCHEMA_VERSION,
+    workspaceId,
+    name: 'Jira ConTower',
+    order: 0,
+    backend: { kind: 'jira', siteUrl: 'https://example.atlassian.net', email: 'user@example.com', cloudId: '', credentialRef: 'jira-1' },
+    ai: { credentialRef: null },
+    folders: [{ id: 'folder-j', name: 'Projects', order: 0, parentId: null, projectIds: ['DEMO'] }],
+    boards: {},
+    dismissals: {},
+  };
+  expect((await page.evaluate((d) => window.vermilian.createWorkspaceArticle(d), jira)).ok).toBe(true);
+  await page.reload();
+  await tid(page, 'workspace-switcher').click();
+  await page.locator('[data-testid="workspace-menu-item"]').filter({ hasText: 'Jira ConTower' }).click();
+  await expect(tid(page, 'jira-workspace-board')).toBeVisible({ timeout: 15_000 });
+  await page.locator('[data-testid="jira-card"][data-issue-key="DEMO-102"]').click();
+  await expect(tid(page, 'jira-issue-detail-panel')).toBeVisible();
+  await expect(tid(page, 'jira-detail-summary')).toBeVisible();
+}
+
+test('the button is hidden while ConTower is off in Settings', async () => {
+  app = await launchAppWithUserDataDir(freshUserDataDir());
+  const page = await app.firstWindow();
+  await openYouTrackTicket(page);
+  await expect(tid(page, 'detail-start-timer')).toBeVisible();
+  await expect(tid(page, 'work-in-contower-btn')).toHaveCount(0);
+  expect(await clientCalls(page)).toBe(0);
+});
+
+test('YouTrack panel: only a click sends; the outcome names the host and lane; a double-click sends one request', async () => {
+  await startConTower();
+  app = await launchAppWithUserDataDir(profileWithConTower(), { VERMILIAN_E2E_YT_CONTOWER_FIXTURES: '1' });
+  const page = await app.firstWindow();
+  await openCtw45(page);
+  const button = tid(page, 'work-in-contower-btn');
+  const result = tid(page, 'work-in-contower-result');
+  await expect(button).toBeVisible();
+
+  // Opening the ticket and a Runway move from the panel send nothing.
+  await tid(page, 'detail-runway-add-end').click();
+  await expect(tid(page, 'detail-runway-number')).toHaveText(/^#\d+$/);
+  expect(received).toEqual([]);
+  expect(await clientCalls(page)).toBe(0);
+  await expect(result).toHaveCount(0);
+
+  // Started: host and lane. Identity is the workspace's server and the entity ID.
+  const started = fixture('result-started.json');
+  await button.click();
+  await expect(result).toHaveAttribute('data-outcome', 'started');
+  await expect(result).toContainText(`Started CTW-45 in ConTower on ${started.host}: lane ${started.lane.laneName}.`);
+  expect(received).toHaveLength(1);
+  expect(received[0].ticket).toMatchObject({ tracker: 'youtrack', instance: 'http://e2e.local', nativeId: '2-45', key: 'CTW-45' });
+
+  // Focused through the Ticket field mapping.
+  answerWith = 'result-focused-via-mapping.json';
+  await button.click();
+  await expect(result).toHaveAttribute('data-outcome', 'focused');
+  await expect(result).toContainText('Ticket field');
+
+  // Full capacity.
+  answerWith = 'result-no-capacity.json';
+  await button.click();
+  await expect(result).toHaveAttribute('data-outcome', 'no-capacity');
+  await expect(result).toContainText('busy');
+
+  // A double-click while ConTower is answering is one request.
+  answerWith = 'result-started.json';
+  delayMs = 800;
+  const before = received.length;
+  await button.dblclick();
+  await expect(result).toHaveAttribute('data-outcome', 'started');
+  expect(received.length - before).toBe(1);
+  expect(new Set(received.map((r) => r.requestId)).size).toBe(received.length);
+
+  // ConTower stopped: unavailable, with what to do.
+  await stopConTower();
+  await button.click();
+  await expect(result).toHaveAttribute('data-outcome', 'unavailable');
+  await expect(result).toContainText('ConTower is not running');
+});
+
+test('Jira panel: a missing cloudId is detected on the click, saved on the workspace, and the request is sent', async () => {
+  await startConTower();
+  answerWith = 'result-focused.json';
+  app = await launchAppWithUserDataDir(profileWithConTower(), {
+    VERMILIAN_E2E_WORKSPACE_STORAGE: 'per-workspace',
+    VERMILIAN_E2E_JIRA_CLOUD_ID: CLOUD_ID,
+  });
+  const page = await app.firstWindow();
+  await openJiraWorkspace(page, 'ws-e2ejct127');
+  const button = tid(page, 'work-in-contower-btn');
+  await expect(button).toBeVisible();
+  expect(received).toEqual([]);
+
+  const focused = fixture('result-focused.json');
+  await button.click();
+  const result = tid(page, 'work-in-contower-result');
+  await expect(result).toHaveAttribute('data-outcome', 'focused');
+  await expect(result).toContainText(`In ConTower on ${focused.host}: lane ${focused.lane.laneName}.`);
+  expect(received).toHaveLength(1);
+  expect(received[0].ticket).toMatchObject({ tracker: 'jira', instance: CLOUD_ID, nativeId: '10002', key: 'DEMO-102' });
+  expect(received[0].ticket.url).toBe('https://example.atlassian.net/browse/DEMO-102');
+
+  await expect
+    .poll(async () => {
+      const r = await page.evaluate(() => window.vermilian.readWorkspaceArticle('ws-e2ejct127'));
+      return r.ok && r.entry.status === 'ok' && r.entry.document.backend.kind === 'jira' ? r.entry.document.backend.cloudId : null;
+    })
+    .toBe(CLOUD_ID);
+});
+
+test('Jira panel: when the cloudId cannot be detected, nothing is sent and the step is named', async () => {
+  await startConTower();
+  app = await launchAppWithUserDataDir(profileWithConTower(), { VERMILIAN_E2E_WORKSPACE_STORAGE: 'per-workspace' });
+  const page = await app.firstWindow();
+  await openJiraWorkspace(page, 'ws-e2ejcu127');
+  await tid(page, 'work-in-contower-btn').click();
+  const result = tid(page, 'work-in-contower-result');
+  await expect(result).toHaveAttribute('data-outcome', 'not-sent');
+  await expect(result).toContainText('https://example.atlassian.net');
+  await expect(result).toContainText('site URL');
+  expect(received).toEqual([]);
+});
