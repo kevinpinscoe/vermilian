@@ -663,6 +663,47 @@ credentials. Keep them in the user-data directory; never commit them.
 
 ---
 
+## Enabling shared project membership (VERM-134) — planned, not yet available
+
+**No released version has this control, and the architecture (ADR-0013) is not accepted.** Do not
+raise the marker by hand. This is the procedure proposed for review. Every step marked **Kevin** needs
+his explicit approval.
+
+Why it is strict: a marker alone does not stop a save already past its check. In a test of the
+released v1.8.1, such a save stripped a shared project and reported success. The procedure removes
+the running apps instead.
+
+1. **Upgrade every installation** (FLDW, the Mac, any other). On each, confirm the version and that
+   per-workspace storage is active in Settings.
+2. **Stop editing, then quit every instance.** First wait for saves to finish with no error or "could
+   not sync" notice, with the network up: the interface may hold a save made offline in memory. Use
+   Quit, not the window's close button (on macOS closing can leave the app running). If quitting
+   reports unsaved changes, do not choose *Quit without saving*; resolve it first.
+3. **Confirm nothing is running**, on each computer, including one that is asleep or suspended:
+
+   ```bash
+   pgrep -fil vermilian || echo "none running"
+   ```
+
+   Check any match: a terminal in the repository also matches. Then wait 60 seconds, so a request
+   already sent has been answered.
+4. **Back up and verify.** Start the new version on one computer only. It saves every workspace
+   document and the marker, then reads them back. Stop if it reports any difference.
+5. **Kevin: enable the marker.** The app raises it and reads it back.
+6. **Re-read every workspace document** and compare it with the backup. Any difference means another
+   writer was running: do not continue.
+7. **Kevin: enable shared membership.** A separate production approval.
+8. **Start the other computer** and confirm it shows the same workspaces and projects, and the same
+   marker.
+
+**If any check fails:** quit every instance again, keep the backup, and lower the marker only through
+*Return to exclusive membership* (planned), which lists every shared project and changes nothing until
+Kevin chooses. Never restore a whole old document over a newer one.
+
+**Older versions:** v1.2.10 and earlier never read the marker and write only the old shared article.
+v1.8.1 is the version tested; it reads workspaces and refuses configuration saves begun after the
+marker is raised, except the Jira profile article, which per-workspace storage does not use.
+
 ## Stand-up status mapping (VERM-114)
 
 Stand-ups and the Priority Desk Daily Review read each YouTrack project's own
