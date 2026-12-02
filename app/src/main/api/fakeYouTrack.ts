@@ -54,6 +54,13 @@ const PREFIX_PROJECTS: YouTrackProject[] = [
   { id: '0-e10', shortName: 'KEVIN', name: 'Kevin' },
 ];
 
+// VERMILIAN_E2E_YT_CONTOWER_FIXTURES=1 adds one project whose issues carry
+// real-shaped entity IDs (`2-1`, …). The other fake IDs (`0-e1-1`) are not
+// YouTrack entity IDs, so the Work in ConTower contract rightly refuses them
+// as a ticket's native ID (VERM-127). Off, no other test sees it.
+const CONTOWER_FIXTURES = process.env.VERMILIAN_E2E_YT_CONTOWER_FIXTURES === '1';
+const CONTOWER_PROJECTS: YouTrackProject[] = [{ id: '2', shortName: 'CTW', name: 'ConTower Handoff' }];
+
 const PROJECTS: YouTrackProject[] = [
   { id: '0-e1', shortName: 'TEST', name: 'Test Project' },
   { id: '0-e2', shortName: 'TST2', name: 'Test Project Two' },
@@ -65,6 +72,7 @@ const PROJECTS: YouTrackProject[] = [
   { id: '0-e4', shortName: 'EMP', name: 'Empty Project' },
   ...(RUNWAY_FIXTURES ? RUNWAY_PROJECTS : []),
   ...(PREFIX_FIXTURES ? PREFIX_PROJECTS : []),
+  ...(CONTOWER_FIXTURES ? CONTOWER_PROJECTS : []),
 ];
 
 function emptyFields(over: Partial<BoardIssueFields>): BoardIssueFields {
@@ -136,6 +144,7 @@ function makeIssues(): FakeIssue[] {
     mk(1, '0-e3', 'INB', 'To do', 'Normal'),
     // The spec's synthetic schedule (VERM-94), behind RUNWAY_FIXTURES.
     ...(RUNWAY_FIXTURES ? runwayFixtureIssues(mk) : []),
+    ...(CONTOWER_FIXTURES ? [mk(45, '2', 'CTW', 'To do', 'Normal')] : []),
   ].map(withAssignee);
 }
 

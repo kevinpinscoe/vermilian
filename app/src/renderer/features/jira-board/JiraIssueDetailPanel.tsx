@@ -9,6 +9,7 @@ import { needsJiraReconnect } from '../../../shared/jiraConnection';
 import { applyJiraDirectRead, boardIssueOf } from './jiraBoardSync';
 import { JiraRunwaySection } from './JiraRunwaySection';
 import { RunwayNumberControl } from '../runway/RunwayNumberControl';
+import { useWorkInContower, WorkInContowerButton, WorkInContowerResult } from '../work-in-contower/WorkInContower';
 import styles from './JiraIssueDetailPanel.module.css';
 
 interface JiraIssueDetailPanelProps {
@@ -84,6 +85,13 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
   const result = query.data;
   const loaded = result?.ok ? result : null;
   const failure = result && !result.ok ? result.message : query.error ? (query.error as Error).message : null;
+  // Work in ConTower (VERM-127): the Jira issue's numeric ID (its native ID)
+  // and key; the workspace's cloudId is resolved in the main process.
+  const contower = useWorkInContower(
+    loaded
+      ? { workspaceId, issue: { nativeId: loaded.issue.id, key: loaded.issue.idReadable, summary: loaded.issue.summary, url: loaded.issueUrl } }
+      : null,
+  );
 
   return (
     <aside className={styles.panel} data-testid="jira-issue-detail-panel" aria-label={`Jira issue ${issueKey}, read-only`}>
@@ -118,8 +126,13 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
           </div>
           {loaded && <span className={styles.projectName} data-testid="jira-detail-project">{loaded.issue.project.name}</span>}
         </div>
-        <IconButton icon={CloseSmall} size="small" kind="tertiary" aria-label="Close panel" data-testid="jira-detail-close" onClick={onClose} />
+        <div className={styles.headerActions}>
+          <WorkInContowerButton state={contower} />
+          <IconButton icon={CloseSmall} size="small" kind="tertiary" aria-label="Close panel" data-testid="jira-detail-close" onClick={onClose} />
+        </div>
       </div>
+
+      <WorkInContowerResult state={contower} className={styles.contowerResult} />
 
       {query.isLoading && (
         <div className={styles.loaderWrap}><Loader size={32} /></div>

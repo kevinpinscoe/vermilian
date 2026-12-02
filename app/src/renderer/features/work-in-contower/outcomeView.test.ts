@@ -1,0 +1,75 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parseWorkResult, type HandoffOutcome, type WorkResult } from '../../../shared/contowerHandoff';
+import { outcomeView } from './outcomeView';
+
+const FIXTURES = path.join(__dirname, '..', '..', '..', 'shared', 'fixtures', 'contower');
+function result(name: string): WorkResult {
+  const parsed = parseWorkResult(JSON.parse(readFileSync(path.join(FIXTURES, name), 'utf8')));
+  if (!parsed.ok) throw new Error(parsed.error);
+  return parsed.value;
+}
+
+describe('outcomeView', () => {
+  it('names the host and lane when ConTower focused a live lane', () => {
+    const r = result('result-focused.json');
+    const v = outcomeView(r, 'READ-12');
+    expect(v.tone).toBe('positive');
+    expect(v.text).toContain(r.host);
+    expect(r.outcome === 'focused' && v.text).toContain(r.outcome === 'focused' ? r.lane.laneName : '');
+    expect(v.text).not.toContain('Ticket field');
+  });
+
+  it('says when the lane was matched through the Ticket field mapping', () => {
+    const r = result('result-focused-via-mapping.json');
+    const v = outcomeView(r, 'PLAT-7');
+    expect(v.text).toMatch(/matched through .+'s Ticket field/);
+  });
+
+  it('names the host and lane when ConTower started work', () => {
+    const r = result('result-started.json');
+    const v = outcomeView(r, 'READ-12');
+    expect(v.tone).toBe('positive');
+    expect(v.title).toBe('Started in ConTower');
+    expect(v.text).toContain('READ-12');
+    expect(r.outcome === 'started' && v.text.includes(r.lane.laneName)).toBe(true);
+  });
+
+  it('reports full capacity with the number of eligible lanes', () => {
+    const r = result('result-no-capacity.json');
+    const v = outcomeView(r, 'READ-12');
+    expect(v.tone).toBe('warning');
+    expect(r.outcome === 'no-capacity' && v.text).toContain(r.outcome === 'no-capacity' ? `${r.eligibleLanes}` : '');
+    expect(v.text).toContain('busy');
+    const one = outcomeView({ ...(r as Extract<WorkResult, { outcome: 'no-capacity' }>), eligibleLanes: 1 }, 'READ-12');
+    expect(one.text).toContain('The one eligible lane');
+  });
+
+  it('lists the candidates when several lanes match, and sends Kevin to ConTower to choose', () => {
+    const r = result('result-choose-lane.json');
+    const v = outcomeView(r, 'READ-12');
+    expect(v.tone).toBe('warning');
+    for (const c of r.outcome === 'choose-lane' ? r.candidates : []) expect(v.text).toContain(c.laneName);
+  });
+
+  it('reports an ended session as known', () => {
+    expect(outcomeView(result('result-ended-session-known.json'), 'READ-12').title).toBe('An ended session is known');
+  });
+
+  it("shows a refusal's message and code, including an unknown code from a newer ConTower", () => {
+    const r = result('result-refused-mapping-ambiguous.json');
+    const v = outcomeView(r, 'PLAT-7');
+    expect(v.tone).toBe('negative');
+    expect(v.text).toContain('(mapping-ambiguous)');
+    const unknown = { ...(r as Extract<WorkResult, { outcome: 'refused' }>), reason: { code: 'lane-on-fire', message: 'Lane is on fire.' } };
+    expect(outcomeView(unknown, 'PLAT-7').text).toContain('Lane is on fire. (lane-on-fire)');
+  });
+
+  it('passes the client-side unavailable and not-sent messages through', () => {
+    const unavailable: HandoffOutcome = { outcome: 'unavailable', reason: 'socket-missing', message: 'ConTower is not running.' };
+    const notSent: HandoffOutcome = { outcome: 'not-sent', reason: 'jira-cloud-id-missing', message: 'Check the site URL.' };
+    expect(outcomeView(unavailable, 'X-1')).toEqual({ tone: 'negative', title: 'ConTower unavailable', text: 'ConTower is not running.' });
+    expect(outcomeView(notSent, 'X-1')).toEqual({ tone: 'negative', title: 'Not sent to ConTower', text: 'Check the site URL.' });
+  });
+});

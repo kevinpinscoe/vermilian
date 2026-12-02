@@ -11,7 +11,8 @@
 //   3. The work request is well formed (workspace, issue, request id, choice).
 //   4. The workspace is resolved here from its configuration; its tracker and
 //      instance (normalised YouTrack server URL, or Jira cloudId) come from it,
-//      never from the renderer. A Jira workspace with no cloudId is `not-sent`.
+//      never from the renderer. A Jira workspace with no cloudId first tries
+//      the non-interactive detection (VERM-127); if that fails it is `not-sent`.
 //   5. The socket path is a socket owned by this user, with no group or other
 //      permissions on it or on its directory.
 //   6. /v1/health lists contract version 1.
@@ -48,7 +49,7 @@ export const WORK_TIMEOUT_MS = 30_000;
 /** The workspace's tracker as its configuration names it; null when unknown. */
 export type ContowerWorkspaceTarget =
   | { kind: 'youtrack'; serverUrl: string }
-  | { kind: 'jira'; cloudId: string }
+  | { kind: 'jira'; cloudId: string; siteUrl?: string }
   | null;
 
 export interface SocketStat {
@@ -72,6 +73,11 @@ export interface ContowerClientDeps {
   uid: number | null;
   appVersion: string;
   resolveWorkspace: (workspaceId: string) => Promise<ContowerWorkspaceTarget>;
+  /**
+   * Detects a Jira workspace's missing cloudId without any interaction and
+   * saves it on that workspace (VERM-127). Null when it cannot be detected.
+   */
+  detectJiraCloudId?: (workspaceId: string, siteUrl: string) => Promise<string | null>;
   lstat?: (p: string) => Promise<SocketStat>;
   request?: (socketPath: string, method: string, urlPath: string, body: string | null, timeoutMs: number) => Promise<HttpReply>;
   now?: () => Date;
@@ -107,6 +113,18 @@ const unavailable = (reason: UnavailableReason, detail?: string): Extract<Handof
 });
 
 type NotSent = Extract<HandoffOutcome, { outcome: 'not-sent' }>;
+
+/** The step Kevin takes when the cloudId could not be detected (not-sent). */
+export function jiraCloudIdMissing(siteUrl?: string): NotSent {
+  const site = siteUrl ? ` from ${siteUrl}` : '';
+  return {
+    outcome: 'not-sent',
+    reason: 'jira-cloud-id-missing',
+    message:
+      `Vermilian could not detect this Jira workspace's cloud ID${site}, so nothing was sent to ConTower. ` +
+      'Check that the workspace\'s site URL is your Atlassian site and that the site is reachable, then try again.',
+  };
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -240,14 +258,12 @@ export function createContowerClient(deps: ContowerClientDeps) {
       if (!instance) return incomplete('The workspace has no usable YouTrack server URL.');
       ticket = { tracker: 'youtrack', instance, nativeId: issue.nativeId, key: issue.key };
     } else {
-      if (!target.cloudId) {
-        return {
-          outcome: 'not-sent',
-          reason: 'jira-cloud-id-missing',
-          message: 'This Jira workspace has no cloud ID yet. Open Settings → Jira and use Test connection to detect it, then try again.',
-        };
+      let cloudId = target.cloudId;
+      if (!cloudId && target.siteUrl && deps.detectJiraCloudId) {
+        cloudId = (await deps.detectJiraCloudId(args.workspaceId, target.siteUrl)) ?? '';
       }
-      ticket = { tracker: 'jira', instance: target.cloudId, nativeId: issue.nativeId, key: issue.key };
+      if (!cloudId) return jiraCloudIdMissing(target.siteUrl);
+      ticket = { tracker: 'jira', instance: cloudId, nativeId: issue.nativeId, key: issue.key };
     }
     if (typeof issue.summary === 'string' && issue.summary) ticket.summary = issue.summary.slice(0, 1024);
     if (typeof issue.url === 'string' && /^https?:\/\//.test(issue.url)) ticket.url = issue.url;

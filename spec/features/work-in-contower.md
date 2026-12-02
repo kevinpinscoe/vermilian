@@ -14,8 +14,10 @@ to work the ticket on this computer:
 Resuming an ended session is milestone 2 and is added to this contract as version 2.
 
 **Vermilian supplies the ticket's identity and shows the outcome. ConTower owns lane selection,
-tmux and agent launch.** Vermilian works unchanged without ConTower; with ConTower absent the
-button reports that it is unavailable and how to configure it.
+tmux and agent launch.** Vermilian works unchanged without ConTower. While ConTower is turned
+off in Settings → ConTower (the default) the button is hidden, so a computer without ConTower
+sees nothing new. Turned on but not reachable, the button reports that ConTower is unavailable
+and what to do.
 
 This is a separate feature from the Runway. `workspace-runway.md` keeps its rule that no Runway,
 sort or import action starts an agent, sends input to tmux or invokes ConTower. The only action
@@ -74,8 +76,11 @@ The `cloudId` can be empty until it is detected (VERM-19). On a click:
    detection step he needs to take (outcome `not-sent`, reason `jira-cloud-id-missing`).
 3. Ordinary Jira browsing stays available either way.
 
-The button and the detection wiring are implemented in VERM-127; this contract only defines the
-behaviour.
+Implemented in VERM-127. Detection reads the site's `/_edge/tenant_info`, which needs no
+sign-in, so it never asks Kevin anything. The detected value is saved on the workspace's own
+configuration and used for the click even if that save fails. When it cannot be detected, the
+panel says so and asks him to check that the workspace's site URL is his Atlassian site and that
+the site is reachable.
 
 ### The explicit Jira-to-YouTrack mapping
 
@@ -166,5 +171,8 @@ version 2); any change to the Runway's no-dispatch rule.
 
 ## Wireframe
 
-None yet. The button sits with the existing header actions on the YouTrack panel and in a new
-actions area on the Jira panel (VERM-127).
+None. The button (**Work in ConTower**) sits with the existing header actions on the YouTrack
+panel and in a new actions area beside Close on the Jira panel. It is disabled while a request is
+in flight, so a double-click sends one request. The outcome appears under the header and can be
+dismissed. Until VERM-128 adds the chooser, `choose-lane` and `ended-session-known` say what
+ConTower found and that the choice is made in ConTower (VERM-127).

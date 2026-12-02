@@ -7,6 +7,7 @@ import { FIELD_KEYS, getFieldDef, type FieldKey } from '../../../shared/fields';
 import { STATUS_COLORS, PRIORITY_COLORS, CATEGORY_COLORS, getContrastColor } from '../project-board/colors';
 import { FocusControl } from '../project-board/FocusControl';
 import { RunwayNumberControl } from '../runway/RunwayNumberControl';
+import { useWorkInContower, WorkInContowerButton, WorkInContowerResult } from '../work-in-contower/WorkInContower';
 import { useIssueDetail, usePatchIssue, useDeleteIssue } from './api';
 import { selectEditorState, type SelectEditorState } from '../../../shared/projectFieldValues';
 import { useProjectFieldValues } from '../project-fields/useProjectFieldValues';
@@ -441,6 +442,11 @@ export function TaskDetailPanel({
   runwayWorkspaceId = null,
 }: TaskDetailPanelProps) {
   const { data: issue, isLoading, isError, error, refetch } = useIssueDetail(issueId);
+  // Work in ConTower (VERM-127): the active YouTrack workspace and the issue's
+  // entity ID (its native ID) and readable key.
+  const contower = useWorkInContower(
+    runwayWorkspaceId && issue ? { workspaceId: runwayWorkspaceId, issue: { nativeId: issue.id, key: issue.idReadable, summary: issue.summary } } : null,
+  );
   // The caller-supplied projectShortName is null from any cross-project view
   // (WorkspaceBoard's "All tasks", and Priority Desk — VERM-5) since neither
   // has one "active project" to hand down. Once the issue itself has loaded,
@@ -623,6 +629,7 @@ export function TaskDetailPanel({
           )}
         </div>
         <div className={styles.headerActions}>
+          <WorkInContowerButton state={contower} />
           {timer?.issueId === issueId ? (
             <Button
               size="small"
@@ -660,6 +667,8 @@ export function TaskDetailPanel({
           />
         </div>
       </div>
+
+      <WorkInContowerResult state={contower} className={styles.contowerResult} />
 
       {/* Delete confirmation */}
       {confirmDelete && (
