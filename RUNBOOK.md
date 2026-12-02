@@ -938,6 +938,29 @@ place. "Dependency constraints worth knowing" in the repository's agent notes ex
   `app/pnpm-workspace.yaml`, revert it and choose the newest version that is old
   enough. That exclusion list turns off the supply-chain age check for those packages.
 
+### E2e tests and the desktop
+
+The e2e suite must not run on a desktop someone is using unless they have agreed to that session.
+`pnpm lint`, `typecheck`, `test` and `package` are always fine.
+
+**`xvfb-run` alone does not isolate it on a Wayland desktop.** It changes only `DISPLAY`. The harness
+passes the environment to Electron, which sees `WAYLAND_DISPLAY`, chooses Wayland and opens its
+windows on the real desktop. To run on a virtual display, also remove the Wayland variables and use
+a private runtime directory and no session bus:
+
+```bash
+rt=$(mktemp -d)
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY -u DISPLAY \
+  XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/none" \
+  xvfb-run -n 177 -s "-screen 0 1920x1080x24 -nolisten tcp" pnpm exec playwright test
+```
+
+Use a display number nothing else uses: `-a` can attach to a leftover Xvfb with a small screen, where
+14 tests fail. With this command the whole suite passed (461, 3 skipped) on 2026-12-02.
+
+Run one file first and check that its process has `--ozone-platform=x11` before running everything.
+Making this the default is VERM-154. macOS has no equivalent, so a local run there uses the desktop.
+
 ### Gate for every dependency PR
 
 ```bash
@@ -945,7 +968,7 @@ cd app
 pnpm install --frozen-lockfile
 pnpm lint && pnpm typecheck && pnpm test
 pnpm package
-pnpm test:e2e:fresh          # packaged e2e; not in CI, so run it locally
+pnpm test:e2e:fresh          # packaged e2e; not in CI. Isolated, see above
 ```
 
 `pnpm test:e2e` and `pnpm test:e2e:fresh` are the same: both package an **e2e build**
