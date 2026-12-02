@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.8.2] - 2026-12-02
 
+### Added
+
+- **Work in ConTower, off by default** (VERM-124). Turned on in **Settings → ConTower**, it adds a
+  **Work in ConTower** button to the YouTrack and Jira ticket panels. The button asks ConTower, a
+  separate optional desktop app on the same computer, to work that ticket. While it is off the button
+  is hidden and nothing changes. This entry was missing when v1.8.2 was published.
+
 ### Fixed
 
 - **Saving no longer reverts another computer's configuration changes** (VERM-151). With
