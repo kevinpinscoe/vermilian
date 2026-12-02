@@ -55,22 +55,42 @@ export function useActiveWorkspace() {
   });
 }
 
+const SAVE_WORKSPACE_CONFIG_KEY = ['save-workspace-config'];
+
 export function useSaveWorkspaceConfig() {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: SAVE_WORKSPACE_CONFIG_KEY,
+    // Shown at once, so a second quick edit starts from the first one instead
+    // of conflicting with it (VERM-151).
+    onMutate: async ({ config }) => {
+      await queryClient.cancelQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
+      const previous = queryClient.getQueryData<VermilianConfig | null>(WORKSPACE_CONFIG_QUERY_KEY);
+      queryClient.setQueryData(WORKSPACE_CONFIG_QUERY_KEY, config);
+      return { previous };
+    },
     // A refusal resolves with ok: false, so it has to be raised here or the
     // user never learns the change was not saved (VERM-72).
-    mutationFn: async (config: VermilianConfig) => {
-      const result = await window.vermilian.saveWorkspaceConfig(config);
+    // `base` is the layout `config` was made from, so only the change is
+    // saved and another computer's changes are kept (VERM-151).
+    // networkMode: a save made offline fails now and says so; React Query would
+    // otherwise hold it in memory and send it, stale, on reconnection.
+    networkMode: 'always',
+    mutationFn: async ({ config, base }: { config: VermilianConfig; base: VermilianConfig | null }) => {
+      const result = await window.vermilian.saveWorkspaceConfig(config, base);
       if (!result.ok) throw new Error(result.error ?? 'The workspace change could not be saved.');
       return result;
     },
     onSuccess: () => {
+      // Not while a later edit is still saving: the reload would not hold it yet.
+      if (queryClient.isMutating({ mutationKey: SAVE_WORKSPACE_CONFIG_KEY }) > 1) return;
       void queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
     },
-    onError: (error) => {
+    onError: (error, _vars, context) => {
       useToastStore.getState().show('negative', error.message);
+      // Back to what was there, so trying again is still a change to save.
+      if (context) queryClient.setQueryData(WORKSPACE_CONFIG_QUERY_KEY, context.previous);
       void queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
     },
   });

@@ -100,7 +100,10 @@ const BOARD_SHAPE = struct({
   colors: { t: 'record', of: LEAF },
 });
 
-const FOLDER_SHAPE = struct({ id: LEAF, name: LEAF, order: LEAF, parentId: LEAF, projectIds: LEAF });
+// A folder's projects merge one by one, in order (VERM-151): two computers that
+// add different projects both keep theirs, and a removal on one side never
+// takes the other side's addition with it.
+const FOLDER_SHAPE = struct({ id: LEAF, name: LEAF, order: LEAF, parentId: LEAF, projectIds: { t: 'keyed', key: 'id', of: LEAF } });
 
 // The backend merges per field while its kind is the same on every side; a
 // change of kind replaces the whole connection, so it is one value then.

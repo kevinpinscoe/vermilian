@@ -19,15 +19,14 @@
 //   attempt starts again rather than overwriting.
 // - After writing, the article is read back. If it no longer holds what was
 //   written, another writer landed in between, and the attempt starts again.
-//   If our own write is what overwrote theirs, *their* read-back fails the
-//   same way and they re-apply their edit on top of ours — so a lost known-
-//   field edit is recovered as long as both writers run this code to the end.
+//   If our own write overwrote theirs *before* their read-back, they see it
+//   and re-apply their edit on top of ours. If their read-back came first,
+//   they reported success and their edit is lost (measured, VERM-135).
 // - Attempts are bounded. A race that never settles is reported as
 //   'race-unresolved', never as success.
 //
-// What remains: a write by a client that does not run this loop (an older
-// Vermilian, a hand edit in YouTrack) landing in the gap between our last
-// check and our write can still be overwritten, and simultaneous creates can
+// What remains: any write landing in the gap between our last check and our
+// write — another Vermilian's, or a hand edit — can still be overwritten, and simultaneous creates can
 // still produce two articles — which discovery then reports as ambiguous.
 
 import {

@@ -106,7 +106,7 @@ const api: VermilianAPI = {
     ipcRenderer.on('config:sync-status', (_e, status: ConfigSyncStatus) => callback(status));
   },
   getBoardConfig: (projectId: string) => ipcRenderer.invoke(IPC.getBoardConfig, projectId),
-  saveBoardConfig: (config: unknown) => ipcRenderer.invoke(IPC.saveBoardConfig, config),
+  saveBoardConfig: (config: unknown, base: unknown) => ipcRenderer.invoke(IPC.saveBoardConfig, config, base),
   resetBoardConfig: (projectId: string) => ipcRenderer.invoke(IPC.resetBoardConfig, projectId),
   getDismissals: () => ipcRenderer.invoke(IPC.getDismissals),
   saveDismissal: (entry: unknown) => ipcRenderer.invoke(IPC.saveDismissal, entry),
@@ -143,8 +143,8 @@ const api: VermilianAPI = {
   openUserData: () => ipcRenderer.invoke(IPC.openUserData),
   getProjects: () => ipcRenderer.invoke(IPC.getProjects),
   getWorkspaceConfig: () => ipcRenderer.invoke(IPC.getWorkspaceConfig),
-  saveWorkspaceConfig: (config: VermilianConfig) =>
-    ipcRenderer.invoke(IPC.saveWorkspaceConfig, config),
+  saveWorkspaceConfig: (config: VermilianConfig, base: unknown) =>
+    ipcRenderer.invoke(IPC.saveWorkspaceConfig, config, base),
   deleteWorkspace: (workspaceId: string, destinationId: string | null) =>
     ipcRenderer.invoke(IPC.deleteWorkspace, workspaceId, destinationId),
   getActiveWorkspace: () => ipcRenderer.invoke(IPC.getActiveWorkspace),

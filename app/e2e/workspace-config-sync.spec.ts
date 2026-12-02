@@ -61,7 +61,7 @@ test.describe('Workspace config: stale-id pruning on save', () => {
       ),
     };
 
-    await page.evaluate((cfg) => window.vermilian.saveWorkspaceConfig(cfg), corrupted);
+    await page.evaluate((cfg) => window.vermilian.saveWorkspaceConfig(cfg, null), corrupted);
 
     const after = await page.evaluate(() => window.vermilian.getWorkspaceConfig());
     const ids = after!.workspaces[0].folders[0].projectIds;

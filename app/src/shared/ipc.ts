@@ -926,7 +926,11 @@ export interface VermilianAPI {
   // a concurrent edit from another machine, or an incompatible config version).
   onSyncStatus(callback: (status: ConfigSyncStatus) => void): void;
   getBoardConfig(projectId: string): Promise<import('./boardConfig').BoardConfig>;
-  saveBoardConfig(config: import('./boardConfig').BoardConfig): Promise<void>;
+  /** `base` is the settings the edit was made from; only the change is written (VERM-151). */
+  saveBoardConfig(
+    config: import('./boardConfig').BoardConfig,
+    base: import('./boardConfig').BoardConfig,
+  ): Promise<{ ok: boolean; error?: string }>;
   resetBoardConfig(projectId: string): Promise<void>;
   // Priority Desk "Not this week" dismissals (VERM-6) — persisted in the
   // _vermilian-config Article's `dismissals` map, same pattern as board config.
@@ -998,7 +1002,8 @@ export interface VermilianAPI {
   getProjects(): Promise<YouTrackProject[]>;
   getWorkspaceConfig(): Promise<VermilianConfig | null>;
   openExternalUrl(url: string): Promise<void>;
-  saveWorkspaceConfig(config: VermilianConfig): Promise<{ ok: boolean; error?: string }>;
+  /** `base` is the layout the edit was made from; null only where none exists yet (VERM-151). */
+  saveWorkspaceConfig(config: VermilianConfig, base: VermilianConfig | null): Promise<{ ok: boolean; error?: string }>;
   // Per-workspace storage only (VERM-72): moves the projects to `destinationId`
   // when one is given, then permanently deletes the workspace's article.
   deleteWorkspace(workspaceId: string, destinationId: string | null): Promise<{ ok: boolean; error?: string }>;

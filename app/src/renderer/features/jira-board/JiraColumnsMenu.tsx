@@ -23,6 +23,8 @@ interface JiraColumnsMenuProps {
 export function JiraColumnsMenu({ workspaceId, statuses, hidden, onSaved }: JiraColumnsMenuProps) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Set<string>>(new Set(hidden));
+  // The list the menu opened with: the base of the save (VERM-151).
+  const [openedWith, setOpenedWith] = useState(hidden);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -40,6 +42,7 @@ export function JiraColumnsMenu({ workspaceId, statuses, hidden, onSaved }: Jira
 
   function openMenu() {
     setDraft(new Set(hidden));
+    setOpenedWith(hidden);
     setError(null);
     setOpen((o) => !o);
   }
@@ -48,7 +51,7 @@ export function JiraColumnsMenu({ workspaceId, statuses, hidden, onSaved }: Jira
     setSaving(true);
     setError(null);
     try {
-      const problem = await saveJiraHiddenStatuses(workspaceId, listed.filter((s) => draft.has(s) && !isAlwaysShownStatus(s)));
+      const problem = await saveJiraHiddenStatuses(workspaceId, listed.filter((s) => draft.has(s) && !isAlwaysShownStatus(s)), openedWith);
       if (problem) { setError(problem); return; }
       onSaved();
       setOpen(false);

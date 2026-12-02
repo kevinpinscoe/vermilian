@@ -145,7 +145,7 @@ test.describe('Per-workspace storage activation', () => {
     const page = await ready(app);
     // A board change still inside the 1.5 s debounce when activation starts.
     const board = { ...defaultBoardConfig('0-e1'), colors: { status: { Open: '#00aa00' } } };
-    await page.evaluate((b) => window.vermilian.saveBoardConfig(b), board);
+    await page.evaluate(([b, from]) => window.vermilian.saveBoardConfig(b, from), [board, defaultBoardConfig('0-e1')] as const);
     const r = await api.activate(page);
     expect(r).toMatchObject({ ok: true, outcome: 'activated' });
     const legacy = JSON.parse((await api.sources(page))[0].content) as { boards: Record<string, { colors?: unknown }> };
@@ -159,7 +159,7 @@ test.describe('Per-workspace storage activation', () => {
     const page = await ready(app);
     await page.evaluate(() => window.vermilian.debugFailConfigWrites!(1000));
     const board = { ...defaultBoardConfig('0-e1'), colors: { status: { Open: '#aa0000' } } };
-    await page.evaluate((b) => window.vermilian.saveBoardConfig(b), board);
+    await page.evaluate(([b, from]) => window.vermilian.saveBoardConfig(b, from), [board, defaultBoardConfig('0-e1')] as const);
     const before = await api.sources(page);
     const r = await api.activate(page);
     expect(r).toMatchObject({ ok: false, reason: 'legacy-save-unresolved' });
@@ -216,8 +216,8 @@ test.describe('Per-workspace storage activation', () => {
     const before = await api.sources(page);
 
     // A board-settings save on this machine is refused, not written.
-    await page.evaluate((b) => window.vermilian.saveBoardConfig(b), { ...defaultBoardConfig('0-e1'), colors: { status: { Open: '#123456' } } });
-    await page.evaluate(() => window.vermilian.saveWorkspaceConfig({ version: 1, activeWorkspaceId: '', workspaces: [] }));
+    await page.evaluate(([b, from]) => window.vermilian.saveBoardConfig(b, from), [{ ...defaultBoardConfig('0-e1'), colors: { status: { Open: '#123456' } } }, defaultBoardConfig('0-e1')] as const);
+    await page.evaluate(() => window.vermilian.saveWorkspaceConfig({ version: 1, activeWorkspaceId: '', workspaces: [] }, null));
     await page.waitForTimeout(2_500); // past the 1.5 s debounce
     expect(await api.sources(page)).toEqual(before);
 
@@ -241,7 +241,7 @@ test.describe('Per-workspace storage activation', () => {
     const w2Before = (await byId())[W2];
 
     const board = { ...defaultBoardConfig('0-e1'), colors: { status: { Open: '#00aa00' } } };
-    await page.evaluate((b) => window.vermilian.saveBoardConfig(b), board);
+    await page.evaluate(([b, from]) => window.vermilian.saveBoardConfig(b, from), [board, defaultBoardConfig('0-e1')] as const);
     await expect.poll(async () => (await byId())[W1].boards['0-e1']?.colors).toEqual({ status: { Open: '#00aa00' } });
     expect(await page.evaluate(() => window.vermilian.getBoardConfig('0-e1'))).toMatchObject({ colors: { status: { Open: '#00aa00' } } });
 

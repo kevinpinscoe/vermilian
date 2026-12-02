@@ -6,12 +6,14 @@ import { withJiraHiddenStatuses } from '../../../shared/workspaceSetup';
 import { toggleHiddenStatus } from './jiraBoard';
 
 /** Saves the hidden list; returns what went wrong, or null. */
-export async function saveJiraHiddenStatuses(workspaceId: string, hidden: string[]): Promise<string | null> {
+export async function saveJiraHiddenStatuses(workspaceId: string, hidden: string[], was: string[]): Promise<string | null> {
   // The document the edit starts from: the base of the save's three-way merge.
   const read = await window.vermilian.readWorkspaceArticle(workspaceId);
   if (!read.ok) return read.message;
   if (read.entry.status !== 'ok') return read.entry.message;
-  const base = read.entry.document;
+  // The list the choice was made from, so a list changed on another computer
+  // meanwhile is a conflict and not overwritten (VERM-151).
+  const base = withJiraHiddenStatuses(read.entry.document, was);
   const r = await window.vermilian.updateWorkspaceArticle(base, withJiraHiddenStatuses(base, hidden));
   return r.ok ? null : r.message;
 }
@@ -33,7 +35,7 @@ export function useJiraHiddenStatuses(workspaceId: string, saved: string[], onSa
     setSaving(true);
     setError(null);
     try {
-      const problem = await saveJiraHiddenStatuses(workspaceId, next);
+      const problem = await saveJiraHiddenStatuses(workspaceId, next, hidden);
       if (problem) {
         setPending(null);
         setError(problem);

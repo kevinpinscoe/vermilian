@@ -131,7 +131,7 @@ test.describe('Quitting with unsaved changes (VERM-123)', () => {
     expect(config).not.toBeNull();
     const ws = config!.workspaces[0];
     const renamed = { ...config!, workspaces: [{ ...ws, name: `${ws.name} renamed` }, ...config!.workspaces.slice(1)] };
-    await page.evaluate((c) => window.vermilian.saveWorkspaceConfig(c), renamed);
+    await page.evaluate(([c, b]) => window.vermilian.saveWorkspaceConfig(c, b), [renamed, config!] as const);
 
     await requestQuit(app);
     await expect(dialog(page)).toBeVisible({ timeout: 15_000 });
@@ -280,10 +280,9 @@ test.describe('Closing the window without quitting, as on macOS (VERM-123 review
   test('a write that cannot be saved asks at the window close, and again when quitting with no window', async () => {
     await page.evaluate(() => window.vermilian.debugFailConfigWrites!(1_000));
     const config = await page.evaluate(() => window.vermilian.getWorkspaceConfig());
-    const ws = config!.workspaces[0];
     await page.evaluate(
-      (c) => window.vermilian.saveWorkspaceConfig(c),
-      { ...config!, workspaces: [{ ...ws, name: `${ws.name} renamed` }, ...config!.workspaces.slice(1)] },
+      ([c, b]) => window.vermilian.saveWorkspaceConfig(c, b),
+      [{ ...config!, workspaces: config!.workspaces.map((w, i) => (i === 0 ? { ...w, name: `${w.name} renamed` } : w)) }, config!] as const,
     );
 
     // Closing the window flushes first, while it can still ask.

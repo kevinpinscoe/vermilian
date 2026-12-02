@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from './workspaceSchema';
 import type { WorkspaceArticleEntry } from './workspaceArticle';
+import { mergeWorkspaceEdit } from './workspaceMerge';
 import { planLayoutWrites, planWorkspaceDelete } from './workspaceLayout';
 
 // Fictional values only.
@@ -26,26 +27,70 @@ const layout = (ws: Array<Pick<WorkspaceDocument, 'workspaceId' | 'name' | 'orde
 
 describe('planLayoutWrites', () => {
   it('writes only the workspaces that changed, keeping their backend, credentials and boards', () => {
-    const plan = planLayoutWrites(layout([{ ...docA, name: 'Renamed' }, docB]), existing);
+    const plan = planLayoutWrites(layout([{ ...docA, name: 'Renamed' }, docB]), layout([docA, docB]), existing);
     if (!plan.ok) throw new Error(plan.error);
     expect(plan.writes).toHaveLength(1);
-    expect(plan.writes[0].base).toBe(docA);
+    expect(plan.writes[0].base).toEqual(docA);
     expect(plan.writes[0].edited).toEqual({ ...docA, name: 'Renamed' });
   });
 
   it('an unchanged layout writes nothing', () => {
-    expect(planLayoutWrites(layout([docA, docB]), existing)).toEqual({ ok: true, writes: [] });
+    expect(planLayoutWrites(layout([docA, docB]), layout([docA, docB]), existing)).toEqual({ ok: true, writes: [] });
   });
 
   it('refuses to remove a workspace, and a workspace with no article', () => {
-    expect(planLayoutWrites(layout([docA]), existing)).toMatchObject({ ok: false });
-    expect(planLayoutWrites(layout([docA, docB, { ...docB, workspaceId: 'workspace-1700000000003' }]), existing)).toMatchObject({ ok: false });
+    expect(planLayoutWrites(layout([docA]), layout([docA, docB]), existing)).toMatchObject({ ok: false });
+    expect(planLayoutWrites(layout([docA, docB, { ...docB, workspaceId: 'workspace-1700000000003' }]), layout([docA, docB]), existing)).toMatchObject({ ok: false });
   });
 
   it('refuses when an article is ambiguous', () => {
     const amb = new Map(existing);
     amb.set(docB.workspaceId, { workspaceId: docB.workspaceId, status: 'ambiguous', articleIds: ['x', 'y'], message: 'two articles' });
-    expect(planLayoutWrites(layout([docA, docB]), amb)).toEqual({ ok: false, error: 'two articles' });
+    expect(planLayoutWrites(layout([docA, docB]), layout([docA, docB]), amb)).toEqual({ ok: false, error: 'two articles' });
+  });
+});
+
+describe('planLayoutWrites from a stale layout (VERM-151)', () => {
+  const folder = (...projectIds: string[]) => [{ id: 'folder-a', name: 'Projects', order: 0, parentId: null, projectIds }];
+  const two = { ...docB, folders: folder('0-90') };
+  const base = layout([docA, two]);
+  const now = (...docs: WorkspaceDocument[]) => new Map(docs.map((d) => [d.workspaceId, entry(d)]));
+
+  it('a change to one workspace writes nothing to another that moved on', () => {
+    const plan = planLayoutWrites(layout([docA, { ...two, name: 'Renamed' }]), base, now({ ...docA, folders: folder('0-12', '0-13') }, two));
+    if (!plan.ok) throw new Error(plan.error);
+    expect(plan.writes.map((w) => w.edited.workspaceId)).toEqual([two.workspaceId]);
+  });
+
+  it('keeps a project added elsewhere to the same folder', () => {
+    const remote = { ...docA, folders: folder('0-12', '0-13') };
+    const plan = planLayoutWrites(layout([{ ...docA, folders: folder('0-12', '0-14') }, two]), base, now(remote, two));
+    if (!plan.ok) throw new Error(plan.error);
+    const merged = mergeWorkspaceEdit(plan.writes[0].base, plan.writes[0].edited, remote);
+    if (!merged.ok) throw new Error('conflict');
+    expect([...merged.document.folders[0].projectIds].sort()).toEqual(['0-12', '0-13', '0-14']);
+  });
+
+  it('a name changed on both sides is refused, and nothing is planned', () => {
+    const plan = planLayoutWrites(layout([{ ...docA, name: 'Mine' }, { ...two, name: 'Also mine' }]), base, now({ ...docA, name: 'Theirs' }, two));
+    expect(plan).toMatchObject({ ok: false });
+    expect((plan as { error: string }).error).toContain('another computer');
+  });
+
+  it('ignores a workspace created elsewhere, and reports an edited one deleted elsewhere', () => {
+    const created = { ...docB, workspaceId: 'workspace-1700000000009', name: 'New', order: 2 };
+    expect(planLayoutWrites(layout([{ ...docA, name: 'Mine' }, two]), base, now(docA, two, created))).toMatchObject({ ok: true });
+    expect(planLayoutWrites(layout([docA, { ...two, name: 'Mine' }]), base, now(docA))).toMatchObject({ ok: false });
+    expect(planLayoutWrites(layout([{ ...docA, name: 'Mine' }, two]), base, now(docA))).toMatchObject({ ok: true });
+  });
+
+  it('a move adds before it removes, and is refused when the project was moved elsewhere first', () => {
+    const moved = layout([{ ...docA, folders: folder() }, { ...two, folders: folder('0-90', '0-12') }]);
+    const plan = planLayoutWrites(moved, base, now(docA, two));
+    if (!plan.ok) throw new Error(plan.error);
+    expect(plan.writes.map((w) => w.edited.workspaceId)).toEqual([two.workspaceId, docA.workspaceId]);
+    const third = { ...docB, workspaceId: 'workspace-1700000000008', name: 'Third', folders: folder('0-12') };
+    expect(planLayoutWrites(moved, layout([docA, two]), now({ ...docA, folders: folder() }, two, third))).toMatchObject({ ok: false });
   });
 });
 

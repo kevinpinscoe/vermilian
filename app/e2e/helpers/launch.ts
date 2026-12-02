@@ -1,4 +1,5 @@
 import { _electron as electron, ElectronApplication } from '@playwright/test';
+import fs from 'fs';
 import path from 'path';
 import { newProfileDir } from './profiles';
 
@@ -147,4 +148,22 @@ export async function launchAppWithEnv(extraEnv: Record<string, string>): Promis
     args: [`--user-data-dir=${freshUserDataDir()}`, ...ELECTRON_ARGS],
     env: { ...process.env, VERMILIAN_E2E: '1', ...extraEnv },
   });
+}
+
+// Launches against a shared fake YouTrack over HTTP (helpers/sharedYouTrack.ts),
+// with the real client instead of the in-memory fake, so two instances see one
+// server. HOME is the profile directory: nothing of the user's is read.
+export async function launchAgainstServer(url: string, generation: string): Promise<ElectronApplication> {
+  const dir = freshUserDataDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const token = path.join(dir, 'token');
+  fs.writeFileSync(token, 'test-token');
+  fs.writeFileSync(path.join(dir, 'app-config.json'), JSON.stringify({ youtrackUrl: url, youtrackLogin: 'tester', youtrackTokenFile: token }));
+  fs.writeFileSync(
+    path.join(dir, 'workspace-storage.json'),
+    JSON.stringify({ schema: 1, mode: 'per-workspace', generation, changedAt: null, backupFile: null }),
+  );
+  const env = { ...process.env, HOME: dir, XDG_CONFIG_HOME: path.join(dir, '.config') } as Record<string, string>;
+  delete env.VERMILIAN_E2E;
+  return launch({ executablePath: EXECUTABLE, args: [`--user-data-dir=${dir}`, ...ELECTRON_ARGS], env });
 }

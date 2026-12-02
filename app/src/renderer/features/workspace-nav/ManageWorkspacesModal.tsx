@@ -57,7 +57,8 @@ function deleteWorkspace(config: VermilianConfig, wsId: string): VermilianConfig
 interface ManageWorkspacesModalProps {
   config: VermilianConfig;
   onClose: () => void;
-  onSave: (config: VermilianConfig) => void;
+  /** `base` is the layout `config` was made from (VERM-151). */
+  onSave: (config: VermilianConfig, base: VermilianConfig) => void;
   // Called when the currently-active workspace is deleted, with the new active id,
   // so the rail can switch away from the now-gone workspace.
   onActiveWorkspaceChanged: (id: string) => void;
@@ -96,14 +97,14 @@ export function ManageWorkspacesModal({
   function commitRename(ws: Workspace) {
     const name = draft.trim();
     setEditingId(null);
-    if (name && name !== ws.name) onSave(renameWorkspace(config, ws.id, name));
+    if (name && name !== ws.name) onSave(renameWorkspace(config, ws.id, name), config);
   }
 
   function handleMove(ws: Workspace, dir: -1 | 1) {
     const idx = sorted.findIndex((w) => w.id === ws.id);
     const target = idx + dir;
     if (idx === -1 || target < 0 || target >= sorted.length) return;
-    onSave(reorderWorkspaces(config, idx, target));
+    onSave(reorderWorkspaces(config, idx, target), config);
   }
 
   function requestDelete(ws: Workspace) {
@@ -158,7 +159,7 @@ export function ManageWorkspacesModal({
     if (config.activeWorkspaceId === deleteTarget.id) {
       onActiveWorkspaceChanged(next.activeWorkspaceId);
     }
-    onSave(next);
+    onSave(next, config);
     cancelDelete();
   }
 

@@ -82,6 +82,7 @@ import { createTaskService, AI_CREATE_WORKSPACE_CHANGED_MESSAGE } from './servic
 import { runwayWorkspaceTracker } from '../shared/runwayItem';
 import type { AppConfig } from '../shared/config';
 import { pruneStaleProjectIds, type VermilianConfig } from '../shared/workspace';
+import { planBoardSave } from '../shared/boardSave';
 import { readConfig, writeConfig } from './services/config';
 import {
   saveSecret,
@@ -1005,10 +1006,11 @@ export function registerIpc(): void {
 
   ipcMain.handle(
     IPC.saveWorkspaceConfig,
-    async (_e, config: VermilianConfig): Promise<{ ok: boolean; error?: string }> => {
+    async (_e, config: VermilianConfig, base: VermilianConfig | null): Promise<{ ok: boolean; error?: string }> => {
       if (workspaceStorageMode() === 'per-workspace') {
-        // One merge-and-verify update per changed workspace article (VERM-53).
-        const r = await savePerWorkspaceLayout(config);
+        // One merge-and-verify update per changed workspace article (VERM-53),
+        // from the layout the edit was made from (VERM-151).
+        const r = await savePerWorkspaceLayout(config, base);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
       return saveLegacyWorkspaceConfig(config);
@@ -1438,10 +1440,12 @@ export function registerIpc(): void {
   ipcMain.handle(
     IPC.createWorkspaceArticle,
     async (_e, doc: WorkspaceDocument): Promise<SaveWorkspaceArticleResult> => {
-      const guard = await storageGuard('per-workspace');
-      if (!guard.allowed) return { ok: false, reason: 'write-failed', message: guard.message };
-      const client = await workspaceArticleClient();
-      return client ? workspaceArticles.createWorkspaceArticle(client, doc) : NOT_CONFIGURED_WS;
+      return queued(async () => {
+        const guard = await storageGuard('per-workspace');
+        if (!guard.allowed) return { ok: false, reason: 'write-failed', message: guard.message };
+        const client = await workspaceArticleClient();
+        return client ? workspaceArticles.createWorkspaceArticle(client, doc) : NOT_CONFIGURED_WS;
+      });
     },
   );
 
@@ -1472,7 +1476,7 @@ export function registerIpc(): void {
           message: problem,
         };
       }
-      return workspaceArticles.updateWorkspaceArticle(client, base, edited);
+      return queued(() => workspaceArticles.updateWorkspaceArticle(client, base, edited));
     },
   );
 
@@ -1910,7 +1914,22 @@ export function registerIpc(): void {
 
   type WorkspaceWrite = { ok: true } | { ok: false; error: string };
 
-  async function guardedWorkspaceWrite(
+  // One at a time on this computer (VERM-151): two saves started together would
+  // otherwise read the same article and race each other.
+  let writeQueue: Promise<unknown> = Promise.resolve();
+  function queued<T>(run: () => Promise<T>): Promise<T> {
+    const next = writeQueue.then(run, run);
+    writeQueue = next.catch(() => undefined);
+    return next;
+  }
+
+  function guardedWorkspaceWrite(
+    run: (client: WorkspaceArticleClient) => Promise<WorkspaceWrite>,
+  ): Promise<WorkspaceWrite> {
+    return queued(() => guardedWorkspaceWriteNow(run));
+  }
+
+  async function guardedWorkspaceWriteNow(
     run: (client: WorkspaceArticleClient) => Promise<WorkspaceWrite>,
   ): Promise<WorkspaceWrite> {
     const guard = await storageGuard('per-workspace');
@@ -1921,32 +1940,41 @@ export function registerIpc(): void {
   }
 
   /** Apply `edit` to the active workspace's article. */
-  async function editActiveWorkspace(edit: (doc: WorkspaceDocument) => WorkspaceDocument | string): Promise<WorkspaceWrite> {
+  async function editActiveWorkspace(
+    edit: (doc: WorkspaceDocument) => WorkspaceDocument | string | { base: WorkspaceDocument; edited: WorkspaceDocument },
+  ): Promise<WorkspaceWrite> {
     return guardedWorkspaceWrite(async (client) => {
       const activeId = (await activeWorkspaceContext()).workspaceId;
       if (!activeId) return { ok: false, error: NO_WORKSPACE_MESSAGE };
       const read = await workspaceArticles.readWorkspaceArticle(client, activeId);
       if (!read.ok) return { ok: false, error: read.message };
       if (read.entry.status !== 'ok') return { ok: false, error: read.entry.message };
-      const base = read.entry.document;
-      const edited = edit(base);
-      if (typeof edited === 'string') return { ok: false, error: edited };
+      const result = edit(read.entry.document);
+      if (typeof result === 'string') return { ok: false, error: result };
+      const { base, edited } = 'edited' in result ? result : { base: read.entry.document, edited: result };
       const saved = await workspaceArticles.updateWorkspaceArticle(client, base, edited);
       return saved.ok ? { ok: true } : { ok: false, error: saved.message };
     });
   }
 
   /** The rail's layout (VermilianConfig) written as one article per workspace. */
-  async function savePerWorkspaceLayout(config: VermilianConfig): Promise<WorkspaceWrite> {
+  async function savePerWorkspaceLayout(config: VermilianConfig, base: VermilianConfig | null): Promise<WorkspaceWrite> {
+    if (!Array.isArray(base?.workspaces)) return { ok: false, error: 'The change did not say which layout it was made from. Nothing was saved.' };
+    const from = base;
     return guardedWorkspaceWrite(async (client) => {
       const listed = await workspaceArticles.listWorkspaceArticles(client);
       if (!listed.ok) return { ok: false, error: listed.message };
       const existing = new Map(listed.workspaces.map((e) => [e.workspaceId, e]));
-      const plan = planLayoutWrites(config, existing);
+      const plan = planLayoutWrites(config, from, existing);
       if (!plan.ok) return { ok: false, error: plan.error };
+      let written = 0;
       for (const w of plan.writes) {
         const r = await workspaceArticles.updateWorkspaceArticle(client, w.base, w.edited);
-        if (!r.ok) return { ok: false, error: r.message };
+        if (!r.ok) {
+          const partly = written > 0 ? ` Part of this change was already saved (${written} of ${plan.writes.length} workspaces); check the workspaces before trying again.` : '';
+          return { ok: false, error: r.message + partly };
+        }
+        written += 1;
       }
       return { ok: true };
     });
@@ -2360,23 +2388,28 @@ export function registerIpc(): void {
     return articleConfig.getBoardConfig(projectId);
   });
 
-  ipcMain.handle(IPC.saveBoardConfig, async (_e, config: BoardConfig): Promise<void> => {
+  ipcMain.handle(IPC.saveBoardConfig, async (_e, config: BoardConfig, base: BoardConfig): Promise<{ ok: boolean; error?: string }> => {
     if (workspaceStorageMode() === 'per-workspace') {
-      const r = await editActiveWorkspace((doc) =>
-        workspaceProjectIds(doc).includes(config.boardId)
-          ? { ...doc, boards: { ...doc.boards, [config.boardId]: config } }
-          : `Project ${config.boardId} is not in the active workspace; its board settings were not saved.`,
-      );
+      const r = await editActiveWorkspace((doc) => {
+        if (!workspaceProjectIds(doc).includes(config.boardId)) {
+          return `Project ${config.boardId} is not in the active workspace; its board settings were not saved.`;
+        }
+        // Only what changed from `base` is written (VERM-151).
+        if (typeof base !== 'object' || base === null) return 'The change did not say which board settings it was made from. Nothing was saved.';
+        const plan = planBoardSave(doc, base, config);
+        return plan.ok ? { base: plan.base, edited: plan.edited } : plan.error;
+      });
       if (!r.ok) notifySyncStatus({ kind: 'storage-blocked', message: r.error });
-      return;
+      return r;
     }
     if (!articleConfig.updateBoardConfig(config)) {
       notifySyncStatus({ kind: 'storage-blocked', message: articleConfig.ACTIVATION_IN_PROGRESS_MESSAGE });
-      return;
+      return { ok: false, error: articleConfig.ACTIVATION_IN_PROGRESS_MESSAGE };
     }
     const cfg = await readConfig();
     const token = await loadYtToken(cfg);
     if (cfg.youtrackUrl && token) articleConfig.scheduleSave(cfg.youtrackUrl, token);
+    return { ok: true };
   });
 
   // ─── Priority Desk "Not this week" dismissals (VERM-6) ───────────────────────
