@@ -76,19 +76,44 @@ What the code does today (v1.8.1, read on 2026-12-02; nothing was prototyped):
 
 ### 3. Storage modes
 
-Shared membership needs **per-workspace storage**. Legacy storage keeps today's behavior and says
-why, because it cannot hold separate board settings and its remote merge can drop a membership edit.
-The user decides this (decision M1).
+Shared membership **requires per-workspace storage** (decision M1, approved 2026-12-02). Legacy storage
+keeps today's behavior, with an explanation and migration guidance where the feature would be. The
+new project association in Markdown import is disabled under legacy (D4a); existing imports work.
 
 ### 4. Compatibility between versions
 
-Older versions read shared membership correctly but **strip** it when the user adds, moves or deletes
-through them. The proposal is to raise the storage activation marker's schema. From v1.8.1's code, an
-older version that reads the marker then refuses every configuration write and reports it, while
-reading continues. **This must be proved with a packaged v1.8.1 before anything else is built.** It
-does not stop v1.2.10 and earlier, which never read the marker and write only the old shared article.
+Older versions read shared membership correctly but **strip** it when the user adds, moves or deletes.
+The approved gate (M3, conditional) raises the storage activation marker's schema.
 
-Workspace documents stay at schema 1, so reading and rollback need no conversion.
+**Result of testing the released v1.8.1 package on 2026-12-02 (VERM-135): the marker alone is not
+enough.** It stopped every configuration write in these cases: startup, shutdown, background and
+queued legacy writes, settings, workspace and project changes, and operations begun after the marker
+was raised by an app already running. It did **not** stop an operation already past its marker check:
+a layout save read the marker once, then wrote two articles, stripped a shared project and reported
+success after the marker had been raised. v1.8.1 also writes the Jira profile article with no check at
+all; per-workspace storage does not read that article. v1.2.10 and older never read the marker and
+write only the old shared article.
+
+Two ways to close it, **for the user's approval**:
+
+| Option | What was found |
+| --- | --- |
+| **A. Marker, every Vermilian quit before enabling, then a wait and re-check of every document (recommended)** | No operation can be in flight when the marker is raised. Old versions started later are refused. Documents stay readable and at schema 1 |
+| **B. Marker and workspace documents both at schema 2** | Stopped in-flight saves except a write already sent to YouTrack. v1.8.1 can then read no workspace, and rollback must convert documents |
+
+### 4a. Concurrent writes between current versions
+
+Version gating does not make concurrent writes safe. With two packaged instances, A saved and read its
+change back successfully, then B's earlier-planned write landed and removed it. **Both reported
+success and A's change was lost.** The loop's comment claims the other writer's read-back fails in
+this case; it does not. YouTrack's documentation describes no conditional article update; the
+`updated` time is not enforced. Conditional headers on the live article endpoint are untested, because
+that needs a scratch article.
+
+| Option | Residual risk |
+| --- | --- |
+| **C1. Append-only operation records**, one article comment per membership change (idempotent IDs, replayed over the document). Not yet tested on YouTrack | None known for membership changes; board and other settings stay best effort |
+| **C2. Set merge, durable pending records, delayed re-verification at start and after saving, conflict reports, and the restriction: edit workspace settings on one computer at a time (recommended first)** | A change can be lost until the next re-check, which reports it. A loss cannot be told from a deliberate removal elsewhere, so it is never reapplied without asking |
 
 ### 5. Migration
 
@@ -109,7 +134,7 @@ version without this step is safe to read with, but its writes stay refused.
 
 ### 7. Priority Desk
 
-The user decides how a shared YouTrack ticket behaves (decision M2). Recommended: focus stays a fact
+The user decides how a shared YouTrack ticket behaves (decision M2, approved): focus stays a fact
 about the ticket, shown on every Desk whose workspace includes it, the Desk says which workspaces
 share it, and a duplicate slot is shown as a conflict to resolve rather than hidden.
 Per-workspace focus would replace ADR-0007's storage and needs its own ADR.
@@ -149,11 +174,9 @@ workspace.
 - **Risk:** older versions and hand edits (sections 4 and 8); more tracker requests if caches are
   split by connection; a missed lookup that still assumes one owner.
 
-## Decisions needed
+## Decisions
 
-- **M1.** Shared membership only under per-workspace storage (recommended), or extend legacy storage.
-- **M2.** Priority Desk: focus stays with the ticket (recommended), or a separate ADR for
-  per-workspace focus.
-- **M3.** Version gate by marker schema, with explicit enablement (recommended, if the packaged
-  v1.8.1 test passes), or a workspace-document schema change, which would make those workspaces
-  unreadable to older versions.
+- **M1 approved:** per-workspace storage required.
+- **M2 approved:** Focus stays on the ticket. Conflicts are shown; changing membership never changes Focus.
+- **M3 conditionally approved; the condition is not met by the marker alone.** Needed: option A or B.
+- **D4a approved.** Concurrency: needed, C1 or C2.
