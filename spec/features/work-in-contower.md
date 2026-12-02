@@ -174,5 +174,15 @@ version 2); any change to the Runway's no-dispatch rule.
 None. The button (**Work in ConTower**) sits with the existing header actions on the YouTrack
 panel and in a new actions area beside Close on the Jira panel. It is disabled while a request is
 in flight, so a double-click sends one request. The outcome appears under the header and can be
-dismissed. Until VERM-128 adds the chooser, `choose-lane` and `ended-session-known` say what
-ConTower found and that the choice is made in ConTower (VERM-127).
+dismissed (VERM-127).
+
+Kevin is asked only on `choose-lane` and `ended-session-known` (VERM-128):
+
+- **Choose a ConTower lane** lists each candidate's lane name, host, state and ticket, each with
+  **Use this lane**.
+- **Start fresh in ConTower?** names the ended session and says it is not resumed (milestone 2
+  adds Resume beside Start fresh).
+
+His choice goes back as a follow-up request with a new `requestId` and `followsRequestId` set to
+the request that asked. Cancel, Escape or the close button sends nothing and leaves the ticket
+open. Every other outcome opens no dialog.

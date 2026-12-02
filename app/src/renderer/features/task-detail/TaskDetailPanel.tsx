@@ -7,7 +7,7 @@ import { FIELD_KEYS, getFieldDef, type FieldKey } from '../../../shared/fields';
 import { STATUS_COLORS, PRIORITY_COLORS, CATEGORY_COLORS, getContrastColor } from '../project-board/colors';
 import { FocusControl } from '../project-board/FocusControl';
 import { RunwayNumberControl } from '../runway/RunwayNumberControl';
-import { useWorkInContower, WorkInContowerButton, WorkInContowerResult } from '../work-in-contower/WorkInContower';
+import { useWorkInContower, WorkInContowerButton, WorkInContowerChoice, WorkInContowerResult } from '../work-in-contower/WorkInContower';
 import { useIssueDetail, usePatchIssue, useDeleteIssue } from './api';
 import { selectEditorState, type SelectEditorState } from '../../../shared/projectFieldValues';
 import { useProjectFieldValues } from '../project-fields/useProjectFieldValues';
@@ -669,6 +669,7 @@ export function TaskDetailPanel({
       </div>
 
       <WorkInContowerResult state={contower} className={styles.contowerResult} />
+      <WorkInContowerChoice state={contower} />
 
       {/* Delete confirmation */}
       {confirmDelete && (

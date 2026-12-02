@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseWorkResult, type HandoffOutcome, type WorkResult } from '../../../shared/contowerHandoff';
-import { outcomeView } from './outcomeView';
+import { endedSessionMessage, outcomeView } from './outcomeView';
 
 const FIXTURES = path.join(__dirname, '..', '..', '..', 'shared', 'fixtures', 'contower');
 function result(name: string): WorkResult {
@@ -71,5 +71,18 @@ describe('outcomeView', () => {
     const notSent: HandoffOutcome = { outcome: 'not-sent', reason: 'jira-cloud-id-missing', message: 'Check the site URL.' };
     expect(outcomeView(unavailable, 'X-1')).toEqual({ tone: 'negative', title: 'ConTower unavailable', text: 'ConTower is not running.' });
     expect(outcomeView(notSent, 'X-1')).toEqual({ tone: 'negative', title: 'Not sent to ConTower', text: 'Check the site URL.' });
+  });
+});
+
+describe('endedSessionMessage', () => {
+  it('names the host, ticket and session, and says the ended session is not resumed', () => {
+    const r = result('result-ended-session-known.json');
+    if (r.outcome !== 'ended-session-known') throw new Error('fixture');
+    const text = endedSessionMessage(r, 'READ-12');
+    expect(text).toContain(r.host);
+    expect(text).toContain('READ-12');
+    expect(text).toContain(`(${r.sessionLabel})`);
+    expect(text).toContain('not resumed');
+    expect(endedSessionMessage({ ...r, sessionLabel: undefined }, 'READ-12')).not.toContain('(');
   });
 });

@@ -9,7 +9,7 @@ import { needsJiraReconnect } from '../../../shared/jiraConnection';
 import { applyJiraDirectRead, boardIssueOf } from './jiraBoardSync';
 import { JiraRunwaySection } from './JiraRunwaySection';
 import { RunwayNumberControl } from '../runway/RunwayNumberControl';
-import { useWorkInContower, WorkInContowerButton, WorkInContowerResult } from '../work-in-contower/WorkInContower';
+import { useWorkInContower, WorkInContowerButton, WorkInContowerChoice, WorkInContowerResult } from '../work-in-contower/WorkInContower';
 import styles from './JiraIssueDetailPanel.module.css';
 
 interface JiraIssueDetailPanelProps {
@@ -133,6 +133,7 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
       </div>
 
       <WorkInContowerResult state={contower} className={styles.contowerResult} />
+      <WorkInContowerChoice state={contower} />
 
       {query.isLoading && (
         <div className={styles.loaderWrap}><Loader size={32} /></div>
