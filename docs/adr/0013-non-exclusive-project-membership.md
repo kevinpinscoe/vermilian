@@ -103,17 +103,38 @@ Two ways to close it, **for the user's approval**:
 
 ### 4a. Concurrent writes between current versions
 
-Version gating does not make concurrent writes safe. With two packaged instances, A saved and read its
-change back successfully, then B's earlier-planned write landed and removed it. **Both reported
-success and A's change was lost.** The loop's comment claims the other writer's read-back fails in
-this case; it does not. YouTrack's documentation describes no conditional article update; the
-`updated` time is not enforced. Conditional headers on the live article endpoint are untested, because
-that needs a scratch article.
+Version gating does not make concurrent writes safe. Tested on 2026-12-02 (VERM-135).
 
-| Option | Residual risk |
+**The live YouTrack server (2026.2) honored no conditional article update tried.** It returned no
+ETag. An invalid `If-Match`, an old `If-Unmodified-Since`, `If-None-Match: *`, an old `updated` in the
+body and version-like query parameters were all ignored and the write applied. No revision field was
+returned. Two concurrent body writes were both accepted. **Article comments do work as independent
+records:** nine concurrent comments were all kept with distinct IDs. Their times can tie, a repeated
+post makes a second comment, and comments can be edited and deleted. A comment also changes the
+article's `updated`, and v1.8.1 refuses to save when that keeps moving, so records need an article of
+their own.
+
+**Packaged v1.8.1, two instances** (through the app's own save calls, against a fake server):
+
+| Case | Result |
 | --- | --- |
-| **C1. Append-only operation records**, one article comment per membership change (idempotent IDs, replayed over the document). Not yet tested on YouTrack | None known for membership changes; board and other settings stay best effort |
-| **C2. Set merge, durable pending records, delayed re-verification at start and after saving, conflict reports, and the restriction: edit workspace settings on one computer at a time (recommended first)** | A change can be lost until the next re-check, which reports it. A loss cannot be told from a deliberate removal elsewhere, so it is never reapplied without asking |
+| Overlapping saves of one document | Both reported success; one change lost |
+| **No overlap: B's layout save from a list read before A's change, sent 10 seconds later** | **B reported success and removed A's project.** A layout save takes the current remote as its base, so stale data becomes an edit |
+| A board save overlapping a membership add | Membership lost. Board views, sorts, columns and dismissals are in the same document as membership |
+| B saves stale board settings | A's board settings overwritten |
+| Opening a board with no Kanban view | Writes by itself, with no user action |
+
+So an editing rule alone is not enough: ordinary use writes the same document, and a stale list
+removes membership even when the two computers never overlap.
+
+| Option | Strength | Weakness |
+| --- | --- | --- |
+| **C1. Membership as append-only records** (comments on a separate article per workspace; each add has a unique ID and a remove names the adds it saw, so order does not matter) | A document save cannot overwrite an add or remove; a retry is harmless | Comments can be edited or deleted by hand; needs compaction, the comment permission for the user's token, backup and rollback of the records. Other settings stay best effort |
+| **C2. Set merge, durable records, delayed re-checks, one computer at a time** | Less new storage | Insufficient alone, as above |
+
+**Proposed for approval:** option A, C1 for membership, and C2's merging, durable records,
+re-checks, conflict reports and restriction for everything else that stays in the document. Saves send
+the user's change with the document it was made from, never a whole cached copy.
 
 ### 5. Migration
 
@@ -179,4 +200,4 @@ workspace.
 - **M1 approved:** per-workspace storage required.
 - **M2 approved:** Focus stays on the ticket. Conflicts are shown; changing membership never changes Focus.
 - **M3 conditionally approved; the condition is not met by the marker alone.** Needed: option A or B.
-- **D4a approved.** Concurrency: needed, C1 or C2.
+- **D4a approved.** Concurrency: the live test supports C1 for membership with C2 for the rest; needed.
