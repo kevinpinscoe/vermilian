@@ -13,33 +13,91 @@
 import { setWorkspaceProjects, type VermilianConfig } from './workspace';
 import type { WorkspaceArticleEntry } from './workspaceArticle';
 import type { WorkspaceDocument } from './workspaceSchema';
-import { stableStringify } from './workspaceMerge';
+import { mergeWorkspaceEdit, stableStringify } from './workspaceMerge';
 
 export type LayoutWritePlan =
   | { ok: true; writes: Array<{ base: WorkspaceDocument; edited: WorkspaceDocument }> }
   | { ok: false; error: string };
 
-export function planLayoutWrites(config: VermilianConfig, existing: ReadonlyMap<string, WorkspaceArticleEntry>): LayoutWritePlan {
+/**
+ * The writes for one layout edit. `baseLayout` is the layout the edit was made
+ * from (VERM-151): only what the edit changed from it is written, and that is
+ * merged into what the articles hold now. Comparing the edit with the current
+ * articles instead would turn every stale difference into an edit, reverting
+ * another computer's change.
+ *
+ * Every write is merged here first, so a conflict in any workspace saves
+ * nothing. Writes that add a project somewhere come before the others, so a
+ * failure part-way through a move leaves the project in both workspaces rather
+ * than in neither.
+ */
+export function planLayoutWrites(
+  config: VermilianConfig,
+  baseLayout: VermilianConfig,
+  existing: ReadonlyMap<string, WorkspaceArticleEntry>,
+): LayoutWritePlan {
   const inConfig = new Set(config.workspaces.map((w) => w.id));
-  for (const [id, entry] of existing) {
-    if (!inConfig.has(id)) {
-      const name = entry.status === 'ok' ? `"${entry.document.name}"` : id;
-      return {
-        ok: false,
-        error: `Workspace ${name} cannot be removed from the rail while per-workspace storage is active. Nothing was saved. Its configuration article was kept.`,
-      };
-    }
+  const baseById = new Map(baseLayout.workspaces.map((w) => [w.id, w]));
+  for (const w of baseLayout.workspaces) {
+    if (inConfig.has(w.id) || !existing.has(w.id)) continue;
+    return {
+      ok: false,
+      error: `Workspace "${w.name}" cannot be removed from the rail while per-workspace storage is active. Nothing was saved. Its configuration article was kept.`,
+    };
   }
-  const writes: Array<{ base: WorkspaceDocument; edited: WorkspaceDocument }> = [];
+  // A workspace that cannot be read cannot be checked for what it holds now.
   for (const ws of config.workspaces) {
     const entry = existing.get(ws.id);
-    if (!entry) return { ok: false, error: `Workspace ${ws.id} has no configuration article. Nothing was saved.` };
-    if (entry.status !== 'ok') return { ok: false, error: entry.message };
-    const base = entry.document;
-    const edited: WorkspaceDocument = { ...base, name: ws.name, order: ws.order, folders: ws.folders };
-    if (stableStringify(edited) !== stableStringify(base)) writes.push({ base, edited });
+    if (entry && entry.status !== 'ok') return { ok: false, error: entry.message };
   }
-  return { ok: true, writes };
+  const writes: Array<{ base: WorkspaceDocument; edited: WorkspaceDocument; adds: boolean }> = [];
+  const layoutOf = (w: VermilianConfig['workspaces'][number]) => ({ name: w.name, order: w.order, folders: w.folders });
+  const projectsOf = (folders: WorkspaceDocument['folders']) => new Set(folders.flatMap((f) => f.projectIds));
+  for (const ws of config.workspaces) {
+    const was = baseById.get(ws.id);
+    if (was && stableStringify(layoutOf(ws)) === stableStringify(layoutOf(was))) continue; // not edited
+    const entry = existing.get(ws.id);
+    if (!entry) {
+      return {
+        ok: false,
+        error: was
+          ? `Workspace "${ws.name}" was deleted on another computer. Nothing was saved.`
+          : `Workspace ${ws.id} has no configuration article. Nothing was saved.`,
+      };
+    }
+    if (!was) return { ok: false, error: `Workspace "${ws.name}" was not in the list this change was made from. Nothing was saved.` };
+    if (entry.status !== 'ok') return { ok: false, error: entry.message };
+    const base: WorkspaceDocument = { ...entry.document, ...layoutOf(was) };
+    const edited: WorkspaceDocument = { ...entry.document, ...layoutOf(ws) };
+    const merged = mergeWorkspaceEdit(base, edited, entry.document);
+    if (!merged.ok) {
+      return {
+        ok: false,
+        error:
+          `Workspace "${entry.document.name}" was changed on another computer in a way that conflicts with this change ` +
+          `(${merged.conflicts.map((c) => c.path || 'workspace').join(', ')}). Nothing was saved. Check it and try again.`,
+      };
+    }
+    if (stableStringify(merged.document) === stableStringify(entry.document)) continue; // already so
+    const before = projectsOf(entry.document.folders);
+    writes.push({ base, edited, adds: [...projectsOf(merged.document.folders)].some((id) => !before.has(id)) });
+  }
+  // A project this edit moves must not end up in two workspaces because another
+  // computer moved it first: that is a conflict the user has to settle.
+  const editedIds = new Set(writes.map((w) => w.edited.workspaceId));
+  for (const w of writes) {
+    const added = [...projectsOf(w.edited.folders)].filter((id) => !projectsOf(w.base.folders).has(id));
+    for (const [id, e] of existing) {
+      if (id === w.edited.workspaceId || e.status !== 'ok' || editedIds.has(id)) continue;
+      if (e.document.backend.kind !== 'youtrack' || w.edited.backend.kind !== 'youtrack') continue; // Jira selections are not exclusive
+      const clash = added.find((pid) => projectsOf(e.document.folders).has(pid));
+      if (clash) {
+        return { ok: false, error: `Project ${clash} was added to workspace "${e.document.name}" on another computer. Nothing was saved. Check it and try again.` };
+      }
+    }
+  }
+  writes.sort((a, b) => Number(b.adds) - Number(a.adds));
+  return { ok: true, writes: writes.map(({ base, edited }) => ({ base, edited })) };
 }
 
 export type WorkspaceDeletePlan =

@@ -890,7 +890,7 @@ export function WorkspaceNav({
       projects.data.length > 0
     ) {
       const config = makeInitialConfig(projects.data.map((p) => p.id));
-      saveConfig.mutate(config);
+      saveConfig.mutate({ config, base: null });
     }
   }, [activeContext.data?.storage, workspaceConfig.data, projects.data]);
 
@@ -983,27 +983,27 @@ export function WorkspaceNav({
   function handleMoveProject(projectId: string, targetWorkspaceId: string) {
     if (!config) return;
     const updated = moveProjectToWorkspace(config, projectId, targetWorkspaceId);
-    void saveConfig.mutateAsync(updated).then(() => onRequestSwitchWorkspace(targetWorkspaceId)).catch(() => undefined);
+    void saveConfig.mutateAsync({ config: updated, base: config }).then(() => onRequestSwitchWorkspace(targetWorkspaceId)).catch(() => undefined);
   }
 
   function handleMoveProjectToFolder(projectId: string, targetFolderId: string) {
     if (!config) return;
-    saveConfig.mutate(moveProjectToFolder(config, projectId, targetFolderId));
+    saveConfig.mutate({ config: moveProjectToFolder(config, projectId, targetFolderId), base: config });
   }
 
   function handleCreateFolder(name: string) {
     if (!config || !activeWorkspace) return;
-    saveConfig.mutate(createFolder(config, activeWorkspace.id, name));
+    saveConfig.mutate({ config: createFolder(config, activeWorkspace.id, name), base: config });
   }
 
   function handleRenameFolder(folderId: string, name: string) {
     if (!config) return;
-    saveConfig.mutate(renameFolder(config, folderId, name));
+    saveConfig.mutate({ config: renameFolder(config, folderId, name), base: config });
   }
 
   function handleDeleteFolder(folderId: string) {
     if (!config) return;
-    saveConfig.mutate(deleteFolder(config, folderId));
+    saveConfig.mutate({ config: deleteFolder(config, folderId), base: config });
   }
 
   function handleMoveFolder(folderId: string, direction: -1 | 1) {
@@ -1012,7 +1012,7 @@ export function WorkspaceNav({
     const idx = sorted.findIndex((f) => f.id === folderId);
     const target = idx + direction;
     if (idx === -1 || target < 0 || target >= sorted.length) return;
-    saveConfig.mutate(reorderFolders(config, activeWorkspace.id, idx, target));
+    saveConfig.mutate({ config: reorderFolders(config, activeWorkspace.id, idx, target), base: config });
   }
 
   function handleDragStart(event: DragStartEvent) {
@@ -1038,7 +1038,7 @@ export function WorkspaceNav({
       const fromIdx = sorted.findIndex((f) => f.id === active.id);
       const toIdx = sorted.findIndex((f) => f.id === over.id);
       if (fromIdx !== -1 && toIdx !== -1) {
-        saveConfig.mutate(reorderFolders(config, activeWorkspace.id, fromIdx, toIdx));
+        saveConfig.mutate({ config: reorderFolders(config, activeWorkspace.id, fromIdx, toIdx), base: config });
       }
       return;
     }
@@ -1060,11 +1060,11 @@ export function WorkspaceNav({
         const fromIdx = folder.projectIds.indexOf(active.id as string);
         const toIdx = folder.projectIds.indexOf(over.id as string);
         if (fromIdx !== -1 && toIdx !== -1) {
-          saveConfig.mutate(reorderProjectInFolder(config, sourceFolderId, fromIdx, toIdx));
+          saveConfig.mutate({ config: reorderProjectInFolder(config, sourceFolderId, fromIdx, toIdx), base: config });
         }
       } else {
         // Move to a different folder
-        saveConfig.mutate(moveProjectToFolder(config, active.id as string, destFolderId));
+        saveConfig.mutate({ config: moveProjectToFolder(config, active.id as string, destFolderId), base: config });
       }
     }
   }
@@ -1091,7 +1091,7 @@ export function WorkspaceNav({
       workspaces: [...base.workspaces, newWorkspace],
       activeWorkspaceId: id,
     };
-    void saveConfig.mutateAsync(updated).then(() => onRequestSwitchWorkspace(id)).catch(() => undefined);
+    void saveConfig.mutateAsync({ config: updated, base: workspaceConfig.data ?? null }).then(() => onRequestSwitchWorkspace(id)).catch(() => undefined);
     return null;
   }
 
@@ -1423,9 +1423,9 @@ export function WorkspaceNav({
           workspaceName={activeWorkspace.name}
           allProjects={allProjects}
           onClose={() => setShowAddProjects(false)}
-          onSave={async (updated) => {
+          onSave={async (updated, from) => {
             // Awaited, so the picker stays open with its ticks if this fails (VERM-123).
-            await saveConfig.mutateAsync(updated);
+            await saveConfig.mutateAsync({ config: updated, base: from });
             // A folder the picker just created — or an existing one the user had
             // collapsed — would otherwise swallow the projects they just added,
             // leaving the rail looking exactly as empty as before the save.
@@ -1441,7 +1441,7 @@ export function WorkspaceNav({
         <ManageWorkspacesModal
           config={config}
           onClose={() => setShowManage(false)}
-          onSave={(updated) => saveConfig.mutate(updated)}
+          onSave={(updated, from) => saveConfig.mutate({ config: updated, base: from })}
           onActiveWorkspaceChanged={(id) => { void onForceSwitchWorkspace(id); }}
           storage={storage}
           onEditAiCredential={(id) => { setShowManage(false); setAiCredentialFor(id); }}

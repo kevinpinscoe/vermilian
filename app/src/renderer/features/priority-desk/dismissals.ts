@@ -56,6 +56,7 @@ export function useDismissals() {
 export function useDismissIssue() {
   const qc = useQueryClient();
   return useMutation({
+    networkMode: 'always',
     mutationFn: (entry: NotThisWeekDismissal) => window.vermilian.saveDismissal(entry),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: DISMISSALS_QUERY_KEY });

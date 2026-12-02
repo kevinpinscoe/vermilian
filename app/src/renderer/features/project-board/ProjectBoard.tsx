@@ -1142,13 +1142,12 @@ export function ProjectBoard({
       [groupVal]: orderedIds,
     };
     setLocalOrderByGroup(updatedOrder);
-    saveBoardConfig.mutate(
-      {
+    saveBoardConfig.mutate({ config: {
         ...config,
         views: config.views.map((v) =>
           v.id === activeView.id ? { ...v, issueOrderByGroup: updatedOrder } : v,
         ),
-      },
+      }, base: rawConfig },
       { onSettled: () => setLocalOrderByGroup(null) },
     );
   }
@@ -1158,19 +1157,19 @@ export function ProjectBoard({
     const hiddenCols = activeView.columns.filter((c) => !c.visible);
     const merged = [...newColumns, ...hiddenCols];
     const updatedView = { ...activeView, columns: merged };
-    saveBoardConfig.mutate({
+    saveBoardConfig.mutate({ config: {
       ...config,
       views: config.views.map((v) => (v.id === activeView.id ? updatedView : v)),
-    });
+    }, base: rawConfig });
   }
 
   function handleColumnWidthChange(field: ColumnField, width: number) {
     const updatedCols = activeView.columns.map((c) => (c.field === field ? { ...c, width } : c));
     const updatedView = { ...activeView, columns: updatedCols };
-    saveBoardConfig.mutate({
+    saveBoardConfig.mutate({ config: {
       ...config,
       views: config.views.map((v) => (v.id === activeView.id ? updatedView : v)),
-    });
+    }, base: rawConfig });
   }
 
   function handleAddTaskKanban(summary: string, groupValue: string) {
@@ -1180,14 +1179,14 @@ export function ProjectBoard({
 
   function handleColumnsChange(cols: BoardColumnConfig[]) {
     const updatedView = { ...activeView, columns: cols };
-    saveBoardConfig.mutate({
+    saveBoardConfig.mutate({ config: {
       ...config,
       views: config.views.map((v) => (v.id === activeView.id ? updatedView : v)),
-    });
+    }, base: rawConfig });
   }
 
   function handleSwitchView(viewId: string) {
-    saveBoardConfig.mutate({ ...config, activeViewId: viewId });
+    saveBoardConfig.mutate({ config: { ...config, activeViewId: viewId }, base: rawConfig });
   }
 
   function handleSort(field: ColumnField) {
@@ -1196,30 +1195,30 @@ export function ProjectBoard({
       ? { field, direction: current.direction === 'asc' ? 'desc' : 'asc' }
       : { field, direction: 'asc' };
     const updatedView = { ...activeView, sort: next };
-    saveBoardConfig.mutate({
+    saveBoardConfig.mutate({ config: {
       ...config,
       views: config.views.map((v) => (v.id === activeView.id ? updatedView : v)),
-    });
+    }, base: rawConfig });
   }
 
   function handleSetSort(sort: BoardSortConfig | undefined) {
     const updatedView = { ...activeView, sort };
-    saveBoardConfig.mutate({
+    saveBoardConfig.mutate({ config: {
       ...config,
       views: config.views.map((v) => (v.id === activeView.id ? updatedView : v)),
-    });
+    }, base: rawConfig });
   }
 
   function handleGroupByChange(groupBy: string) {
     const updatedView = { ...activeView, groupBy };
-    saveBoardConfig.mutate({
+    saveBoardConfig.mutate({ config: {
       ...config,
       views: config.views.map((v) => (v.id === activeView.id ? updatedView : v)),
-    });
+    }, base: rawConfig });
   }
 
   function handleSettingsSave(updated: typeof config) {
-    saveBoardConfig.mutate(updated);
+    saveBoardConfig.mutate({ config: updated, base: rawConfig });
   }
 
   function handleReset() {

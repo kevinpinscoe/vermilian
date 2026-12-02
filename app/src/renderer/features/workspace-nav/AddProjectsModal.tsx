@@ -15,7 +15,7 @@ interface AddProjectsModalProps {
   allProjects: YouTrackProject[];
   onClose: () => void;
   /** Saves the layout; rejects when the save failed (VERM-123). */
-  onSave: (config: VermilianConfig) => Promise<void>;
+  onSave: (config: VermilianConfig, base: VermilianConfig) => Promise<void>;
 }
 
 /**
@@ -51,10 +51,14 @@ export function AddProjectsModal({
     return map;
   }, [config]);
 
+  // The layout the dialog opened with. Ticks are relative to it, so a project added or removed on another computer
+  // while the dialog is open is neither undone nor re-done (VERM-151).
+  const [openedWith] = useState(config);
+
   const initiallyHere = useMemo(() => {
-    const ws = config.workspaces.find((w) => w.id === workspaceId);
+    const ws = openedWith.workspaces.find((w) => w.id === workspaceId);
     return new Set(ws?.folders.flatMap((f) => f.projectIds) ?? []);
-  }, [config, workspaceId]);
+  }, [openedWith, workspaceId]);
 
   const queryClient = useQueryClient();
   useEffect(() => {
@@ -86,12 +90,18 @@ export function AddProjectsModal({
   // and every tick in it, open to try again (VERM-123: Save and quit once lost
   // the selections when the save failed after the dialog had already closed).
   async function handleSave(): Promise<boolean> {
-    // Preserve the order projects appear in the rail rather than click order.
-    const ids = allProjects.filter((p) => selected.has(p.id)).map((p) => p.id);
+    // Only the ticks the user changed, applied to the layout as it is now. Keeps
+    // the order projects appear in the rail rather than click order.
+    const here = new Set(config.workspaces.find((w) => w.id === workspaceId)?.folders.flatMap((f) => f.projectIds) ?? []);
+    const ids = allProjects
+      .filter((p) => (selected.has(p.id) === initiallyHere.has(p.id) ? here.has(p.id) : selected.has(p.id)))
+      .map((p) => p.id);
+    // Projects the list does not show (archived, say) stay as they are.
+    for (const id of here) if (!allProjects.some((p) => p.id === id)) ids.push(id);
     setSaving(true);
     setSaveError(null);
     try {
-      await onSave(setWorkspaceProjects(config, workspaceId, ids, `folder-${Date.now()}`));
+      await onSave(setWorkspaceProjects(config, workspaceId, ids, `folder-${Date.now()}`), config);
     } catch (e) {
       setSaveError(e instanceof Error && e.message ? e.message : 'The projects could not be saved.');
       return false;

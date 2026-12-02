@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Saving no longer reverts another computer's configuration changes** (VERM-151). With
+  per-workspace storage, a workspace, folder, project or board-settings save made from an out-of-date
+  list wrote that whole list back and undid what another computer had changed. A save now carries
+  only your change; other changes are kept, including projects added to the same folder. If the same
+  thing was changed on both computers, Vermilian says so and does not save yours; make it again. A
+  change made while offline fails at once instead of being sent later. Two saves landing at the same
+  instant can still lose one, because YouTrack accepts every article write unconditionally.
+
 ## [1.8.1] - 2026-11-28
 
 ### Added
