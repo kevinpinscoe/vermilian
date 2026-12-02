@@ -40,17 +40,17 @@ What the code does today (v1.8.1, read on 2026-12-02; nothing was prototyped):
 | Option | Pros | Cons |
 | --- | --- | --- |
 | **A. Keep exclusive ownership** | No change | Rejected by the user |
-| **B. Membership per workspace document (recommended)** | Data already fits; each workspace stays self-contained (ADR-0011); no central index | Operations, caches and menus must stop assuming one owner; older versions must be stopped from stripping |
+| **B. Membership per workspace document** | Data already fits; each workspace stays self-contained (ADR-0011); no central index | Operations, caches and menus must stop assuming one owner; older versions must be stopped from stripping |
 | **C. A central membership article** | One place to query | A shared write target for every workspace; contradicts ADR-0011's one article per workspace |
 | **D. Copy or alias project records per workspace** | Hides sharing from existing code | Duplicates identity, which the user ruled out |
-| **E. Append-only membership records** | No overwrite of another computer's change | A new storage model with compaction; more than this needs now |
+| **E. Append-only membership records** | No overwrite of another computer's change | A new storage model with compaction. **Chosen** after the tests in section 4a |
 
 ## Decision (proposed)
 
 ### 1. Membership
 
-- A workspace document lists its own projects. A project may be listed by any number of
-  **compatible** workspaces, and at most once within each.
+- Each workspace has its own membership records (section 4b). A project may belong to any number
+  of **compatible** workspaces, and at most once to each.
 - **Compatible** means the same tracker kind and the same server or site. Each workspace still reads
   with its own credential reference, and a project its credential cannot read stays unreadable
   there. Membership grants no access.
@@ -58,16 +58,17 @@ What the code does today (v1.8.1, read on 2026-12-02; nothing was prototyped):
   changed or deleted by a membership change.
 - Adding changes only the target workspace; so does removing. **Move** remains available only as an
   explicit action naming both workspaces.
-- *Unassigned* means listed by no workspace. Deleting a workspace removes only its own list. The
+- *Unassigned* means listed by no workspace. Deleting a workspace removes only its own membership. The
   delete dialog may offer to **add** projects that would otherwise become unassigned elsewhere.
 - Runway order, board settings, dismissals, status mappings and folders stay per workspace.
 
 ### 2. Operations and caches
 
 - One set of functions adds, removes and moves projects. Every folder operation names its workspace.
-- Project lists merge as **sets**: concurrent adds both survive. A remove against an untouched list
-  is kept. A conflict in meaning (removed on one computer, moved between folders on the other) is
-  reported and never guessed.
+- Membership changes are records, never document saves. Folder placement and order stay in the
+  document: a member in no folder shows in the first folder, and a folder entry for a non-member is
+  not shown. Neither changes membership.
+- Every document save sends the change and the document it was made from (VERM-151).
 - Board-settings reads and writes carry the workspace ID. A write for a workspace that is no longer
   active still goes to the named workspace or is refused; it never lands in another.
 - Issue reads and their cache keys carry the workspace and its connection, so data read with one
@@ -94,12 +95,10 @@ success after the marker had been raised. v1.8.1 also writes the Jira profile ar
 all; per-workspace storage does not read that article. v1.2.10 and older never read the marker and
 write only the old shared article.
 
-Two ways to close it, **for the user's approval**:
-
-| Option | What was found |
-| --- | --- |
-| **A. Marker, every Vermilian quit before enabling, then a wait and re-check of every document (recommended)** | No operation can be in flight when the marker is raised. Old versions started later are refused. Documents stay readable and at schema 1 |
-| **B. Marker and workspace documents both at schema 2** | Stopped in-flight saves except a write already sent to YouTrack. v1.8.1 can then read no workspace, and rollback must convert documents |
+**Decided (user, 2026-12-02): option A**, the marker with a controlled enablement. Every Vermilian is
+quit first, so no operation can be in flight; old versions started later are refused; every document
+is then re-read and checked. Documents stay readable and at schema 1. Option B (documents at schema 2)
+was stronger only for an instance missed at that step, and left v1.8.1 unable to read any workspace.
 
 ### 4a. Concurrent writes between current versions
 
@@ -132,30 +131,61 @@ removes membership even when the two computers never overlap.
 | **C1. Membership as append-only records** (comments on a separate article per workspace; each add has a unique ID and a remove names the adds it saw, so order does not matter) | A document save cannot overwrite an add or remove; a retry is harmless | Comments can be edited or deleted by hand; needs compaction, the comment permission for the user's token, backup and rollback of the records. Other settings stay best effort |
 | **C2. Set merge, durable records, delayed re-checks, one computer at a time** | Less new storage | Insufficient alone, as above |
 
-**Proposed for approval:** option A, C1 for membership, and C2's merging, durable records,
-re-checks, conflict reports and restriction for everything else that stays in the document. Saves send
-the user's change with the document it was made from, never a whole cached copy.
+**Decided (user, 2026-12-02): C1 for membership, C2 for other shared configuration.** Ordinary
+configuration saves never write membership records.
+
+### 4b. Membership records
+
+Built in VERM-152 (foundation) and VERM-153 (lifecycle and recovery); both are required before production
+enablement.
+
+- One record article per workspace, separate from its configuration article, holding one comment per
+  operation. Each record has a format version, a unique operation ID, the project identity and the
+  operation. An unknown version is refused and reported.
+- **Observed remove:** a remove names the operation IDs of the adds it saw. A project is a member while
+  any add for it is not named by a remove. So an add made elsewhere at the same time survives, and the
+  result does not depend on comment order or time.
+- A repeated operation ID counts once, so a retry is safe. A pending operation is kept on the computer
+  until the record is read back, and is never silently discarded.
+- **Comments are not assumed immutable.** They can be edited or deleted by anyone with permission.
+  Records carry an integrity check, and each computer keeps the operation IDs it has seen, so an
+  edited, missing or deleted record is reported. A check detects accidental change; it is not proof
+  against someone able to rewrite it.
+- **Compaction** must be shown safe when concurrent, interrupted, with offline clients and with
+  operations naming old records. Otherwise automatic compaction is deferred and a controlled
+  maintenance procedure is proposed.
+
+### 4c. Protection by field
+
+| Data | Protection |
+| --- | --- |
+| Project membership | Records: no document save can overwrite it. Edited or deleted comments are detected and reported, not prevented |
+| Workspace definition, name, folders, connection, credential reference | Change-based save, merge, read-back, re-check, conflict report; **changed on one computer at a time** |
+| Board views, sorts, columns, colors; dismissals; status mappings; Jira boards and hidden columns; master plan; prerequisites | Best effort: the same steps, no restriction. A preference may need reapplying after a reported conflict |
+| Local Runway, local settings | On this computer only; not affected |
+| Legacy storage | Unchanged; shared membership is not offered there |
+
+Creating, deleting or renaming workspaces, and changing folders or connections, are done on one
+computer at a time. Viewing tickets, boards, adding and removing projects, and Runways stay normal on
+both. Silent loss of memberships, workspace definitions, connections, organizational data or
+authorization boundaries is not accepted. Document fields still have no conditional write: re-checks
+report a loss they can see, and the restriction covers what they cannot.
 
 ### 5. Migration
 
-1. Install the new version on every computer. Until the next step it keeps exclusive behavior.
-2. **Enable shared membership** is an explicit action. It lists what it will do, takes a verified
-   local backup of every workspace document and the marker, writes nothing to workspace documents,
-   then raises the marker and reads it back.
-3. Existing workspaces and associations are unchanged. Each computer is checked separately.
-
-A failure before the marker is confirmed leaves the old behavior in force.
+Follow the runbook's *Enabling shared project membership*. Under it, existing document project lists
+become membership records, verified against the documents before the feature is enabled. Documents are
+not rewritten. A failure before the marker is confirmed leaves the old behavior in force.
 
 ### 6. Rollback
 
-**Return to exclusive membership** lists every project that is in several workspaces. The user
-chooses which workspace keeps each. Nothing is chosen automatically. It backs up first, removes only
-the chosen associations, confirms each document, and lowers the marker last. Reinstalling an older
-version without this step is safe to read with, but its writes stay refused.
+**Return to exclusive membership** lists every project in several workspaces, and the user chooses
+which workspace keeps each. It backs up documents and records first, writes the chosen membership back
+to the documents as changes, confirms each, and lowers the marker last. Records are kept, not deleted.
 
 ### 7. Priority Desk
 
-The user decides how a shared YouTrack ticket behaves (decision M2, approved): focus stays a fact
+Decision M2: focus stays a fact
 about the ticket, shown on every Desk whose workspace includes it, the Desk says which workspaces
 share it, and a duplicate slot is shown as a conflict to resolve rather than hidden.
 Per-workspace focus would replace ADR-0007's storage and needs its own ADR.
@@ -165,7 +195,8 @@ Per-workspace focus would replace ADR-0007's storage and needs its own ADR.
 No client can make an unconditional article write atomic. Read, merge, write and read-back narrow the
 window and recover races between current versions, but a hand edit or a version that skips the
 protocol can still overwrite a change. Conflicts that are detected are reported; this ADR claims no
-transaction across articles. Option E, or a conditional-write service, would be the way to close it.
+transaction across articles. Membership uses option E (section 4b); a conditional-write
+service would be needed to close it for documents.
 
 ## Superseded statements, once accepted
 
@@ -199,5 +230,6 @@ workspace.
 
 - **M1 approved:** per-workspace storage required.
 - **M2 approved:** Focus stays on the ticket. Conflicts are shown; changing membership never changes Focus.
-- **M3 conditionally approved; the condition is not met by the marker alone.** Needed: option A or B.
-- **D4a approved.** Concurrency: the live test supports C1 for membership with C2 for the rest; needed.
+- **M3 decided:** option A, the marker with controlled enablement.
+- **D4a approved.** Concurrency: C1 for membership, C2 for the rest (2026-12-02).
+- Production enablement needs the user's explicit approval. This ADR stays Proposed until accepted.

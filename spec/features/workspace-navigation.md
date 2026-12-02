@@ -8,6 +8,8 @@ Workspaces, folders, and project assignments are stored in the same `_vermilian-
 
 This spec covers the left-rail UI and the storage shape for workspace/folder data. The board itself is specified in `project-board.md`; per-board configuration in `board-configuration.md`.
 
+> **Planned (ADR-0013, Proposed):** a project may belong to several compatible workspaces, and once within each. Membership moves to per-workspace records. Until it is released and enabled, the rules below apply.
+
 ## Acceptance criteria
 
 ### Configuration model

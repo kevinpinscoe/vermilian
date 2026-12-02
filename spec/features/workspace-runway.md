@@ -367,6 +367,7 @@ Approved design: VERM-74. Epic: VERM-75. This spec uses synthetic keys (`READ`, 
 - [x] A key on the other tracker, or one the workspace's credential cannot read, is listed as
       unmatched and becomes a note (VERM-101, VERM-104).
 - [x] Importing a ticket never adds its project to the workspace (VERM-104).
+  Planned (ADR-0013 and VERM-133, Proposed): only when the import option is selected.
 - [x] **Repeat import is additive and append-only:** into a non-empty Runway, tickets new to it
       are offered **at the end**, in file order. Every existing ticket keeps its Runway #;
       nothing is inserted between existing rows, removed or reordered. Tickets missing from the
