@@ -11,6 +11,7 @@ import os from 'os';
 import path from 'path';
 import { test, expect, type Page, type ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
+import { readAppConfig } from './helpers/appConfig';
 
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
 // Vibe puts a TextField's test id on the input itself or on its wrapper.
@@ -88,7 +89,7 @@ test('Test connection reaches ConTower over its socket, and the setting is saved
   await expect(tid(page, 'contower-section')).toHaveCount(0, { timeout: 15_000 });
 
   await expect
-    .poll(() => JSON.parse(fs.readFileSync(path.join(userData, 'app-config.json'), 'utf8')).contower)
+    .poll(() => readAppConfig(userData)?.contower)
     .toEqual({ enabled: true, socketPath: sock });
 
   await openSettings(page);
