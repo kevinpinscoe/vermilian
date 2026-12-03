@@ -1033,6 +1033,11 @@ terminal it refuses. To stop every test process and window at once, from any ter
 cd app && pnpm test:e2e:stop      # --all also stops isolated runs
 ```
 
+**GitHub Actions** (trial of 2026-12-03, run 47094484584, `ubuntu-latest`): the isolation works there
+unchanged, all 14 preflight checks passed, and the job took about 6 minutes. 460 tests passed, 3 were
+skipped and 1 failed: the drag step of `runway-reorder.spec.ts` ("A YouTrack Runway"), which passes
+on the FLDW; the cause was not investigated. Until it is, e2e is not part of CI.
+
 **Outside the harness:** `pnpm start`, and a packaged build started by hand, open on the desktop.
 `pnpm test:e2e:report` opens a browser.
 
