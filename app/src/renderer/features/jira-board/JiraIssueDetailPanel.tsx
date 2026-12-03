@@ -109,6 +109,7 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
 
   return (
     <aside className={styles.panel} data-testid="jira-issue-detail-panel" aria-label={`Jira issue ${issueKey}, read-only`}>
+      <div className={styles.inner}>
       <div className={styles.header}>
         <div className={styles.headerLeft}>
           <div className={styles.idRow}>
@@ -228,6 +229,7 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
           </section>
         </div>
       )}
+      </div>
     </aside>
   );
 }

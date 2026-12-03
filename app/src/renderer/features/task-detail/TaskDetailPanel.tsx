@@ -636,6 +636,7 @@ export function TaskDetailPanel({
 
   return (
     <div ref={panelRef} data-testid="task-detail-panel" className={styles.panel}>
+      <div className={styles.inner}>
       {/* Header */}
       <div className={styles.header}>
         <div className={styles.headerLeft}>
@@ -767,6 +768,7 @@ export function TaskDetailPanel({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }
