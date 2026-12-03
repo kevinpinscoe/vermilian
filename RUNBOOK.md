@@ -1038,6 +1038,33 @@ unchanged, all 14 preflight checks passed, and the job took about 6 minutes. 460
 skipped and 1 failed: the drag step of `runway-reorder.spec.ts` ("A YouTrack Runway"), which passes
 on the FLDW; the cause was not investigated. Until it is, e2e is not part of CI.
 
+**Portal memory check** (VERM-158): `pnpm test:e2e:portal-memory` runs the full suite and checks that
+the desktop's own `xdg-desktop-portal` stays flat. Test runs that reached the real session bus are
+the likely cause of its growth to 22 GB in November 2026 (a correlation; which call leaks is not
+known).
+
+```bash
+cd app && pnpm test:e2e:portal-memory      # about 12 minutes
+```
+
+It reads VmRSS, VmSwap and VmData of the portal's user unit every 5 seconds through the run, then
+for the same time with no tests, as a control. It never restarts the portal. To run the check on an
+existing e2e build, or with another limit: `python3 -I e2e/portal_memory_check.py --limit-mb 20`.
+
+| Result | Exit | Meaning |
+| --- | --- | --- |
+| `PASSED` | 0 | Same portal process throughout; VmData + VmSwap grew by at most 20 MB over the tests; the suite passed |
+| `FAILED` | 1 | The check, expected and observed follow. A restarted portal or an unreadable value also fails |
+| `SKIPPED` | 0 | No portal unit here (macOS, CI) |
+| `REFUSED` | 2 | `VERMILIAN_PHYSICAL_SESSION` is set |
+
+The report and the suite's log go to `~/evidence/VERM-158/<UTC time>/`. If it fails, look at the
+control first: growth there did not come from the tests.
+
+Baseline before isolation (FLDW-47): from 94 MB on 2026-11-04 to 22 GB on 2026-12-02, in one-minute
+steps of about 88 MB or more, 85 of 93 of them near Vermilian process starts; about 90 MB a minute on
+2026-12-02 from 08:17 to 08:23.
+
 **Outside the harness:** `pnpm start`, and a packaged build started by hand, open on the desktop.
 `pnpm test:e2e:report` opens a browser.
 
