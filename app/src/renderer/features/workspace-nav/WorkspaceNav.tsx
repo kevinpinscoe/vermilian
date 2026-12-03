@@ -14,7 +14,7 @@ import type { VermilianConfig, Workspace, WorkspaceFolder, YouTrackProject, Boar
 import { makeInitialConfig, allAssignedProjectIds } from '../../../shared/workspace';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useBoardDragStore } from '../../stores/boardDrag';
-import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY } from './api';
+import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY } from './api';
 import { useConfig } from '../settings/api';
 import type { WorkspaceStorageMode } from '../../../shared/activeWorkspace';
 import { generateWorkspaceId } from '../../../shared/workspaceSchema';
@@ -844,6 +844,7 @@ export function WorkspaceNav({
   const workspaceConfig = useWorkspaceConfig();
   const activeContext = useActiveWorkspace();
   const saveConfig = useSaveWorkspaceConfig();
+  const unsavedDefault = useUnsavedDefault();
   const appConfig = useConfig();
   const queryClient = useQueryClient();
   const storage: WorkspaceStorageMode = activeContext.data?.storage ?? 'legacy';
@@ -857,6 +858,7 @@ export function WorkspaceNav({
     expandedFolderIds,
     expandedHydrated,
     setActiveWorkspace,
+    adoptActiveWorkspace,
     setActiveProject,
     openPriorityDesk,
     openRunway,
@@ -894,6 +896,13 @@ export function WorkspaceNav({
     }
   }, [activeContext.data?.storage, workspaceConfig.data, projects.data]);
 
+  // An unsaved first layout belongs to the legacy storage and the connection it
+  // was made for (VERM-161): activation, or leaving for Settings, drops it.
+  useEffect(() => {
+    if (storage !== 'legacy') queryClient.setQueryData(UNSAVED_DEFAULT_QUERY_KEY, false);
+  }, [storage, queryClient]);
+  useEffect(() => () => { queryClient.setQueryData(UNSAVED_DEFAULT_QUERY_KEY, false); }, [queryClient]);
+
   // ── Sync activeWorkspaceId from this machine's local choice (VERM-46) ─────
   // Follows every answer, not only the first: a start-up answer can be a
   // tentative fallback, and latching it once showed the wrong workspace until
@@ -904,7 +913,12 @@ export function WorkspaceNav({
   const activeContextTentative = activeContext.data?.tentative;
   const wasTentative = useRef(false);
   useEffect(() => {
-    if (activeContextId && activeContextId !== activeWorkspaceId) setActiveWorkspace(activeContextId);
+    if (activeContextId && activeContextId !== activeWorkspaceId) {
+      // Before the first answer the first workspace is shown. An answer naming
+      // it changes nothing on screen; any other is a real change of workspace.
+      const firstAnswer = activeWorkspaceId === '' && workspaceConfig.data?.workspaces[0]?.id === activeContextId;
+      (firstAnswer ? adoptActiveWorkspace : setActiveWorkspace)(activeContextId);
+    }
     // Settled after a tentative answer: the rail's list may be a stale null
     // from the same failed listing, so read it again once.
     if (activeContextTentative === false && wasTentative.current) {
@@ -913,7 +927,7 @@ export function WorkspaceNav({
     wasTentative.current = activeContextTentative === true;
     // activeWorkspaceId is left out on purpose: this runs when the answer
     // changes, never because the user switched.
-  }, [activeContextId, activeContextTentative, setActiveWorkspace, queryClient]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeContextId, activeContextTentative, setActiveWorkspace, adoptActiveWorkspace, queryClient]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const cfg = workspaceConfig.data;
@@ -1175,6 +1189,20 @@ export function WorkspaceNav({
 
         {!isLoading && activeWorkspace && (
           <>
+            {/* First layout not stored (VERM-161): say so for as long as it is true. */}
+            {!contentCollapsed && unsavedDefault && config && (
+              <div className={styles.emptyHint} data-testid="unsaved-layout" role="alert" style={{ padding: '8px 12px' }}>
+                <Text type="text2">This layout could not be saved.</Text>
+                <button
+                  type="button"
+                  data-testid="unsaved-layout-retry"
+                  disabled={saveConfig.isPending}
+                  onClick={() => saveConfig.mutate({ config, base: null })}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
             {/* Fresh-install onboarding prompt — shown until the user organizes projects
                 into folders, or dismisses it (dismissal persists per-machine). */}
             {!contentCollapsed && !bannerDismissed && activeWorkspace.folders.length <= 1 && (

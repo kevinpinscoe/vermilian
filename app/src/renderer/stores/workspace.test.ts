@@ -36,4 +36,14 @@ describe('workspace store: Runway view (VERM-85)', () => {
     s.setActiveProject(null, null);
     expect(useWorkspaceStore.getState().runwayActive).toBe(false);
   });
+
+  it('adopting the first answer keeps the selection; switching clears it (VERM-161)', () => {
+    const s = useWorkspaceStore.getState();
+    s.setActiveProject('0-1', 'READ');
+    s.setSelectedIssue('2-12');
+    s.adoptActiveWorkspace('ws-a');
+    expect(useWorkspaceStore.getState()).toMatchObject({ activeWorkspaceId: 'ws-a', activeProjectId: '0-1', selectedIssueId: '2-12' });
+    s.setActiveWorkspace('ws-b');
+    expect(useWorkspaceStore.getState()).toMatchObject({ activeWorkspaceId: 'ws-b', activeProjectId: null, selectedIssueId: null });
+  });
 });
