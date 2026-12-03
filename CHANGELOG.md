@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The ticket panel's X can be reached in a narrow window** (VERM-164). When the buttons at the top
   of the YouTrack or Jira ticket panel do not fit, the panel now has a scroll bar at the bottom. The
   panel also no longer extends past the window's left edge.
+- **Manage workspaces is readable** (VERM-165). Workspace names are shown in full, on a line of their
+  own above the actions, in a wider dialog. The list scrolls on its own with a visible scroll bar,
+  and **Done** stays in view. **Delete** now asks directly under the row it belongs to.
 - **First launch no longer empties the board while it saves the first layout** (VERM-161). On a
   profile with no saved layout, a second read of the layout could be answered from before the save,
   replace the new layout with nothing and remount the board, losing text typed in its search. The
