@@ -22,6 +22,9 @@ import { useTimerStore, fmtMs, getTotalWorkMs } from '../../stores/timer';
 import { RUNWAY_TICKETS_QUERY_KEY, useRunwayItems, useRunwayTickets } from '../runway/api';
 import { allTasksEmptyNotice, savedRunwayTicketIds, withRunwayTickets } from '../runway/allTasks';
 import { useWorkspaceStore } from '../../stores/workspace';
+import { refreshAll, projectIssuesQueryKey } from '../refresh/manualRefresh';
+import { useManualRefresh } from '../refresh/useManualRefresh';
+import { RefreshErrors } from '../refresh/RefreshErrors';
 import { RunwayNumberCell } from '../runway/RunwayNumberCell';
 import { RunwayBlockerBadge } from '../runway/RunwayBlockerBadge';
 import { useRememberedSort } from '../runway/rememberedSort';
@@ -221,7 +224,7 @@ export function WorkspaceBoard({
 
   const results = useQueries({
     queries: projectShortNames.map((sn) => ({
-      queryKey: showClosed ? ['youtrack', 'issues', sn, 'all'] : ['youtrack', 'issues', sn],
+      queryKey: projectIssuesQueryKey(sn, showClosed),
       queryFn: () => window.vermilian.getIssues({ projectShortName: sn, includeResolved: showClosed }),
       staleTime: 60_000,
     })),
@@ -253,6 +256,18 @@ export function WorkspaceBoard({
     () => withRunwayTickets(projectIssues, runwayReads, showClosed, savedIds),
     [projectIssues, runwayReads, showClosed, savedIds],
   );
+  // Refresh (VERM-163): every project's list and the Runway tickets, past the
+  // one-minute cache. The list for the other Show closed setting is only marked
+  // stale, so switching to it reads it again.
+  const refresh = useManualRefresh(`${workspaceId ?? ''}|${projectShortNames.join(',')}|${showClosed}`, () => {
+    for (const sn of projectShortNames) {
+      void queryClient.invalidateQueries({ queryKey: projectIssuesQueryKey(sn, !showClosed), exact: true, refetchType: 'none' });
+    }
+    return refreshAll(queryClient, [
+      ...projectShortNames.map((sn) => ({ name: sn, queryKey: projectIssuesQueryKey(sn, showClosed) })),
+      ...(workspaceId ? [{ name: 'Runway tickets', queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) }] : []),
+    ]);
+  });
   const openRunway = useWorkspaceStore((s) => s.openRunway);
   const emptyNotice = allTasksEmptyNotice({
     hiddenResolved,
@@ -437,7 +452,11 @@ export function WorkspaceBoard({
         <Text type="text2" className={styles.issueCount} data-testid="ws-issue-count">
           {filteredIssues.length !== allIssues.length ? `${filteredIssues.length} of ${allIssues.length}` : filteredIssues.length} {showClosed ? 'issues' : 'open'}
         </Text>
+        <Button size="small" kind="tertiary" data-testid="ws-refresh" disabled={refresh.busy || patchMutation.isPending} onClick={refresh.run}>
+          {refresh.busy ? 'Refreshing…' : 'Refresh'}
+        </Button>
       </div>
+      <RefreshErrors errors={refresh.errors} testId="ws-refresh-error" />
 
       {/* Board search (VERM-61) */}
       <div className={styles.searchRow}>

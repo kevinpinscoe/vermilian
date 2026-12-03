@@ -8,9 +8,12 @@ import { JiraStatusPills } from './JiraStatusPills';
 import { useJiraHiddenStatuses } from './useJiraHiddenStatuses';
 import { JiraReconnect } from './JiraReconnect';
 import { JIRA_POLL_INTERVAL_MS } from '../../../shared/jiraPoll';
-import { pollJiraProject, workspaceJiraIssuesPrefix, workspaceJiraPollQueryKey } from './jiraBoardSync';
+import { pollJiraProject, workspaceJiraIssuesPrefix, workspaceJiraIssuesQueryKey, workspaceJiraPollQueryKey } from './jiraBoardSync';
 import { useJiraWorkspaceIssues } from './useJiraWorkspaceIssues';
-import { useRunwayItems, useRunwayTickets } from '../runway/api';
+import { RUNWAY_TICKETS_QUERY_KEY, useRunwayItems, useRunwayTickets } from '../runway/api';
+import { refreshAll } from '../refresh/manualRefresh';
+import { useManualRefresh } from '../refresh/useManualRefresh';
+import { RefreshErrors } from '../refresh/RefreshErrors';
 import { allTasksEmptyNotice, runwayHasTickets, savedRunwayTicketIds, withRunwayTickets } from '../runway/allTasks';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { RunwayNumberCell } from '../runway/RunwayNumberCell';
@@ -135,6 +138,24 @@ export function JiraWorkspaceBoard({
     void queryClient.invalidateQueries({ queryKey: ['workspace', 'jira-issue-detail', workspaceId] });
   };
 
+  // Refresh (VERM-163): the full read of every project and board, not the
+  // incremental poll, and the Runway tickets. The list for the other Show done
+  // setting is only marked stale.
+  const refresh = useManualRefresh(`${workspaceId}|${sources.join(',')}|${showDone}`, () => {
+    for (const source of sources) {
+      void queryClient.invalidateQueries({ queryKey: workspaceJiraIssuesQueryKey(workspaceId, source, !showDone), exact: true, refetchType: 'none' });
+    }
+    return refreshAll(queryClient, [
+      // A failure still in the list is already shown by `failures` or the reconnect state.
+      ...sources.map((source) => ({
+        name: sourceNames[source] ?? source,
+        queryKey: workspaceJiraIssuesQueryKey(workspaceId, source, showDone),
+        onlyIfRestored: true,
+      })),
+      { name: 'Runway tickets', queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) },
+    ]);
+  });
+
   const summaryOf = (key: string) => issues.find((i) => i.idReadable === key)?.summary;
 
   // "Me" is this workspace's own Jira account, read through its own
@@ -246,7 +267,11 @@ export function JiraWorkspaceBoard({
         <Button kind="tertiary" size="small" data-testid="choose-jira-projects-btn" onClick={onChooseProjects}>
           Choose projects and boards…
         </Button>
+        <Button kind="tertiary" size="small" data-testid="jira-refresh" disabled={refresh.busy} onClick={refresh.run}>
+          {refresh.busy ? 'Refreshing…' : 'Refresh'}
+        </Button>
       </div>
+      <RefreshErrors errors={refresh.errors} testId="jira-refresh-error" />
 
       {reconnect ? (
         <JiraReconnect workspaceName={workspaceName} failure={reconnect} onRetry={retry} onOpenSettings={onOpenSettings} />

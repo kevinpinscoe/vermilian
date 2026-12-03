@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Refresh buttons** (VERM-163) in All tasks, the Jira board, and the YouTrack and Jira ticket
+  panels. Each reads the tracker again at once. Refreshing a ticket panel also updates the ticket's
+  row or card on the board. If the read fails, what was loaded stays on screen with the reason.
+
 ### Fixed
 
 - **First launch no longer empties the board while it saves the first layout** (VERM-161). On a

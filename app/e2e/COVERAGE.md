@@ -33,6 +33,7 @@ notifications, or the timer worklog round-trip.
 ## project-board.md
 | Section | Status | Where |
 |---|---|---|
+| Refresh in All tasks and the Jira board — cache bypassed, Runway tickets, failure keeps the data (VERM-163) | ✅ E2E | `refresh.spec.ts`; 🧪 `manualRefresh.test.ts` |
 | Board entry, header project name, view tabs | ✅ E2E | `board-header.spec.ts` (name), `board-interactions.spec.ts` (kanban tab) |
 | Toolbar buttons present; New task opens modal | ✅ E2E | `board-toolbar-groups.spec.ts`, `create-task.spec.ts` |
 | Search button opens filter bar + focuses search (Person descoped from MVP) | ✅ E2E | `board-filter-sort.spec.ts` |
@@ -62,6 +63,7 @@ notifications, or the timer worklog round-trip.
 ## task-detail.md
 | Section | Status | Where |
 |---|---|---|
+| Refresh in both detail panels — row/card matches, edit kept, failure keeps the issue (VERM-163) | ✅ E2E | `refresh.spec.ts`; 🧪 `manualRefresh.test.ts` |
 | Panel opens on row click | ✅ E2E | `detail-panel.spec.ts`, `board-interactions.spec.ts` |
 | Close via × and Escape | ✅ E2E | `detail-panel.spec.ts` |
 | Switch task while open | ✅ E2E | `detail-panel.spec.ts` |
