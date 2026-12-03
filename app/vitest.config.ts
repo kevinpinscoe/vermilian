@@ -8,7 +8,8 @@ export default defineConfig({
   define: { __VERMILIAN_E2E_BUILD__: 'true' },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    // harness-tests/ checks the e2e harness's own rules; it is outside e2e/ so Playwright never collects it.
+    include: ['src/**/*.test.ts', 'harness-tests/**/*.test.ts'],
     exclude: ['node_modules/**', 'out/**', 'e2e/**'],
   },
 });

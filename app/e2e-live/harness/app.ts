@@ -8,11 +8,12 @@
  * the ElectronApplication's own context.
  */
 
-import { _electron as electron, ElectronApplication, Page, TestInfo } from '@playwright/test';
+import type { ElectronApplication, Page, TestInfo } from '@playwright/test';
 import type { ChildProcess } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { launchElectron } from '../../e2e/helpers/electronLaunch';
 import { HarnessError, redact } from './clients';
 import { ELECTRON_ARGS } from './identity';
 import type { LiveSettings } from './settings';
@@ -94,7 +95,7 @@ export class LiveApp {
     const n = this.launches;
     const { env, removed } = liveEnv();
     this.stamp(`launch #${n}: ${this.settings.executable} --user-data-dir=${this.profileDir} ${ELECTRON_ARGS.join(' ')}; removed from env: ${removed.join(', ') || 'none'}`);
-    this.app = await electron.launch({
+    this.app = await launchElectron({
       executablePath: this.settings.executable,
       args: [`--user-data-dir=${this.profileDir}`, ...ELECTRON_ARGS],
       env,

@@ -131,7 +131,7 @@ cd ~/Projects/private/vermilian/app
 pnpm test
 ```
 
-**Expected output:** Vitest reports all suites passing (e.g. `Test Files  2 passed`). Runs in ~0.3s from source — no packaging needed. E2E (`pnpm test:e2e`) always packages an e2e build first (`e2e/package-e2e-build.sh`, `VERMILIAN_E2E_BUILD=1`) and runs under `xvfb-run`.
+**Expected output:** Vitest reports all suites passing (e.g. `Test Files  2 passed`). Runs in ~0.3s from source — no packaging needed. E2E (`pnpm test:e2e`) always packages an e2e build first (`e2e/package-e2e-build.sh`, `VERMILIAN_E2E_BUILD=1`) and runs on its own private display ("E2e tests and the desktop" below).
 
 **E2E profile directories.** Each e2e run gets one folder, `vermilian-e2e-run-*`, in `$TMPDIR`
 (`/tmp` by default). Every Electron profile of the run goes inside it. For the length of the run,
@@ -992,23 +992,49 @@ place. "Dependency constraints worth knowing" in the repository's agent notes ex
 The e2e suite must not run on a desktop someone is using unless they have agreed to that session.
 `pnpm lint`, `typecheck`, `test` and `package` are always fine.
 
-**`xvfb-run` alone does not isolate it on a Wayland desktop.** It changes only `DISPLAY`. The harness
-passes the environment to Electron, which sees `WAYLAND_DISPLAY`, chooses Wayland and opens its
-windows on the real desktop. To run on a virtual display, also remove the Wayland variables and use
-a private runtime directory and no session bus:
+**On Linux the harness isolates itself** (VERM-154). `pnpm test:e2e`, `test:e2e:fresh`,
+`test:e2e:ui`, `test:release-isolation`, `test:live` and a direct `pnpm exec playwright test` all
+start a new Xvfb (1920x1080, a display number nothing uses, with its own access cookie), a private
+runtime directory and no session bus, and launch the app with `--ozone-platform=x11`. `Xvfb` must be
+installed (`xorg-x11-server-Xvfb` on Fedora, `xvfb` on Debian and Ubuntu). Do not wrap the commands
+in `xvfb-run`: it is not needed, and its `-a` can attach to a leftover server with a small screen.
+
+Before the first test a preflight starts the app against decoy Wayland, X11 and session-bus sockets
+and checks that it reaches none of them (about 6 seconds). If that cannot be proved, nothing runs
+and the exit code is not 0. The failed checks go to `~/evidence/VERM-154/<UTC time>/` (or
+`/tmp/vermilian-preflight-<UTC time>/` where there is no `~/evidence`). Set
+`VERMILIAN_DISPLAY_EVIDENCE_DIR` to choose the directory and to keep a passing report too.
+
+| Message | Meaning |
+| --- | --- |
+| `could not start a private X display` | Xvfb is missing or failed; its last lines follow |
+| `the display isolation could not be proved` | A check failed: name, expected and observed follow |
+| `no display was prepared for this run` | A test used the launch helper without the global setup |
+| `an isolated display is not available on darwin` | macOS and Windows have no isolation yet (VERM-156) |
+
+UI mode (`pnpm test:e2e:ui`) prints an address on this computer. Open it in a browser; the app
+windows stay on the private display. Plain `playwright test --ui` is refused, because it opens its
+own window.
+
+When the run ends, fails, or is interrupted or killed, the harness stops the Xvfb it started and
+removes its directory, `/tmp/vermilian-display-*`. It leaves every other server alone.
+
+**Physical mode** uses the real desktop, for a session a person has agreed to:
 
 ```bash
-rt=$(mktemp -d)
-env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY -u DISPLAY \
-  XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/none" \
-  xvfb-run -n 177 -s "-screen 0 1920x1080x24 -nolisten tcp" pnpm exec playwright test
+cd app
+VERMILIAN_PHYSICAL_SESSION=release-check pnpm test:e2e
 ```
 
-Use a display number nothing else uses: `-a` can attach to a leftover Xvfb with a small screen, where
-14 tests fail. With this command the whole suite passed (461, 3 skipped) on 2026-12-02.
+It says what it takes over and asks for the session name to be typed at the terminal. Without a
+terminal it refuses. To stop every test process and window at once, from any terminal:
 
-Run one file first and check that its process has `--ozone-platform=x11` before running everything.
-Making this the default is VERM-154. macOS has no equivalent, so a local run there uses the desktop.
+```bash
+cd app && pnpm test:e2e:stop      # --all also stops isolated runs
+```
+
+**Outside the harness:** `pnpm start`, and a packaged build started by hand, open on the desktop.
+`pnpm test:e2e:report` opens a browser.
 
 ### Gate for every dependency PR
 
@@ -1017,7 +1043,7 @@ cd app
 pnpm install --frozen-lockfile
 pnpm lint && pnpm typecheck && pnpm test
 pnpm package
-pnpm test:e2e:fresh          # packaged e2e; not in CI. Isolated, see above
+pnpm test:e2e:fresh          # packaged e2e; not in CI. Isolated by itself, see above
 ```
 
 `pnpm test:e2e` and `pnpm test:e2e:fresh` are the same: both package an **e2e build**

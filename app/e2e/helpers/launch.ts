@@ -1,6 +1,7 @@
-import { _electron as electron, ElectronApplication } from '@playwright/test';
+import type { ElectronApplication } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
+import { launchElectron } from './electronLaunch';
 import { newProfileDir } from './profiles';
 
 // Uses the packaged binary built by `pnpm package` (electron-forge package).
@@ -36,7 +37,7 @@ function resolveExecutablePath(): string {
   }
 }
 
-const EXECUTABLE = resolveExecutablePath();
+export const EXECUTABLE = resolveExecutablePath();
 
 // Every launch goes through here so close() can answer the unsaved-changes
 // prompt (VERM-123): a test that ends with an edited form open, or with a
@@ -44,8 +45,8 @@ const EXECUTABLE = resolveExecutablePath();
 // unanswered prompt would hold close() until the worker times out. Teardown
 // is not what such a test checks, so close() chooses "Quit without saving".
 // e2e/quit-unsaved.spec.ts drives the prompt itself and never calls close().
-async function launch(options: Parameters<typeof electron.launch>[0]): Promise<ElectronApplication> {
-  const app = await electron.launch(options);
+async function launch(options: Parameters<typeof launchElectron>[0]): Promise<ElectronApplication> {
+  const app = await launchElectron(options);
   const close = app.close.bind(app);
   app.close = async () => {
     const win = app.windows()[0];

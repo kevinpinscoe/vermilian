@@ -1,6 +1,10 @@
 import { defineConfig } from '@playwright/test';
 import path from 'path';
 import { loadSettings } from './e2e-live/harness/settings';
+import { scrubRunner } from './e2e/helpers/display';
+
+// Before anything can open a window on the desktop (VERM-154).
+scrubRunner();
 
 // Live acceptance harness — real YouTrack, real application identity, never
 // the fake services. Kept apart from playwright.config.ts (the deterministic
@@ -13,6 +17,7 @@ const settings = loadSettings(); // also fixes VERMILIAN_LIVE_RUN_DIR for the wo
 
 export default defineConfig({
   testDir: './e2e-live',
+  globalSetup: './e2e-live/global-setup.ts',
   testMatch: '**/*.live.ts',
   workers: 1,
   fullyParallel: false,
