@@ -63,6 +63,7 @@ notifications, or the timer worklog round-trip.
 ## task-detail.md
 | Section | Status | Where |
 |---|---|---|
+| Narrow window — both panes scroll sideways so X and the header buttons are reachable; no bar when everything fits (VERM-164) | ✅ E2E | `detail-panel-scroll.spec.ts` |
 | Refresh in both detail panels — row/card matches, edit kept, failure keeps the issue (VERM-163) | ✅ E2E | `refresh.spec.ts`; 🧪 `manualRefresh.test.ts` |
 | Panel opens on row click | ✅ E2E | `detail-panel.spec.ts`, `board-interactions.spec.ts` |
 | Close via × and Escape | ✅ E2E | `detail-panel.spec.ts` |
