@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **First launch no longer empties the board while it saves the first layout** (VERM-161). On a
+  profile with no saved layout, a second read of the layout could be answered from before the save,
+  replace the new layout with nothing and remount the board, losing text typed in its search. The
+  layout shown now stays until the save ends. If that first save is refused, the layout also stays,
+  and the rail says it could not be saved and offers **Retry**. A ticket opened or a project chosen
+  before the active workspace is known also stays.
+
 ## [1.9.0] - 2026-12-02
 
 This release announces **Work in ConTower** and has no functional change from v1.8.2, which already

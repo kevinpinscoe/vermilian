@@ -36,6 +36,7 @@ interface WorkspaceState {
   expandedHydrated: boolean; // true once expand state came from storage or a user action
 
   setActiveWorkspace(id: string): void;
+  adoptActiveWorkspace(id: string): void;
   setActiveProject(projectId: string | null, shortName: string | null): void;
   setSelectedIssue(id: string | null): void;
   openPriorityDesk(): void;
@@ -60,6 +61,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
 
   setActiveWorkspace(id) {
     set({ activeWorkspaceId: id, activeProjectId: null, activeProjectShortName: null, selectedIssueId: null });
+  },
+
+  // The start-up answer names the workspace already on screen (VERM-161): not a
+  // switch, so what was opened or chosen while it was on its way stays.
+  adoptActiveWorkspace(id) {
+    set({ activeWorkspaceId: id });
   },
 
   setActiveProject(projectId, shortName) {
