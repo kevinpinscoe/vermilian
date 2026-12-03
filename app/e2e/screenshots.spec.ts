@@ -33,54 +33,56 @@ async function shot(page: Page, name: string) {
 test('capture README screenshots', async () => {
   fs.mkdirSync(SHOT_DIR, { recursive: true });
   const app: ElectronApplication = await launchApp();
-  const page = await app.firstWindow();
+  try {
+    const page = await app.firstWindow();
 
-  // 1) Board — light theme (hero shot).
-  await openFirstProject(page);
-  await expect(page.locator('.light-app-theme').first()).toBeVisible();
-  await shot(page, 'board-light.png');
+    // 1) Board — light theme (hero shot).
+    await openFirstProject(page);
+    await expect(page.locator('.light-app-theme').first()).toBeVisible();
+    await shot(page, 'board-light.png');
 
-  // 2) Task detail panel (light).
-  const panel = page.locator('[data-testid="task-detail-panel"]');
-  await page.locator('[data-task-id="0-e1-1"] [data-testid="issue-id"]').click();
-  await expect(panel).toBeVisible();
-  await page.waitForTimeout(400);
-  await shot(page, 'task-detail.png');
+    // 2) Task detail panel (light).
+    const panel = page.locator('[data-testid="task-detail-panel"]');
+    await page.locator('[data-task-id="0-e1-1"] [data-testid="issue-id"]').click();
+    await expect(panel).toBeVisible();
+    await page.waitForTimeout(400);
+    await shot(page, 'task-detail.png');
 
-  // 2b) Pomodoro focus timer — start from the detail panel (default mode is
-  // pomodoro). Scope the click to the panel; board rows also expose a
-  // "Start timer" icon, which would make an unscoped match ambiguous.
-  await panel.getByRole('button', { name: 'Start timer' }).click();
-  await expect(page.getByRole('button', { name: 'Skip to break' })).toBeVisible();
-  await page.waitForTimeout(600);
-  await shot(page, 'timer-focus.png');
-  // Stop & log exits focus mode cleanly (worklog goes to the in-memory fake).
-  await page.getByRole('button', { name: 'Stop & log' }).click();
-  await expect(page.getByRole('button', { name: 'Skip to break' })).toBeHidden();
+    // 2b) Pomodoro focus timer — start from the detail panel (default mode is
+    // pomodoro). Scope the click to the panel; board rows also expose a
+    // "Start timer" icon, which would make an unscoped match ambiguous.
+    await panel.getByRole('button', { name: 'Start timer' }).click();
+    await expect(page.getByRole('button', { name: 'Skip to break' })).toBeVisible();
+    await page.waitForTimeout(600);
+    await shot(page, 'timer-focus.png');
+    // Stop & log exits focus mode cleanly (worklog goes to the in-memory fake).
+    await page.getByRole('button', { name: 'Stop & log' }).click();
+    await expect(page.getByRole('button', { name: 'Skip to break' })).toBeHidden();
 
-  await page.keyboard.press('Escape');
-  await expect(panel).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
 
-  // 3) Settings / connection view (light).
-  await page.locator('[data-testid="rail-settings-btn"]').click();
-  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Connection' })).toBeVisible();
-  await page.waitForTimeout(400);
-  await shot(page, 'settings.png');
+    // 3) Settings / connection view (light).
+    await page.locator('[data-testid="rail-settings-btn"]').click();
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Connection' })).toBeVisible();
+    await page.waitForTimeout(400);
+    await shot(page, 'settings.png');
 
-  // 4) Board — dark theme. Toggle Dark, persist, return to the board.
-  await page.getByRole('button', { name: 'Dark', exact: true }).click();
-  await expect(page.locator('.dark-app-theme').first()).toBeVisible();
-  await page.getByRole('button', { name: 'Save' }).click();
+    // 4) Board — dark theme. Toggle Dark, persist, return to the board.
+    await page.getByRole('button', { name: 'Dark', exact: true }).click();
+    await expect(page.locator('.dark-app-theme').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Save' }).click();
 
-  // Save may or may not auto-return to the board; ensure we land on it.
-  const nav = page.locator('[data-testid="nav-project"]').filter({ hasText: 'Test Project' }).first();
-  await nav.waitFor({ state: 'visible', timeout: 20_000 });
-  await nav.click();
-  await page.waitForSelector('[data-testid="main-table"]', { timeout: 20_000 });
-  await expect(page.locator('.dark-app-theme').first()).toBeVisible();
-  await page.waitForTimeout(600);
-  await shot(page, 'board-dark.png');
-
-  await app.close();
+    // Save may or may not auto-return to the board; ensure we land on it.
+    const nav = page.locator('[data-testid="nav-project"]').filter({ hasText: 'Test Project' }).first();
+    await nav.waitFor({ state: 'visible', timeout: 20_000 });
+    await nav.click();
+    await page.waitForSelector('[data-testid="main-table"]', { timeout: 20_000 });
+    await expect(page.locator('.dark-app-theme').first()).toBeVisible();
+    await page.waitForTimeout(600);
+    await shot(page, 'board-dark.png');
+  } finally {
+    await app.close();
+  }
 });

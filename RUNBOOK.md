@@ -1040,9 +1040,11 @@ position to the window below and moved a drag in progress. The preflight checks 
 **GitHub Actions** runs the whole suite on every pull request into `main` and on `main`
 (`.github/workflows/e2e.yml`, job "E2e suite (isolated)", KDA-49), separately from `ci.yml` and with
 no retries. It is not a required check. When it fails, the run's `e2e-report` artifact holds the
-Playwright report and the display preflight report for 7 days (no screenshots: Playwright takes none
-of an Electron window the test launched itself):
-`gh run download <run-id> -n e2e-report`, then open `playwright-report/index.html`. The artifacts are
+Playwright report, a picture of each window the failed test had open as its app closed
+(`test-results/<test>/at-close-*.png`) and the display preflight report for 7 days:
+`gh run download <run-id> -n e2e-report`, then open `playwright-report/index.html`. A test whose app
+never reaches `close()` has no picture, so close it in a `finally` or an `afterEach`. Set
+`VERMILIAN_E2E_FAILURE_SCREENSHOTS=1` for the pictures in a local run. The artifacts are
 public, so tests must use synthetic data only. Do not rerun a failure away: find its cause (VERM-159
 was one).
 

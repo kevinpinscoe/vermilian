@@ -117,10 +117,13 @@ test.describe('Daily Review — API error', () => {
     const app = await launchAppWithUserDataDir(freshUserDataDir(), {
       VERMILIAN_E2E_DAILY_REVIEW_ERROR: '1',
     });
-    const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="daily-review-btn"]', { timeout: 15_000 });
-    await openDailyReview(page);
-    await expect(page.locator('[data-testid="daily-review-error"]')).toBeVisible();
-    await app.close();
+    try {
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-testid="daily-review-btn"]', { timeout: 15_000 });
+      await openDailyReview(page);
+      await expect(page.locator('[data-testid="daily-review-error"]')).toBeVisible();
+    } finally {
+      await app.close();
+    }
   });
 });

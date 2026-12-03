@@ -13,6 +13,9 @@ export default defineConfig({
   // In CI the report is a public artifact, and by default Playwright puts the
   // commit author's name and email address in it (KDA-49).
   captureGitInfo: { commit: false, diff: false },
+  // A passing test leaves nothing behind (helpers/launch.ts takes a picture as
+  // each app closes, and only a failing test's is wanted).
+  preserveOutput: 'failures-only',
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     screenshot: 'only-on-failure',
