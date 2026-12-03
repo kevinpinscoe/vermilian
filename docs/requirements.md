@@ -22,7 +22,7 @@ Product direction beyond this scope (Vermilian as a human-directed operational c
 ### Workspaces and organization
 
 - Multiple top-level workspaces (e.g., Work, Personal, future Client/Customer workspaces); one active at a time
-- Manual folder tree within each workspace; each YouTrack project is assigned to exactly one folder in exactly one workspace
+- Manual folder tree within each workspace; each YouTrack project is assigned to exactly one folder in exactly one workspace (planned, ADR-0013: several workspaces)
 - Workspace structure, folder tree, project assignments, and per-board configuration sync across machines via a single YouTrack Knowledge Base Article (`_vermilian-config`)
 
 ### Task time tracking and focus
