@@ -49,8 +49,30 @@ export async function readConfig(): Promise<AppConfig> {
   return cfg;
 }
 
-export async function writeConfig(patch: Partial<AppConfig>): Promise<AppConfig> {
+type ConfigChange = (current: AppConfig) => Partial<AppConfig> | null;
+
+// Saves run one after another, each from the file as the previous one left it
+// (VERM-162): two at once lost one's change, or failed on the shared .tmp file.
+let writeChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Saves a change to the settings. A change that depends on the current settings
+ * (one entry of a map) is given as a function, which runs when its turn comes;
+ * returning null saves nothing and resolves to null.
+ */
+export function writeConfig(patch: Partial<AppConfig>): Promise<AppConfig>;
+export function writeConfig(change: ConfigChange): Promise<AppConfig | null>;
+export function writeConfig(change: Partial<AppConfig> | ConfigChange): Promise<AppConfig | null> {
+  const next = writeChain.then(() => applyChange(change));
+  // A failed save reaches its own caller and does not block the next one.
+  writeChain = next.catch(() => undefined);
+  return next;
+}
+
+async function applyChange(change: Partial<AppConfig> | ConfigChange): Promise<AppConfig | null> {
   const current = await readConfig();
+  const patch = typeof change === 'function' ? change(current) : change;
+  if (patch === null) return null;
   const next = merge({ ...current, ...patch });
 
   // Defensive: strip any token-like keys that should never be persisted here.
