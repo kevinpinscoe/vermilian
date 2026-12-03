@@ -211,6 +211,7 @@ export async function startDisplay(opts: StartOptions = {}): Promise<Display> {
     guard.stdin!.on('error', () => undefined);
     try {
       const xvfbPid = await ready(guard, display);
+      await parkPointer(display, cookie);
       const run: RunRecord = {
         id: path.basename(dir).slice(RUN_DIR_PREFIX.length),
         mode: 'isolated',
@@ -298,7 +299,56 @@ export function sweepDeadRuns(runsDir = RUNS_DIR): string[] {
 export interface XInfo { width: number; height: number; children: number }
 
 /** Connects to :display with `cookie`; resolves the screen size and the number of top-level windows. */
-export function queryDisplay(display: number, cookie: Buffer | null): Promise<XInfo> {
+export async function queryDisplay(display: number, cookie: Buffer | null): Promise<XInfo> {
+  const { width, height, reply } = await ask(display, cookie, (root) => {
+    const req = Buffer.alloc(8); // QueryTree
+    req[0] = 15;
+    req.writeUInt16LE(2, 2);
+    req.writeUInt32LE(root, 4);
+    return req;
+  });
+  return { width, height, children: reply.readUInt16LE(16) };
+}
+
+function queryPointer(root: number): Buffer {
+  const req = Buffer.alloc(8);
+  req[0] = 38;
+  req.writeUInt16LE(2, 2);
+  req.writeUInt32LE(root, 4);
+  return req;
+}
+
+/** Where the display's own cursor is. */
+export async function pointerPosition(display: number, cookie: Buffer | null): Promise<{ x: number; y: number }> {
+  const { reply } = await ask(display, cookie, queryPointer);
+  return { x: reply.readInt16LE(16), y: reply.readInt16LE(18) };
+}
+
+/**
+ * Puts the display's own cursor in the bottom right corner, which the app's
+ * centred window never covers (VERM-159). It starts in the middle of the
+ * screen, under every window. Whenever a window above another came or went,
+ * X reported that position to the window below, and the mouse move landed in
+ * the middle of whatever drag a test was making there.
+ */
+export async function parkPointer(display: number, cookie: Buffer | null): Promise<void> {
+  await ask(display, cookie, (root, width, height) => {
+    const warp = Buffer.alloc(24);
+    warp[0] = 41;
+    warp.writeUInt16LE(6, 2);
+    warp.writeUInt32LE(root, 8);
+    warp.writeInt16LE(width - 1, 20);
+    warp.writeInt16LE(height - 1, 22);
+    return Buffer.concat([warp, queryPointer(root)]); // the reply says the warp was done
+  });
+}
+
+/** Sends one request (made from the root window and screen size) and resolves its reply. */
+function ask(
+  display: number,
+  cookie: Buffer | null,
+  request: (root: number, width: number, height: number) => Buffer,
+): Promise<{ width: number; height: number; reply: Buffer }> {
   return new Promise((resolve, reject) => {
     const sock = net.createConnection(path.join(X11_DIR, `X${display}`));
     const timer = setTimeout(() => sock.destroy(new Error('X server did not answer')), 5000);
@@ -328,15 +378,11 @@ export function queryDisplay(display: number, cookie: Buffer | null): Promise<XI
         const root = buf.readUInt32LE(screen);
         info = { width: buf.readUInt16LE(screen + 20), height: buf.readUInt16LE(screen + 22) };
         buf = buf.subarray(size);
-        const req = Buffer.alloc(8); // QueryTree
-        req[0] = 15;
-        req.writeUInt16LE(2, 2);
-        req.writeUInt32LE(root, 4);
-        sock.write(req);
+        sock.write(request(root, info.width, info.height));
       }
       if (info && buf.length >= 32) {
         clearTimeout(timer);
-        resolve({ ...info, children: buf.readUInt16LE(16) });
+        resolve({ ...info, reply: buf });
         sock.destroy();
       }
     });

@@ -3,7 +3,7 @@ import fs from 'fs';
 import net from 'net';
 import os from 'os';
 import path from 'path';
-import { Display, HEIGHT, isolatedEnv, OZONE_ARG, queryDisplay, RUN_ARG, runtimeDir, WIDTH } from './display';
+import { Display, HEIGHT, isolatedEnv, OZONE_ARG, pointerPosition, queryDisplay, RUN_ARG, runtimeDir, WIDTH } from './display';
 import { processProblem } from './electronLaunch';
 import { processStart } from './processes';
 
@@ -110,6 +110,9 @@ export async function preflight(display: Display, executable: string, hostile: N
     !(info instanceof Error) && info.width === WIDTH && info.height === HEIGHT);
   const stranger = await queryDisplay(run.display!, Buffer.alloc(16)).then(() => 'accepted', () => 'refused');
   add('the display refuses a client without its cookie', 'refused', stranger, stranger === 'refused');
+
+  const cursor = await pointerPosition(run.display!, cookie).then((p) => `${p.x},${p.y}`, (e: Error) => e.message);
+  add("the display's cursor is parked away from the windows", `${WIDTH - 1},${HEIGHT - 1}`, cursor, cursor === `${WIDTH - 1},${HEIGHT - 1}`);
 
   // The environment.
   const st = fs.statSync(runtimeDir(run.dir));

@@ -1033,10 +1033,13 @@ terminal it refuses. To stop every test process and window at once, from any ter
 cd app && pnpm test:e2e:stop      # --all also stops isolated runs
 ```
 
-**GitHub Actions** (trial of 2026-12-03, run 47094484584, `ubuntu-latest`): the isolation works there
-unchanged, all 14 preflight checks passed, and the job took about 6 minutes. 460 tests passed, 3 were
-skipped and 1 failed: the drag step of `runway-reorder.spec.ts` ("A YouTrack Runway"), which passes
-on the FLDW; the cause was not investigated. Until it is, e2e is not part of CI.
+**The cursor is parked** in the bottom right corner of the private display (VERM-159). Xvfb starts it
+in the middle, under every window; when another worker's window came or went, X reported that
+position to the window below and moved a drag in progress. The preflight checks it.
+
+**GitHub Actions** (trial of 2026-12-03, run 47106799100, `ubuntu-latest`): the isolation works there
+unchanged, all 15 preflight checks passed, and the whole suite passed (461, 3 skipped) in 5.5 minutes.
+An earlier trial failed one drag, for the reason above. E2e is not part of CI yet.
 
 **Portal memory check** (VERM-158): `pnpm test:e2e:portal-memory` runs the full suite and checks that
 the desktop's own `xdg-desktop-portal` stays flat. Test runs that reached the real session bus are

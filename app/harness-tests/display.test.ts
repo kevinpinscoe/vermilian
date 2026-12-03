@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { pickDisplay, queryDisplay, startDisplay, sweepDeadRuns, usedDisplays } from '../e2e/helpers/display';
+import { pickDisplay, pointerPosition, queryDisplay, startDisplay, sweepDeadRuns, usedDisplays } from '../e2e/helpers/display';
 import { preflight } from '../e2e/helpers/displayPreflight';
 import { processStart, sameProcess } from '../e2e/helpers/processes';
 
@@ -38,11 +38,18 @@ describe.skipIf(!haveXvfb)('the private display', () => {
     const d = await startDisplay();
     const { display, dir, xvfbPid, xvfbStart } = d.run;
     expect(await queryDisplay(display!, d.cookie)).toMatchObject({ width: 1920, height: 1080 });
+    // Parked: an Xvfb starts with its cursor in the middle, under the windows (VERM-159).
+    expect(await pointerPosition(display!, d.cookie)).toEqual({ x: 1919, y: 1079 });
     await expect(queryDisplay(display!, Buffer.alloc(16))).rejects.toThrow(/refused/);
     expect(usedDisplays().has(display!)).toBe(true);
     await d.stop();
     expect(sameProcess(xvfbPid, xvfbStart)).toBe(false);
     for (const p of [dir, socket(display!), lock(display!)]) expect(fs.existsSync(p)).toBe(false);
+  });
+
+  it('a plain Xvfb starts with its cursor in the middle', async () => {
+    const decoy = await decoyServer();
+    expect(await pointerPosition(decoy.n, null)).toEqual({ x: 320, y: 240 });
   });
 
   it('never attaches to an existing server, and leaves it as it was', async () => {
