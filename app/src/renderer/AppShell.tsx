@@ -18,6 +18,7 @@ import { JiraListModal } from './features/jira-list/JiraListModal';
 import { FocusOverlay } from './features/timer/FocusOverlay';
 import { BreakBanner } from './features/timer/BreakBanner';
 import { SearchBar } from './features/search/SearchBar';
+import { workspaceSwitchQueue } from './workspaceSwitchQueue';
 import { useWorkspaceStore } from './stores/workspace';
 import { useTimerStore, getTotalWorkMs } from './stores/timer';
 import { useToastStore } from './stores/toast';
@@ -401,24 +402,30 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   // ─── Workspace switching (VERM-46) ─────────────────────────────────────────
   // One active workspace per machine. The choice is stored locally by the main
   // process; the shared configuration article is never written.
-  async function performWorkspaceSwitch(id: string): Promise<boolean> {
-    const result = await window.vermilian.setActiveWorkspace(id);
-    if (!result.ok) {
-      showToast('negative', `Could not switch workspace: ${result.message}`, 5000);
-      return false;
-    }
-    // A re-check already in flight carries the answer from before the switch;
-    // cancel it so it cannot land on top of the user's choice (VERM-123).
-    await queryClient.cancelQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
-    setActiveWorkspaceInStore(id);
-    queryClient.setQueryData(ACTIVE_WORKSPACE_QUERY_KEY, result.context);
-    return true;
+  // Quick switches go through one queue, and the newest choice wins (VERM-160).
+  function performWorkspaceSwitch(id: string): Promise<boolean> {
+    return workspaceSwitchQueue.request(id, {
+      send: (target) => window.vermilian.setActiveWorkspace(target),
+      apply: async (context) => {
+        // A re-check already in flight carries the answer from before the switch;
+        // cancel it so it cannot land on top of the user's choice (VERM-123).
+        await queryClient.cancelQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
+        // Back on the workspace already shown: keep what is open in it.
+        if (useWorkspaceStore.getState().activeWorkspaceId !== context.workspaceId) {
+          setActiveWorkspaceInStore(context.workspaceId);
+        }
+        queryClient.setQueryData(ACTIVE_WORKSPACE_QUERY_KEY, context);
+      },
+      fail: (message) => showToast('negative', `Could not switch workspace: ${message}`, 5000),
+      recheck: () => void queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY }),
+    });
   }
 
   // A running timer asks first: Stop timer (logs the time, then switches) or
   // Cancel (nothing changes — same workspace, timer still running).
   async function requestWorkspaceSwitch(id: string): Promise<boolean> {
-    if (id === activeWorkspaceId) return true;
+    // Already there means the newest choice, not what is still on screen.
+    if (id === (workspaceSwitchQueue.target() ?? useWorkspaceStore.getState().activeWorkspaceId)) return true;
     if (timer) {
       const name = workspaceConfig.data?.workspaces.find((w) => w.id === id)?.name ?? 'the other workspace';
       setPendingSwitch({ id, name });
