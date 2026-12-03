@@ -29,6 +29,7 @@ notifications, or the timer worklog round-trip.
 | Project assignment (drag between folders / across workspaces) | ✋ Manual | dnd-kit drag; `TESTING.md` |
 | Add projects picker — membership, search, short names, ranking, refetch on open | ✅ E2E | `add-projects.spec.ts`, `add-projects-short-names.spec.ts` (VERM-120); ranking in `workspace.test.ts` |
 | Empty-state / onboarding banner | ✅ E2E | `workspace-nav.spec.ts` (fresh-install banner) |
+| Manage workspaces — full names, reachable actions, scrolling list, delete confirmation beside its row, narrow and wide (VERM-165) | ✅ E2E | `manage-workspaces.spec.ts` |
 
 ## project-board.md
 | Section | Status | Where |

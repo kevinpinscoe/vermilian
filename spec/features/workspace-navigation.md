@@ -91,6 +91,7 @@ This spec covers the left-rail UI and the storage shape for workspace/folder dat
   - Refuses if the workspace contains projects (inline warning: *"Move or remove all projects from this workspace before deleting it."* — no `AlertDialog` component exists in this Vibe build, so rendered inline).
   - Once empty, requires `Type the workspace name to confirm` confirmation (Delete enabled only when the typed name matches exactly).
   - Delete is disabled when only one workspace remains (at least one must always exist). Deleting the active workspace switches the rail to the first remaining workspace.
+  - Every name is shown in full; the list scrolls on its own with a visible scroll bar and Done in view; the delete confirmation opens directly under its row, scrolled into view (VERM-165).
   - (Implemented as a `Modal` launched from the rail rather than a Settings-area page — same actions, lighter integration.)
 
 ### Folder management
