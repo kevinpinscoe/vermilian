@@ -80,6 +80,8 @@ test.describe('Runway view: add a ticket', () => {
     const switchTo = async (name: string) => {
       await tid(page, 'workspace-switcher').click();
       await page.locator('[data-testid="workspace-menu-item"]').filter({ hasText: name }).click();
+      // The name changes only once the switch has landed (KDA-49).
+      await expect(tid(page, 'workspace-switcher')).toContainText(name);
     };
     const sources = async () => {
       const listed = await page.evaluate(() => window.vermilian.listWorkspaceArticles());

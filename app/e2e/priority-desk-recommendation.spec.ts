@@ -41,13 +41,16 @@ function getPostedComments(page: Page) {
 test.describe('Priority Desk — Ask for recommendation, no Master Plan loaded', () => {
   test('no outcome selector, and the button stays disabled with nothing to select', async () => {
     const app = await launchApp();
-    const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
-    await openChooseNext(page);
+    try {
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+      await openChooseNext(page);
 
-    await expect(page.locator('[data-testid="priority-desk-outcome-selector"]')).toHaveCount(0);
-    await expect(page.locator('[data-testid="priority-desk-ask-recommendation"]')).toBeDisabled();
-    await app.close();
+      await expect(page.locator('[data-testid="priority-desk-outcome-selector"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="priority-desk-ask-recommendation"]')).toBeDisabled();
+    } finally {
+      await app.close();
+    }
   });
 });
 
@@ -154,28 +157,30 @@ test.describe('Priority Desk — Ask for recommendation, clarification-only path
       VERMILIAN_E2E_MASTER_PLAN_CONTENT: OUTCOME_CONTENT,
       VERMILIAN_E2E_RECOMMENDATION_CLARIFICATION: '1',
     });
-    const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
-    await openChooseNext(page);
+    try {
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+      await openChooseNext(page);
 
-    await page.locator('[data-testid="priority-desk-outcome-pill"]').click();
-    await page.locator('[data-testid="priority-desk-ask-recommendation"]').click();
+      await page.locator('[data-testid="priority-desk-outcome-pill"]').click();
+      await page.locator('[data-testid="priority-desk-ask-recommendation"]').click();
 
-    const clarification = page.locator('[data-testid="priority-desk-recommendation-clarification"]');
-    await expect(clarification).toBeVisible({ timeout: 10_000 });
-    await expect(clarification).toContainText('Fake adviser');
+      const clarification = page.locator('[data-testid="priority-desk-recommendation-clarification"]');
+      await expect(clarification).toBeVisible({ timeout: 10_000 });
+      await expect(clarification).toContainText('Fake adviser');
 
-    await expect(page.locator('[data-testid="priority-desk-recommendation-apply"]')).toHaveCount(0);
-    await expect(page.locator('[data-testid="priority-desk-recommendation-star"]')).toHaveCount(0);
-    await expect(page.locator('[data-testid="priority-desk-recommendation-keep"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="priority-desk-recommendation-apply"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="priority-desk-recommendation-star"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="priority-desk-recommendation-keep"]')).toHaveCount(0);
 
-    expect(await getPostedComments(page)).toEqual([]);
+      expect(await getPostedComments(page)).toEqual([]);
 
-    // No field changed either — TEST-1 is still an ordinary candidate.
-    const card = page.locator('[data-testid="priority-desk-candidate-0-e1-1"]');
-    await expect(card).toBeVisible();
-    await expect(card.locator('[data-testid="focus-star-0-e1-1"]')).not.toHaveClass(/starActive/);
-
-    await app.close();
+      // No field changed either — TEST-1 is still an ordinary candidate.
+      const card = page.locator('[data-testid="priority-desk-candidate-0-e1-1"]');
+      await expect(card).toBeVisible();
+      await expect(card.locator('[data-testid="focus-star-0-e1-1"]')).not.toHaveClass(/starActive/);
+    } finally {
+      await app.close();
+    }
   });
 });

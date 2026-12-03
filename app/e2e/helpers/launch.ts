@@ -1,4 +1,4 @@
-import type { ElectronApplication } from '@playwright/test';
+import { test, type ElectronApplication } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
 import { launchElectron } from './electronLaunch';
@@ -39,6 +39,22 @@ function resolveExecutablePath(): string {
 
 export const EXECUTABLE = resolveExecutablePath();
 
+// A picture of every open window, taken as the app is about to close (KDA-49):
+// a test closes its app before Playwright would take its own, so a failure had
+// none. A test that fails inside try/finally has not been marked failed yet, so
+// each test takes one, and Playwright deletes a passing test's output
+// (preserveOutput in playwright.config.ts). In CI only, or on request.
+let captures = 0;
+async function captureWindows(app: ElectronApplication): Promise<void> {
+  if (!process.env.CI && process.env.VERMILIAN_E2E_FAILURE_SCREENSHOTS !== '1') return;
+  for (const page of app.windows()) {
+    // Never the reason a test fails: the window may be gone, or hung.
+    await page
+      .screenshot({ path: test.info().outputPath(`at-close-${++captures}.png`), timeout: 3_000 })
+      .catch(() => undefined);
+  }
+}
+
 // Every launch goes through here so close() can answer the unsaved-changes
 // prompt (VERM-123): a test that ends with an edited form open, or with a
 // configuration write it made fail, is now asked before quitting, and an
@@ -49,6 +65,7 @@ async function launch(options: Parameters<typeof launchElectron>[0]): Promise<El
   const app = await launchElectron(options);
   const close = app.close.bind(app);
   app.close = async () => {
+    await captureWindows(app);
     const win = app.windows()[0];
     // Not awaited: the process may exit before the call can answer.
     if (win) void win.evaluate(() => window.vermilian.quitProceed('discard')).catch(() => undefined);

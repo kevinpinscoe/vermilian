@@ -1,0 +1,73 @@
+name: E2E
+
+# Runs the whole packaged e2e suite on every pull request into main, and on
+# main itself after merge (KDA-49). Separate from ci.yml, so a slow or failing
+# e2e run neither delays nor hides the lint, test and package result.
+#
+# The harness starts its own private display and refuses to run when it cannot
+# prove the isolation (RUNBOOK.md, "E2e tests and the desktop"). Do not wrap
+# the command in xvfb-run, do not set VERMILIAN_PHYSICAL_SESSION, and do not
+# add retries: a failing test is a finding.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# A new push to a PR branch cancels the in-flight run for that branch.
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: E2e suite (isolated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.5.0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.15.0
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      # Preinstalled on the runner image today; not guaranteed. Without it the
+      # harness fails the run rather than skipping it.
+      - name: Xvfb
+        run: command -v Xvfb || (sudo apt-get update && sudo apt-get install -y xvfb)
+
+      - name: E2e suite
+        env:
+          VERMILIAN_DISPLAY_EVIDENCE_DIR: ${{ runner.temp }}/display-preflight
+        run: pnpm test:e2e
+
+      # Public: the suite runs against fake services with synthetic data, so
+      # these hold no real data. Keep it that way.
+      - name: Upload the report
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: e2e-report
+          path: |
+            app/playwright-report/
+            app/test-results/
+            ${{ runner.temp }}/display-preflight/
+          if-no-files-found: ignore
+          retention-days: 7

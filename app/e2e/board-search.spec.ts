@@ -57,6 +57,8 @@ async function openJiraBoard(extraEnv: Record<string, string> = {}): Promise<{ a
   await page.reload();
   await tid(page, 'workspace-switcher').click();
   await page.locator('[data-testid="workspace-menu-item"]').filter({ hasText: 'Jira search' }).click();
+  // The name changes only once the switch has landed (KDA-49).
+  await expect(tid(page, 'workspace-switcher')).toContainText('Jira search');
   return { app, page };
 }
 
@@ -191,7 +193,17 @@ test.describe('All tasks board search (YouTrack)', () => {
 
   test('typing filters rows by key or summary; Enter lists backend results that open the detail panel', async () => {
     const rows = page.locator('[data-testid="ws-issue-row"]');
-    const total = await rows.count();
+    // Rows arrive project by project: wait for every open issue the tracker has,
+    // or the total is whatever had loaded by then (KDA-49).
+    const total = await page.evaluate(async () => {
+      const projects = await window.vermilian.getProjects();
+      const lists = await Promise.all(
+        projects.map((p) => window.vermilian.getIssues({ projectShortName: p.shortName, includeResolved: false })),
+      );
+      return lists.flat().length;
+    });
+    expect(total).toBeGreaterThan(1);
+    await expect(rows).toHaveCount(total);
 
     await tid(page, 'board-search-input').fill('test-5');
     await expect(rows).toHaveCount(1);

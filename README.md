@@ -71,8 +71,8 @@ each release.
   live acceptance harness (`app/e2e-live/`) runs selected Priority Desk cases against a real
   YouTrack server. Verified on Linux (Fedora 42) and macOS; the Windows build is
   published but less extensively exercised. Lint, the unit suite, and a full packaged build run in
-  CI on every pull request into `main`; the end-to-end suite is run locally before a release, since
-  it drives the packaged binary.
+  CI on every pull request into `main`, and so does the end-to-end suite, on a private display. The
+  end-to-end suite is also run locally before a release.
 
 ## What it is
 

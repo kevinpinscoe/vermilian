@@ -95,45 +95,54 @@ test.describe('Priority Desk — Master Plan outcome display', () => {
 test.describe('Priority Desk — Master Plan diagnostics', () => {
   test('no _vermilian-master-plan article is a normal, banner-free empty state', async () => {
     const app = await launchApp();
-    const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
-    await openPriorityDesk(page);
-    await expect(page.locator('[data-testid="master-plan-diagnostic-banner"]')).toHaveCount(0);
-    // The rest of the desk still works with no article configured.
-    await expect(page.locator('[data-testid="priority-desk-mode-switch"]')).toBeVisible();
-    await app.close();
+    try {
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+      await openPriorityDesk(page);
+      await expect(page.locator('[data-testid="master-plan-diagnostic-banner"]')).toHaveCount(0);
+      // The rest of the desk still works with no article configured.
+      await expect(page.locator('[data-testid="priority-desk-mode-switch"]')).toBeVisible();
+    } finally {
+      await app.close();
+    }
   });
 
   test('duplicate _vermilian-master-plan articles show a persistent, dismissible warning', async () => {
     const app = await launchAppWithDuplicateMasterPlan();
-    const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
-    await openPriorityDesk(page);
+    try {
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+      await openPriorityDesk(page);
 
-    const banner = page.locator('[data-testid="master-plan-diagnostic-banner"]');
-    await expect(banner).toBeVisible();
-    await expect(banner).toContainText('Multiple Master Plan articles found');
+      const banner = page.locator('[data-testid="master-plan-diagnostic-banner"]');
+      await expect(banner).toBeVisible();
+      await expect(banner).toContainText('Multiple Master Plan articles found');
 
-    await page.locator('[data-testid="master-plan-diagnostic-dismiss"]').click();
-    await expect(banner).toHaveCount(0);
+      await page.locator('[data-testid="master-plan-diagnostic-dismiss"]').click();
+      await expect(banner).toHaveCount(0);
 
-    // The rest of Priority Desk is unaffected by the diagnostic.
-    await expect(page.locator('[data-testid="priority-desk-mode-switch"]')).toBeVisible();
-    await app.close();
+      // The rest of Priority Desk is unaffected by the diagnostic.
+      await expect(page.locator('[data-testid="priority-desk-mode-switch"]')).toBeVisible();
+    } finally {
+      await app.close();
+    }
   });
 
   test('an article with no parseable outcome sections shows a persistent warning', async () => {
     const app = await launchAppWithMasterPlan(MALFORMED_CONTENT);
-    const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
-    await openPriorityDesk(page);
+    try {
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+      await openPriorityDesk(page);
 
-    const banner = page.locator('[data-testid="master-plan-diagnostic-banner"]');
-    await expect(banner).toBeVisible();
-    await expect(banner).toContainText('Master Plan article could not be read');
+      const banner = page.locator('[data-testid="master-plan-diagnostic-banner"]');
+      await expect(banner).toBeVisible();
+      await expect(banner).toContainText('Master Plan article could not be read');
 
-    // Ordinary Now-mode operation is unaffected by the malformed article.
-    await expect(page.locator('[data-testid="priority-desk-mode-switch"]')).toBeVisible();
-    await app.close();
+      // Ordinary Now-mode operation is unaffected by the malformed article.
+      await expect(page.locator('[data-testid="priority-desk-mode-switch"]')).toBeVisible();
+    } finally {
+      await app.close();
+    }
   });
 });
