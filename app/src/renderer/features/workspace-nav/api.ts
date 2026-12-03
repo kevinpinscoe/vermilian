@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { VermilianConfig, YouTrackProject } from '../../../shared/workspace';
 import type { ActiveWorkspaceContext } from '../../../shared/activeWorkspace';
 import { useToastStore } from '../../stores/toast';
@@ -24,11 +24,53 @@ export function useProjects() {
   });
 }
 
+// Layout saves in flight, per client (VERM-161). Not React Query's isMutating:
+// a mutation still counts as running inside its own onSuccess and onError,
+// where the layout is read again and that read must be believed.
+const pendingSaves = new WeakMap<QueryClient, number>();
+export function countSave(queryClient: QueryClient, change: 1 | -1): void {
+  pendingSaves.set(queryClient, (pendingSaves.get(queryClient) ?? 0) + change);
+}
+
+// True while the first-launch layout is shown but could not be stored
+// (VERM-161). Until it is stored, or a stored one is found, an empty answer
+// says nothing new.
+export const UNSAVED_DEFAULT_QUERY_KEY = ['workspace', 'unsaved-default'] as const;
+
+/**
+ * Reads the layout. A component that mounts during a save sends a read of its
+ * own, and the main process answers it from before the save: on first launch
+ * with null, which emptied the board and lost what was typed in it (VERM-161).
+ * While a save is pending the layout shown stays; the save's end reads again.
+ */
+export async function readWorkspaceConfig(
+  queryClient: QueryClient,
+  read: () => Promise<VermilianConfig | null>,
+): Promise<VermilianConfig | null> {
+  const answer = await read();
+  const shown = queryClient.getQueryData<VermilianConfig | null>(WORKSPACE_CONFIG_QUERY_KEY);
+  if (shown && (pendingSaves.get(queryClient) ?? 0) > 0) return shown;
+  if (shown && answer === null && queryClient.getQueryData<boolean>(UNSAVED_DEFAULT_QUERY_KEY)) return shown;
+  if (answer !== null) queryClient.setQueryData(UNSAVED_DEFAULT_QUERY_KEY, false);
+  return answer;
+}
+
 export function useWorkspaceConfig() {
+  const queryClient = useQueryClient();
   return useQuery<VermilianConfig | null>({
     queryKey: WORKSPACE_CONFIG_QUERY_KEY,
-    queryFn: () => window.vermilian.getWorkspaceConfig(),
+    queryFn: () => readWorkspaceConfig(queryClient, () => window.vermilian.getWorkspaceConfig()),
   });
+}
+
+/** Whether the layout shown is a first-launch one that could not be stored. */
+export function useUnsavedDefault(): boolean {
+  return useQuery<boolean>({
+    queryKey: UNSAVED_DEFAULT_QUERY_KEY,
+    queryFn: () => false,
+    enabled: false,
+    initialData: false,
+  }).data;
 }
 
 // How often, and how many times, a tentative answer is re-checked (VERM-123).
@@ -64,6 +106,7 @@ export function useSaveWorkspaceConfig() {
     // Shown at once, so a second quick edit starts from the first one instead
     // of conflicting with it (VERM-151).
     onMutate: async ({ config }) => {
+      countSave(queryClient, 1);
       await queryClient.cancelQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
       const previous = queryClient.getQueryData<VermilianConfig | null>(WORKSPACE_CONFIG_QUERY_KEY);
       queryClient.setQueryData(WORKSPACE_CONFIG_QUERY_KEY, config);
@@ -82,13 +125,22 @@ export function useSaveWorkspaceConfig() {
       return result;
     },
     onSuccess: () => {
+      countSave(queryClient, -1);
+      queryClient.setQueryData(UNSAVED_DEFAULT_QUERY_KEY, false);
       // Not while a later edit is still saving: the reload would not hold it yet.
       if (queryClient.isMutating({ mutationKey: SAVE_WORKSPACE_CONFIG_KEY }) > 1) return;
       void queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
     },
-    onError: (error, _vars, context) => {
+    onError: (error, { base }, context) => {
+      countSave(queryClient, -1);
       useToastStore.getState().show('negative', error.message);
+      // The first-launch layout has nothing stored to go back to. It stays,
+      // with a Retry in the rail (VERM-161).
+      if (base === null && !context?.previous) {
+        queryClient.setQueryData(UNSAVED_DEFAULT_QUERY_KEY, true);
+        return;
+      }
       // Back to what was there, so trying again is still a change to save.
       if (context) queryClient.setQueryData(WORKSPACE_CONFIG_QUERY_KEY, context.previous);
       void queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
