@@ -1,4 +1,8 @@
 import { defineConfig } from '@playwright/test';
+import { scrubRunner } from './e2e/helpers/display';
+
+// Before anything can open a window on the desktop (VERM-154).
+scrubRunner();
 
 export default defineConfig({
   testDir: './e2e',

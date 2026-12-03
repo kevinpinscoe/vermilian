@@ -8,7 +8,7 @@
  *
  * Run:
  *   pnpm package            # once, if out/ is stale
- *   SHOT_DIR=/abs/out/dir xvfb-run -a node_modules/.bin/playwright test e2e/screenshots.spec.ts
+ *   SHOT_DIR=/abs/out/dir node_modules/.bin/playwright test e2e/screenshots.spec.ts
  */
 import { test, expect, Page } from '@playwright/test';
 import { launchApp } from './helpers/launch';

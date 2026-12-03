@@ -18,7 +18,8 @@
     "test:e2e": "bash e2e/package-e2e-build.sh && playwright test",
     "test:e2e:fresh": "bash e2e/package-e2e-build.sh && playwright test",
     "test:release-isolation": "bash e2e/package-e2e-build.sh --release && VERMILIAN_RELEASE_ISOLATION_CHECK=1 playwright test e2e/release-recorder-isolation.spec.ts",
-    "test:e2e:ui": "playwright test --ui",
+    "test:e2e:ui": "playwright test --ui --ui-host=127.0.0.1 --ui-port=0",
+    "test:e2e:stop": "node e2e/stop.mjs",
     "test:e2e:report": "playwright show-report",
     "test:live": "playwright test -c playwright.live.config.ts",
     "test:live:package": "bash e2e-live/package-dev-build.sh"

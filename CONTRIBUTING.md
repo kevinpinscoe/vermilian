@@ -16,6 +16,20 @@ Steps for branch-and-PR work:
 4. Open a PR; fill in all sections of the template.
 5. Self-review the diff before merging.
 
+## Tests and the desktop
+
+The e2e and live harnesses run on a private display on Linux and refuse to run anywhere they cannot
+prove that. The rules are in the harness (`app/e2e/helpers/display*.ts`, `electronLaunch.ts`), so
+they apply to every person and every tool. When you add a test:
+
+- Launch the app only through `app/e2e/helpers/launch.ts` (or `LiveApp` in `app/e2e-live`). A unit
+  test fails on any other use of Playwright's Electron launcher.
+- Do not read or set `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` or the session bus address.
+- A new Playwright config calls `scrubRunner()` and uses a global setup that calls `setupDisplay()`.
+
+`pnpm start` and a packaged build started by hand are outside the harness and use the desktop. Using
+the desktop for a test run, and stopping one, is in RUNBOOK.md, "E2e tests and the desktop".
+
 ## Branch naming
 
 | Type | Pattern | Example |
