@@ -11,14 +11,33 @@
   right: 0;
   bottom: 0;
   width: clamp(380px, 33.33%, 520px);
+  max-width: 100%;
+  box-sizing: border-box;
   background: var(--surface-main-background-color, #fff);
   border-left: 1px solid var(--border-color, #e0e0e0);
   box-shadow: -4px 0 20px rgba(0, 0, 0, 0.08);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
   z-index: 10;
   animation: slideIn 0.18s ease-out;
+}
+
+/* The pane scrolls sideways when its header does not fit (VERM-164), so X can
+   always be reached. Only the header widens it: everything else wraps to the
+   header's width or the pane's, whichever is larger, and scrolls up and down
+   inside the body, so the sideways bar stays at the pane's bottom. */
+.inner {
+  width: max-content;
+  min-width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.inner > :not(.header) {
+  width: 0;
+  min-width: 100%;
+  box-sizing: border-box;
 }
 
 /* Header */
@@ -26,18 +45,21 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  gap: 8px;
   padding: 12px 16px;
   border-bottom: 1px solid var(--border-color, #e0e0e0);
   flex-shrink: 0;
 }
 
 .headerLeft {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
 .headerIdRow {
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -55,11 +77,17 @@
 }
 
 .projectName {
+  /* Wraps: a long name never widens the header. */
+  width: 0;
+  min-width: 100%;
+  overflow-wrap: anywhere;
   color: var(--secondary-text-color, var(--secondary-text-color, #444444)) !important;
   font-size: 12px !important;
 }
 
 .headerActions {
+  flex-shrink: 0;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 4px;
