@@ -16,11 +16,10 @@
  * hosts only.
  */
 
-import fs from 'fs';
-import path from 'path';
 import { test, expect, type Page } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
+import { readAppConfig } from './helpers/appConfig';
 
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
 
@@ -49,8 +48,9 @@ async function runwayOrder(page: Page, workspaceId: string): Promise<string[]> {
 }
 
 function savedSorts(userData: string): unknown {
-  const raw = JSON.parse(fs.readFileSync(path.join(userData, 'app-config.json'), 'utf8')) as { allTasksSorts?: unknown };
-  return raw.allTasksSorts ?? {};
+  const saved = readAppConfig(userData);
+  // Not {}: no file yet is not the same as no sort saved.
+  return saved ? saved.allTasksSorts ?? {} : null;
 }
 
 async function switchTo(page: Page, name: string) {

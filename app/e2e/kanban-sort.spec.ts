@@ -15,18 +15,17 @@
  * (Waiting), plus tickets this spec creates. Synthetic keys, names and hosts.
  */
 
-import fs from 'fs';
-import path from 'path';
 import { test, expect, type Page } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
+import { readAppConfig } from './helpers/appConfig';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
 import type { FakeJiraChange } from '../src/main/api/fakeJira';
 
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
 
-function config(userData: string): { allTasksSorts?: unknown; kanbanSorts?: unknown } {
-  return JSON.parse(fs.readFileSync(path.join(userData, 'app-config.json'), 'utf8')) as { allTasksSorts?: unknown; kanbanSorts?: unknown };
+function config(userData: string): { allTasksSorts?: unknown; kanbanSorts?: unknown } | null {
+  return readAppConfig(userData);
 }
 
 async function runwayOrder(page: Page, workspaceId: string): Promise<string[]> {
@@ -137,8 +136,8 @@ test.describe('Kanban sort — YouTrack project boards (VERM-93)', () => {
   test('the Kanban sort is remembered on its own, apart from All tasks, across a relaunch', async () => {
     await tid(page, 'kanban-sort-select').selectOption('priority');
     await tid(page, 'kanban-sort-direction').click();
-    await expect.poll(() => config(userData).kanbanSorts).toEqual({ [YT_WS]: { key: 'priority', direction: 'desc' } });
-    expect(config(userData).allTasksSorts ?? {}).toEqual({});
+    await expect.poll(() => config(userData)?.kanbanSorts).toEqual({ [YT_WS]: { key: 'priority', direction: 'desc' } });
+    expect(config(userData)!.allTasksSorts ?? {}).toEqual({});
 
     // All tasks has no sort of its own yet.
     await tid(page, 'nav-all-tasks').click();
@@ -260,12 +259,12 @@ test.describe('Kanban sort — Jira All tasks board (VERM-93)', () => {
 
     await choose('ticketId', 'asc');
     await expectToDo(['DEMO-102', 'DEMO-110', 'DEMO-111', 'PLAT-4']);
-    await expect.poll(() => config(userData).allTasksSorts).toEqual({ [JIRA.workspaceId]: { key: 'ticketId', direction: 'asc' } });
-    expect(config(userData).kanbanSorts ?? {}).toEqual({});
+    await expect.poll(() => config(userData)?.allTasksSorts).toEqual({ [JIRA.workspaceId]: { key: 'ticketId', direction: 'asc' } });
+    expect(config(userData)!.kanbanSorts ?? {}).toEqual({});
 
     // Clear: compareJiraIssues' order again.
     await tid(page, 'jira-sort-clear').click();
     await expect.poll(() => jiraCards(page, 'To Do')).toEqual(defaultToDo);
-    await expect.poll(() => config(userData).allTasksSorts).toEqual({});
+    await expect.poll(() => config(userData)?.allTasksSorts).toEqual({});
   });
 });
