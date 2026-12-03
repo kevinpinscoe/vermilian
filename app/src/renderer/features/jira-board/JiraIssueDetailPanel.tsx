@@ -1,12 +1,16 @@
 import React, { useEffect } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AttentionBox, IconButton, Loader, Text } from '@vibe/core';
-import { CloseSmall } from '@vibe/icons';
+import { CloseSmall, Retry } from '@vibe/icons';
 import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { commentTimeLabel, jiraDetailRows } from './jiraDetail';
 import { needsJiraReconnect } from '../../../shared/jiraConnection';
 import { applyJiraDirectRead, boardIssueOf } from './jiraBoardSync';
+import { RUNWAY_TICKETS_QUERY_KEY } from '../runway/api';
+import { refreshAll } from '../refresh/manualRefresh';
+import { useManualRefresh } from '../refresh/useManualRefresh';
+import { RefreshErrors } from '../refresh/RefreshErrors';
 import { JiraRunwaySection } from './JiraRunwaySection';
 import { RunwayNumberControl } from '../runway/RunwayNumberControl';
 import { useWorkInContower, WorkInContowerButton, WorkInContowerChoice, WorkInContowerResult } from '../work-in-contower/WorkInContower';
@@ -74,6 +78,16 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
     staleTime: 60 * 1000,
   });
 
+  // Refresh (VERM-163): the panel's own direct read, which also freshens the
+  // board's card, and the Runway tickets, where a card from outside the
+  // board's projects comes from.
+  const refresh = useManualRefresh(`${workspaceId}|${issueKey}`, () =>
+    refreshAll(queryClient, [
+      // A failure with nothing loaded is already the panel's own error.
+      { name: issueKey, queryKey: workspaceJiraIssueDetailQueryKey(workspaceId, issueKey), onlyIfRestored: true },
+      { name: 'Runway tickets', queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) },
+    ]));
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -128,10 +142,21 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
         </div>
         <div className={styles.headerActions}>
           <WorkInContowerButton state={contower} />
+          <IconButton
+            icon={Retry}
+            size="small"
+            kind="tertiary"
+            aria-label={refresh.busy ? 'Refreshing issue' : 'Refresh issue'}
+            data-testid="jira-detail-refresh"
+            loading={refresh.busy}
+            disabled={refresh.busy}
+            onClick={refresh.run}
+          />
           <IconButton icon={CloseSmall} size="small" kind="tertiary" aria-label="Close panel" data-testid="jira-detail-close" onClick={onClose} />
         </div>
       </div>
 
+      <RefreshErrors errors={refresh.errors} testId="jira-detail-refresh-error" />
       <WorkInContowerResult state={contower} className={styles.contowerResult} />
       <WorkInContowerChoice state={contower} />
 

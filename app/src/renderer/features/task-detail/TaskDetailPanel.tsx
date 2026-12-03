@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { Loader, Text, AttentionBox, Button, IconButton } from '@vibe/core';
-import { CloseSmall, Delete, Play } from '@vibe/icons';
+import { CloseSmall, Delete, Play, Retry } from '@vibe/icons';
 import type { IssueDetail } from '../../../shared/workspace';
 import type { BoardIssueFields } from '../../../shared/workspace';
 import { FIELD_KEYS, getFieldDef, type FieldKey } from '../../../shared/fields';
@@ -10,6 +10,10 @@ import { RunwayNumberControl } from '../runway/RunwayNumberControl';
 import { useWorkInContower, WorkInContowerButton, WorkInContowerChoice, WorkInContowerResult } from '../work-in-contower/WorkInContower';
 import { useIssueDetail, usePatchIssue, useDeleteIssue } from './api';
 import { selectEditorState, type SelectEditorState } from '../../../shared/projectFieldValues';
+import { RUNWAY_TICKETS_QUERY_KEY } from '../runway/api';
+import { refreshAll } from '../refresh/manualRefresh';
+import { useManualRefresh } from '../refresh/useManualRefresh';
+import { RefreshErrors } from '../refresh/RefreshErrors';
 import { useProjectFieldValues } from '../project-fields/useProjectFieldValues';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useTimerStore, fmtMs, getTotalWorkMs } from '../../stores/timer';
@@ -473,6 +477,24 @@ export function TaskDetailPanel({
   const queryClient = useQueryClient();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [stoppingTimer, setStoppingTimer] = useState(false);
+  // Refresh (VERM-163): the issue, then the lists its row or card comes from,
+  // so the board behind the panel shows the same state. A list nothing shows is
+  // only marked stale. The issue's own failure is the panel's error below.
+  const refresh = useManualRefresh(`${activeWorkspaceId ?? ''}|${issueId}`, async () => {
+    const detailKey = ['youtrack', 'issue', issueId];
+    const projects = new Set([effectiveProjectShortName]);
+    await queryClient.refetchQueries({ queryKey: detailKey, exact: true });
+    // The issue may have moved to another project.
+    projects.add(queryClient.getQueryData<IssueDetail>(detailKey)?.project.shortName ?? null);
+    const reads = [...projects].flatMap((sn) => {
+      if (!sn) return [];
+      const queryKey = ['youtrack', 'issues', sn];
+      void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
+      return queryClient.getQueryCache().findAll({ queryKey, type: 'active' }).map((q) => ({ name: sn, queryKey: q.queryKey }));
+    });
+    if (runwayWorkspaceId) reads.push({ name: 'Runway tickets', queryKey: [...RUNWAY_TICKETS_QUERY_KEY(runwayWorkspaceId)] });
+    return refreshAll(queryClient, reads);
+  });
   const panelRef = useRef<HTMLDivElement>(null);
   const timer = useTimerStore((s) => s.timer);
   const [, setTick] = useState(0);
@@ -496,20 +518,28 @@ export function TaskDetailPanel({
   // On failure, the snapshot is restored and usePatchIssue shows an error toast.
   const patch = useCallback(
     (field: string, value: string | number | null) => {
-      const snapshot = queryClient.getQueryData<IssueDetail>(['youtrack', 'issue', issueId]);
-      if (snapshot) {
-        const optimistic: IssueDetail = field === 'summary'
-          ? { ...snapshot, summary: (value as string) ?? '' }
-          : { ...snapshot, fields: { ...snapshot.fields, [field]: value } };
-        queryClient.setQueryData(['youtrack', 'issue', issueId], optimistic);
+      // A refresh still reading the issue would answer with the value from before this edit.
+      if (refresh.busy) {
+        void queryClient.cancelQueries({ queryKey: ['youtrack', 'issue', issueId], exact: true }).then(apply);
+      } else {
+        apply();
       }
-      patchMutation.mutate({ field, value }, {
-        onError: () => {
-          if (snapshot) queryClient.setQueryData(['youtrack', 'issue', issueId], snapshot);
-        },
-      });
+      function apply() {
+        const snapshot = queryClient.getQueryData<IssueDetail>(['youtrack', 'issue', issueId]);
+        if (snapshot) {
+          const optimistic: IssueDetail = field === 'summary'
+            ? { ...snapshot, summary: (value as string) ?? '' }
+            : { ...snapshot, fields: { ...snapshot.fields, [field]: value } };
+          queryClient.setQueryData(['youtrack', 'issue', issueId], optimistic);
+        }
+        patchMutation.mutate({ field, value }, {
+          onError: () => {
+            if (snapshot) queryClient.setQueryData(['youtrack', 'issue', issueId], snapshot);
+          },
+        });
+      }
     },
-    [patchMutation, queryClient, issueId],
+    [patchMutation, queryClient, issueId, refresh.busy],
   );
 
   // Advance focus to the next field when Enter is pressed in a single-line editor.
@@ -652,6 +682,17 @@ export function TaskDetailPanel({
             </Button>
           )}
           <IconButton
+            icon={Retry}
+            size="small"
+            kind="tertiary"
+            aria-label={refresh.busy ? 'Refreshing issue' : 'Refresh issue'}
+            data-testid="detail-refresh"
+            loading={refresh.busy}
+            // Held while an edit is being saved, so its value is never read over.
+            disabled={refresh.busy || patchMutation.isPending}
+            onClick={refresh.run}
+          />
+          <IconButton
             icon={Delete}
             size="small"
             kind="tertiary"
@@ -668,6 +709,7 @@ export function TaskDetailPanel({
         </div>
       </div>
 
+      <RefreshErrors errors={refresh.errors} testId="detail-refresh-error" />
       <WorkInContowerResult state={contower} className={styles.contowerResult} />
       <WorkInContowerChoice state={contower} />
 
