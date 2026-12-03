@@ -15,9 +15,8 @@ name: CI
 # Do not drop the package step to save minutes; it is the only gate that would
 # have caught the release-breaking one.
 #
-# E2E (Playwright driving the packaged binary) is still not run here — it needs
-# a display and adds several minutes. Run `pnpm test:e2e` locally when a change
-# touches the main/preload/renderer boundary, per CLAUDE.md.
+# E2E (Playwright driving the packaged binary) runs in its own workflow,
+# e2e.yml, so its several minutes do not delay this result.
 
 on:
   pull_request:

@@ -1037,9 +1037,13 @@ cd app && pnpm test:e2e:stop      # --all also stops isolated runs
 in the middle, under every window; when another worker's window came or went, X reported that
 position to the window below and moved a drag in progress. The preflight checks it.
 
-**GitHub Actions** (trial of 2026-12-03, run 47106799100, `ubuntu-latest`): the isolation works there
-unchanged, all 15 preflight checks passed, and the whole suite passed (461, 3 skipped) in 5.5 minutes.
-An earlier trial failed one drag, for the reason above. E2e is not part of CI yet.
+**GitHub Actions** runs the whole suite on every pull request into `main` and on `main`
+(`.github/workflows/e2e.yml`, job "E2e suite (isolated)", KDA-49), separately from `ci.yml` and with
+no retries. It is not a required check. When it fails, the run's `e2e-report` artifact holds the
+Playwright report, the failure screenshots and the display preflight report for 7 days:
+`gh run download <run-id> -n e2e-report`, then open `playwright-report/index.html`. The artifacts are
+public, so tests must use synthetic data only. Do not rerun a failure away: find its cause (VERM-159
+was one).
 
 **Portal memory check** (VERM-158): `pnpm test:e2e:portal-memory` runs the full suite and checks that
 the desktop's own `xdg-desktop-portal` stays flat. Test runs that reached the real session bus are
@@ -1078,7 +1082,7 @@ cd app
 pnpm install --frozen-lockfile
 pnpm lint && pnpm typecheck && pnpm test
 pnpm package
-pnpm test:e2e:fresh          # packaged e2e; not in CI. Isolated by itself, see above
+pnpm test:e2e:fresh          # packaged e2e; also in CI. Isolated by itself, see above
 ```
 
 `pnpm test:e2e` and `pnpm test:e2e:fresh` are the same: both package an **e2e build**
@@ -1094,7 +1098,7 @@ like `test:live:package`, when `out/` holds the pinned acceptance build.
 `VERMILIAN_E2E=1`, it exposes neither recorder debug method and registers neither of its
 channels. Run `pnpm test:e2e` afterwards to put an e2e build back in `out/`.
 
-CI runs everything except e2e. The `SQLite packaged check` workflow, which tests the
+CI runs all of these on the pull request; e2e is its own workflow. The `SQLite packaged check` workflow, which tests the
 packaged SQLite module on every platform, runs by itself on any PR that changes
 `app/package.json` or `app/pnpm-lock.yaml`. To rerun it by hand:
 `gh workflow run sqlite-packaged-check.yml --ref <branch>`.
