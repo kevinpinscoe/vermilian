@@ -10,6 +10,9 @@ export default defineConfig({
   globalSetup: './e2e/global-setup.ts',
   timeout: 30_000,
   retries: 0,
+  // In CI the report is a public artifact, and by default Playwright puts the
+  // commit author's name and email address in it (KDA-49).
+  captureGitInfo: { commit: false, diff: false },
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     screenshot: 'only-on-failure',

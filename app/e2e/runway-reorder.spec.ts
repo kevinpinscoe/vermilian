@@ -232,6 +232,9 @@ test.describe('Runway row actions', () => {
     const pick = async (name: string) => {
       await tid(page, 'workspace-switcher').click();
       await page.locator('[data-testid="workspace-menu-item"]').filter({ hasText: name }).click();
+      // Both workspaces show the same empty board, so it cannot tell that the
+      // switch has landed; the switcher's name changes only after it (KDA-49).
+      await expect(tid(page, 'workspace-switcher')).toContainText(name);
       await expect(tid(page, 'jira-workspace-projects')).toHaveText('No Jira projects or boards chosen yet.');
     };
 

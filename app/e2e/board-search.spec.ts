@@ -57,6 +57,8 @@ async function openJiraBoard(extraEnv: Record<string, string> = {}): Promise<{ a
   await page.reload();
   await tid(page, 'workspace-switcher').click();
   await page.locator('[data-testid="workspace-menu-item"]').filter({ hasText: 'Jira search' }).click();
+  // The name changes only once the switch has landed (KDA-49).
+  await expect(tid(page, 'workspace-switcher')).toContainText('Jira search');
   return { app, page };
 }
 
