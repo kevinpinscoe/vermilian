@@ -2021,11 +2021,12 @@ export function registerIpc(): void {
       const command = typeof s.command === 'string' ? s.command.trim() : '';
       const file = typeof s.file === 'string' ? s.file.trim() : '';
       try {
-        const cfg = await readConfig();
-        const next = { ...cfg.credentialSources };
-        if (command || file) next[ref] = { command, file };
-        else delete next[ref];
-        await writeConfig({ credentialSources: next });
+        await writeConfig((cfg) => {
+          const next = { ...cfg.credentialSources };
+          if (command || file) next[ref] = { command, file };
+          else delete next[ref];
+          return { credentialSources: next };
+        });
         return { ok: true };
       } catch {
         return { ok: false, reason: 'write-failed' };
@@ -2102,13 +2103,12 @@ export function registerIpc(): void {
     change: (current: OpenBaoScopeConfig['credentials']) => OpenBaoScopeConfig['credentials'],
   ): Promise<boolean> {
     try {
-      const cfg = await readConfig();
-      const scope = cfg.openbaoScopes[scopeId];
-      if (!scope) return false;
-      await writeConfig({
-        openbaoScopes: { ...cfg.openbaoScopes, [scopeId]: { ...scope, credentials: change(scope.credentials) } },
+      const saved = await writeConfig((cfg) => {
+        const scope = cfg.openbaoScopes[scopeId];
+        if (!scope) return null;
+        return { openbaoScopes: { ...cfg.openbaoScopes, [scopeId]: { ...scope, credentials: change(scope.credentials) } } };
       });
-      return true;
+      return saved !== null;
     } catch {
       return false;
     }
@@ -2143,18 +2143,20 @@ export function registerIpc(): void {
     const parsed = sanitiseOpenBaoScopes({ [target.scopeId]: input })[target.scopeId];
     const checked = parsed ? checkOpenBaoConnection(parsed) : { ok: false as const, problems: ['The connection is incomplete.'] };
     if (!checked.ok) return { ok: false, message: checked.problems.join(' ') };
-    const cfg = await readConfig();
-    const current = cfg.openbaoScopes[target.scopeId];
     const next = checked.connection;
-    const moved = current && (current.url !== next.url || current.namespace !== next.namespace
-      || current.kvMount !== next.kvMount || current.pathPrefix !== next.pathPrefix);
-    if (moved && Object.keys(current.credentials).length > 0) {
-      return { ok: false, message: 'Stop using OpenBao for every credential here before moving to a different server or path.' };
-    }
     try {
-      await writeConfig({
-        openbaoScopes: { ...cfg.openbaoScopes, [target.scopeId]: { ...next, credentials: current?.credentials ?? {} } },
+      const saved = await writeConfig((cfg) => {
+        const current = cfg.openbaoScopes[target.scopeId];
+        const moved = current && (current.url !== next.url || current.namespace !== next.namespace
+          || current.kvMount !== next.kvMount || current.pathPrefix !== next.pathPrefix);
+        if (moved && Object.keys(current.credentials).length > 0) return null;
+        return {
+          openbaoScopes: { ...cfg.openbaoScopes, [target.scopeId]: { ...next, credentials: current?.credentials ?? {} } },
+        };
       });
+      if (saved === null) {
+        return { ok: false, message: 'Stop using OpenBao for every credential here before moving to a different server or path.' };
+      }
     } catch {
       return { ok: false, message: 'The connection could not be saved.' };
     }

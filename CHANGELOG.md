@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Settings saved at the same moment are all kept** (VERM-162). Two overlapping saves could lose one
+  of the changes, or make one fail. Saves now run one after another.
 - **The last workspace chosen wins** (VERM-160). Choosing the original workspace again while a switch
   was still in flight was ignored, and two quick choices could end on the wrong one or leave the
   screen and the stored choice different. Switches now go one at a time. A switch that fails
