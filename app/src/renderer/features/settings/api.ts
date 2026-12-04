@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { AppConfig } from '../../../shared/config';
+import type { WorkspaceSettingChange } from '../../../shared/workspaceSettings';
 
 // Shared cache keys — every component that reads or invalidates these queries
 // must import from here so there is never a key mismatch.
@@ -50,7 +51,8 @@ export function useJiraProfile() {
 export function useSaveConfig() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (patch: Partial<AppConfig>) => window.vermilian.saveConfig(patch),
+    mutationFn: ({ patch, entries }: { patch: Partial<AppConfig>; entries?: WorkspaceSettingChange[] }) =>
+      window.vermilian.saveConfig(patch, entries),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['config'] });
     },

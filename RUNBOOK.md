@@ -999,6 +999,41 @@ then choose **Try again**.
 - Writes are in order within one Vermilian process only. Two processes on one profile cannot corrupt
   the file, but one can replace the other's change.
 
+## Configuration article identity and stand-up saves (VERM-167)
+
+### The configuration article
+
+Applies to legacy storage. Before every write, Vermilian reads `_vermilian-config` again and checks
+the server, article ID, project (`VERM`), title and format. It remembers them for one server in
+`article-config-identity.json` in the user data directory. That file is only a starting point: the
+article itself decides. `article-config-id.txt` from earlier versions never selects an article, and is
+removed once the new file is stored.
+
+| Message | What to do |
+| --- | --- |
+| *N articles in project VERM are named `_vermilian-config`* | Rename or delete all but the right one, then change something or use **Force resync** |
+| *...is not a Vermilian configuration* | Restore the content from the article's history in YouTrack |
+| *...can no longer be found in project VERM* | Check your access, and whether it was renamed, moved or deleted. **Force resync** creates a new one if it is really gone |
+| *...is not in project VERM* | Move it back to that project |
+| *A configuration change made on the previous YouTrack server...* | The change was not sent anywhere. Make it again if it is still needed |
+
+In all these cases nothing is written to YouTrack, and the edit stays unsaved until you resolve it.
+**Force resync** discards unsaved edits.
+
+YouTrack cannot make a write conditional. Someone who renames or moves the article in the moment
+between the check and the write is not noticed.
+
+### Stand-up notes
+
+A save only adds to `standup-<date>.md`. If the entry cannot be written whole, the part written is
+removed and the failure is shown. While an entry is being added, `standup-pending.json` in the user
+data directory holds its text, so a crash part-way is tidied by the next save, and the same report is
+not added twice. Text you typed after a partial entry is never removed, so in that case the partial
+entry stays for you to delete. A crash while a new file is being made can leave a hidden
+`.standup-<date>.md.<random>.tmp` in the notes folder, which is safe to delete.
+
+Saves are in order within one Vermilian process only.
+
 ## Dependency maintenance (VERM-55)
 
 Dependabot (`.github/dependabot.yml`) checks `app/` (npm) and the workflows (GitHub

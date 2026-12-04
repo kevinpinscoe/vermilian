@@ -23,7 +23,6 @@ import { TimerPomodoroSection } from './sections/TimerPomodoroSection';
 import { DailyNotesSection } from './sections/DailyNotesSection';
 import { ContowerSection } from './sections/ContowerSection';
 import { DefaultAssigneeSection } from './sections/DefaultAssigneeSection';
-import { withDefaultAssignee } from '../project-board/defaultAssignee';
 import { AppearanceSection } from './sections/AppearanceSection';
 import { AdvancedSection } from './sections/AdvancedSection';
 import { WorkspaceStorageSection } from './sections/WorkspaceStorageSection';
@@ -249,10 +248,9 @@ export function SettingsView({ canCancel, settingsUnreadable = false, onClose }:
         defaultWorklogType: draft.defaultWorklogType,
         dailyNotesFolder: draft.dailyNotesFolder,
         contower: { enabled: draft.contowerEnabled, socketPath: draft.contowerSocketPath.trim() },
-        ...(assigneeDraft !== null && assigneeWorkspaceId
-          ? { defaultAssignees: withDefaultAssignee(config?.defaultAssignees ?? {}, assigneeWorkspaceId, assigneeDraft) }
-          : {}),
-      });
+      }, assigneeDraft !== null && assigneeWorkspaceId
+        ? [{ setting: 'defaultAssignees', workspaceId: assigneeWorkspaceId, value: assigneeDraft }]
+        : []);
 
       let saveFailed = false;
       if (draft.youtrackToken) {
@@ -332,8 +330,7 @@ export function SettingsView({ canCancel, settingsUnreadable = false, onClose }:
       defaultWorklogType: DEFAULT_CONFIG.defaultWorklogType,
       dailyNotesFolder: DEFAULT_CONFIG.dailyNotesFolder,
       theme: DEFAULT_CONFIG.theme,
-      defaultAssignees: DEFAULT_CONFIG.defaultAssignees,
-    });
+    }, [{ setting: 'defaultAssignees', reset: true }]);
     setAssigneeDraft(null);
     await qc.invalidateQueries({ queryKey: ['config'] });
     setDraft((d) =>

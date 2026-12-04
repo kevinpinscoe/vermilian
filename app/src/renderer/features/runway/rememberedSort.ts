@@ -21,9 +21,9 @@ export function useRememberedSort(workspaceId: string, setting: RememberedSortSe
   /** Saves this workspace's entry, or removes it with null. The cache follows at once. */
   function save(sort: RunwaySort | null) {
     if (!workspaceId || !config.data) return;
-    const next = withRunwaySort(config.data[setting] ?? {}, workspaceId, sort);
-    queryClient.setQueryData<AppConfig>(CONFIG_QUERY_KEY, (cur) => (cur ? { ...cur, [setting]: next } : cur));
-    saveConfig.mutate({ [setting]: next });
+    queryClient.setQueryData<AppConfig>(CONFIG_QUERY_KEY, (cur) =>
+      (cur ? { ...cur, [setting]: withRunwaySort(cur[setting] ?? {}, workspaceId, sort) } : cur));
+    saveConfig.mutate({ patch: {}, entries: [{ setting, workspaceId, value: sort }] });
   }
 
   return { saved, save, ready: Boolean(config.data) };

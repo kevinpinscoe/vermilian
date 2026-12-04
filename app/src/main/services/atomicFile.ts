@@ -1,5 +1,7 @@
 // Replacing a local file without ever leaving a partial one (VERM-166). Used
-// for the settings file and the workspace layout cache only.
+// for the settings file and the workspace layout cache, and since VERM-167 the
+// active workspace, storage mode, article identity, stand-up record and
+// credential files.
 //
 // What this gives:
 //   - a reader sees the old file or the new one, never part of one;
@@ -19,10 +21,29 @@ import path from 'node:path';
 
 const queues = new Map<string, Promise<unknown>>();
 
+export interface WriteOptions {
+  /** The permissions to end with; otherwise the replaced file's own, owner only. */
+  mode?: number;
+  /** Makes the directory first when it is missing. */
+  mkdir?: boolean;
+}
+
 /** Replaces `file` with `data`. On failure the file there before is unchanged. */
-export function writeFileAtomic(file: string, data: string): Promise<void> {
+export function writeFileAtomic(file: string, data: string | Uint8Array, options: WriteOptions = {}): Promise<void> {
+  return inTurn(file, async () => {
+    if (options.mkdir) await fs.mkdir(path.dirname(file), { recursive: true });
+    await replace(file, data, options.mode);
+  });
+}
+
+/** Removes `file` in turn with its writes, so an earlier write cannot bring it back. Missing is success. */
+export function removeFile(file: string): Promise<void> {
+  return inTurn(file, () => fs.rm(file, { force: true }));
+}
+
+function inTurn(file: string, work: () => Promise<void>): Promise<void> {
   const previous = queues.get(file) ?? Promise.resolve();
-  const next = previous.then(() => replace(file, data));
+  const next = previous.then(work);
   // A failed write reaches its own caller and does not block the next one.
   const settled = next.catch(() => undefined);
   queues.set(file, settled);
@@ -32,16 +53,16 @@ export function writeFileAtomic(file: string, data: string): Promise<void> {
   return next;
 }
 
-async function replace(file: string, data: string): Promise<void> {
+async function replace(file: string, data: string | Uint8Array, wanted?: number): Promise<void> {
   // Beside the destination, so the rename never crosses a filesystem.
   const tmp = `${file}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
-  const mode = await modeFor(file);
+  const mode = wanted ?? (await modeFor(file));
   let created = false;
   try {
     const handle = await fs.open(tmp, 'wx', 0o600);
     created = true;
     try {
-      await handle.writeFile(data, 'utf8');
+      await (typeof data === 'string' ? handle.writeFile(data, 'utf8') : handle.writeFile(data));
       await handle.chmod(mode);
       await handle.sync();
     } finally {

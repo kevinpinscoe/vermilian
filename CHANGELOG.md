@@ -15,6 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Another YouTrack article can no longer be overwritten by the configuration** (VERM-167). The
+  configuration article was remembered by its ID alone, so after a change of server, or with a damaged
+  ID, a save could replace an unrelated article. Vermilian now checks the server, ID, project, title
+  and format before every write, and refuses with a message when they do not agree or when two
+  articles match.
+- **Saving a stand-up never replaces the day's notes** (VERM-167). A failed save could erase them and
+  still report success, and two saves at once could keep only one. A failure is now shown, and a
+  partly written entry is taken back out.
+- **Overlapping saves of the active workspace, the storage mode and credentials all succeed in order**
+  (VERM-167), and a failed one keeps the last good file.
+- **A default assignee or remembered sort saved for one workspace keeps the others** (VERM-167), even
+  when the screen's copy is out of date.
 - **A damaged settings file or workspace layout is no longer overwritten** (VERM-166). A settings file
   that could not be read was treated as a first launch, and the next save replaced it. Vermilian now
   leaves it alone, refuses saves, and shows a message naming the file and the reason, with **Try

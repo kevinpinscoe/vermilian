@@ -10,6 +10,7 @@ import { app } from 'electron';
 import { promises as fs, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { IS_E2E } from '../e2e';
+import { writeFileAtomic } from './atomicFile';
 import {
   LEGACY_LOCAL_STATE,
   LOCAL_STORAGE_STATE_SCHEMA,
@@ -45,10 +46,7 @@ export function activeWorkspaceGeneration(): number {
 
 export async function writeStoredActiveWorkspaceId(id: string): Promise<void> {
   activeGeneration += 1;
-  const file = filePath();
-  const tmp = `${file}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify({ activeWorkspaceId: id }, null, 2), 'utf8');
-  await fs.rename(tmp, file);
+  await writeFileAtomic(filePath(), JSON.stringify({ activeWorkspaceId: id }, null, 2));
 }
 
 // ─── Storage mode: this machine's side of the activation gate (VERM-53) ─────
@@ -98,10 +96,7 @@ export function readLocalStorageState(): { state: LocalStorageState; corrupt: bo
 
 /** Atomic and private (0600). Throws when it cannot be written. */
 export async function writeLocalStorageState(state: LocalStorageState): Promise<void> {
-  const file = storageFile();
-  const tmp = `${file}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(state, null, 2), { encoding: 'utf8', mode: 0o600 });
-  await fs.rename(tmp, file);
+  await writeFileAtomic(storageFile(), JSON.stringify(state, null, 2));
   storageCache = { state, corrupt: false };
 }
 

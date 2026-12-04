@@ -36,16 +36,3 @@ export function defaultAssigneeView(
 export function defaultAssigneeFilter(filter: FilterState, view: DefaultAssigneeView): FilterState {
   return view.mode === 'mine' ? { ...filter, assignee: [view.value] } : filter;
 }
-
-/** The saved map with one workspace's value set, or removed when blank. */
-export function withDefaultAssignee(
-  saved: Readonly<Record<string, string>>,
-  workspaceId: string,
-  value: string,
-): Record<string, string> {
-  const next = { ...saved };
-  const trimmed = value.trim();
-  if (trimmed) next[workspaceId] = trimmed;
-  else delete next[workspaceId];
-  return next;
-}

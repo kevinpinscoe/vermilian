@@ -30,6 +30,7 @@ import {
 import { isCredentialRef } from '../../shared/workspaceSchema';
 import type { CredentialRefWriteResult } from '../../shared/ipc';
 import type { CredentialSourceIO } from './credentialResolver';
+import { removeFile, writeFileAtomic } from './atomicFile';
 import { readConfig } from './config';
 import { createOpenBaoClient } from './openbaoClient';
 import { SETTINGS_SCOPE_ID, type OpenBaoFailureReason } from '../../shared/openbao';
@@ -66,11 +67,9 @@ export function isSecure(): boolean {
   return true;
 }
 
-async function atomicWrite(file: string, data: Buffer): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  await fs.writeFile(tmp, data, { mode: 0o600 });
-  await fs.rename(tmp, file);
+// Encrypted bytes only, always 0600 (services/atomicFile.ts, VERM-167).
+function atomicWrite(file: string, data: Buffer): Promise<void> {
+  return writeFileAtomic(file, data, { mode: 0o600, mkdir: true });
 }
 
 // ─── Source 3: safeStorage (encrypted) ───────────────────────────────────────
@@ -360,9 +359,9 @@ export async function clearCredentialRefSecret(ref: string): Promise<CredentialR
   if (!isCredentialRef(ref)) return { ok: false, reason: 'invalid-reference' };
   if (isLegacyCredentialRef(ref)) return { ok: false, reason: 'legacy-reference' };
   try {
-    await fs.unlink(path.join(credentialsDir(), blobFilenameFor(ref)));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false, reason: 'write-failed' };
+    await removeFile(path.join(credentialsDir(), blobFilenameFor(ref)));
+  } catch {
+    return { ok: false, reason: 'write-failed' };
   }
   return { ok: true };
 }
@@ -370,7 +369,7 @@ export async function clearCredentialRefSecret(ref: string): Promise<CredentialR
 /** Deletes a Settings credential's saved blob and any plain-text copy. Absent is success. */
 export async function clearLegacySecret(filename: string): Promise<boolean> {
   try {
-    await fs.rm(path.join(credentialsDir(), filename), { force: true });
+    await removeFile(path.join(credentialsDir(), filename));
     await fs.rm(plaintextPath(filename), { force: true });
     return true;
   } catch {

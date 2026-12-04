@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import type { BoardIssue } from '../../../shared/workspace';
 import { FIELD_KEYS } from '../../../shared/fields';
 import { ASSIGNEE_ME } from './grouping';
-import { defaultAssigneeFilter, defaultAssigneeView, withDefaultAssignee } from './defaultAssignee';
+import { withDefaultAssignee } from '../../../shared/workspaceSettings';
+import { defaultAssigneeFilter, defaultAssigneeView } from './defaultAssignee';
 import { EMPTY_FILTER } from './grouping';
 
 // Fictional values only.

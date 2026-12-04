@@ -83,6 +83,7 @@ import { runwayWorkspaceTracker } from '../shared/runwayItem';
 import type { AppConfig } from '../shared/config';
 import { pruneStaleProjectIds, type VermilianConfig } from '../shared/workspace';
 import { planBoardSave } from '../shared/boardSave';
+import { applyWorkspaceSettings } from '../shared/workspaceSettings';
 import { readConfig, recoverSettings, setSettingsDamageNotifier, settingsDamage, writeConfig } from './services/config';
 import type { SettingsDamage, SettingsRecoveryAction, SettingsRecoveryResult } from '../shared/settingsRecovery';
 import {
@@ -457,15 +458,22 @@ export function registerIpc(): void {
 
   ipcMain.handle(IPC.getConfig, (): Promise<AppConfig> => readConfig());
 
-  ipcMain.handle(IPC.saveConfig, async (_e, patch: Partial<AppConfig>) => {
+  ipcMain.handle(IPC.saveConfig, async (_e, patch: Partial<AppConfig>, entries: unknown) => {
     // Per-reference sources change only through setCredentialRefSources, one
     // reference at a time, so a stale full map can never overwrite another
     // reference's entry.
     // OpenBao scopes likewise change only through their own handlers (VERM-64).
-    const { credentialSources: _ignored, openbaoScopes: _ignoredBao, ...rest } = (patch ?? {}) as Partial<AppConfig>;
-    void _ignored;
-    void _ignoredBao;
-    await writeConfig(rest);
+    // Nor per-workspace entries: each is a change to the list as it is now (VERM-167).
+    const {
+      credentialSources: _ignored, openbaoScopes: _ignoredBao,
+      defaultAssignees: _ignoredAssignees, allTasksSorts: _ignoredSorts, kanbanSorts: _ignoredKanban,
+      ...rest
+    } = (patch ?? {}) as Partial<AppConfig>;
+    void [_ignored, _ignoredBao, _ignoredAssignees, _ignoredSorts, _ignoredKanban];
+    const changes = Array.isArray(entries) ? entries : [];
+    const saved = await writeConfig((current) => ({ ...rest, ...applyWorkspaceSettings(current, changes) }));
+    // The configuration article belongs to one server (VERM-167).
+    if (saved?.youtrackUrl) articleConfig.bindServer(saved.youtrackUrl);
     return { ok: true };
   });
 
@@ -478,8 +486,12 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.getSettingsDamage, (): Promise<SettingsDamage | null> => settingsDamage());
   ipcMain.handle(
     IPC.recoverSettings,
-    (_e, action: SettingsRecoveryAction, confirmed: unknown): Promise<SettingsRecoveryResult> =>
-      recoverSettings(action, confirmed === true),
+    async (_e, action: SettingsRecoveryAction, confirmed: unknown): Promise<SettingsRecoveryResult> => {
+      const r = await recoverSettings(action, confirmed === true);
+      const { youtrackUrl } = await readConfig();
+      if (r.ok && youtrackUrl) articleConfig.bindServer(youtrackUrl);
+      return r;
+    },
   );
 
   ipcMain.handle(
@@ -1104,6 +1116,9 @@ export function registerIpc(): void {
       }
       try {
         let wsConfig = await articleConfig.forceReload(cfg.youtrackUrl, token);
+        if (!articleConfig.getCachedConfig()) {
+          return { ok: false, error: 'The configuration article in YouTrack could not be read and verified. Nothing was changed.' };
+        }
         if (wsConfig) {
           try {
             const projects = await youtrackTracker(cfg.youtrackUrl, token).getProjects();
