@@ -79,11 +79,14 @@ jobs:
         with:
           version: 11.5.0
 
-      # No `cache: pnpm` here, deliberately (VERM-195): a restored store can
-      # carry already-built native modules and hide an install-time build.
+      # No dependency cache here, deliberately (VERM-195): a restored store can
+      # carry already-built native modules and hide an install-time build. No
+      # `cache: pnpm`, and setup-node's automatic package-manager cache is off
+      # explicitly. The install below must report "reused 0".
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.15.0
+          package-manager-cache: false
 
       # tee keeps the install output for the native-build gate below; the
       # default bash shell runs with pipefail, so a failed install still fails.
