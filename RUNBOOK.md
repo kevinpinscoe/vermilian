@@ -1059,6 +1059,28 @@ place. "Dependency constraints worth knowing" in the repository's agent notes ex
 - **Security updates at once.** A Dependabot security alert or security PR is handled
   as soon as it is seen, outside the weekly cadence. Check with
   `gh api 'repos/kevinpinscoe/vermilian/dependabot/alerts?state=open' --jq length`.
+- **A security upgrade must be a net security improvement** (VERM-55, VERM-193). Dependabot
+  raises alerts only for the versions in the lockfile, so its alerts cannot judge a version
+  not yet installed. On 2026-12-04, tar 7.5.24 fixed alert 117, and four advisories GitHub
+  records only against tar 7.5.22 and later became alerts the moment it merged. Before Kevin
+  approves a security-driven upgrade, its issue or pull request records:
+  1. **Both inventories.** Every published advisory that applies to the installed version
+     and to the proposed version, read from the advisory database directly (for example,
+     `gh api 'advisories?ecosystem=npm&affects=<package>'`), including any alert that was
+     dismissed automatically.
+  2. **What changes.** The advisories the upgrade resolves, the ones it newly brings in, and
+     the ones it leaves unchanged.
+  3. **Reach and impact.** For each of those, whether Vermilian's real execution paths reach
+     it (see *Judge a dependency by where it runs* below), what an attacker would need, and
+     the worst practical effect.
+     Recorded version ranges are a claim, not a proof. Where it matters, compare the code
+     between the two versions; a range often starts at the version the reporter tested.
+  4. **Compatibility.** Whether the dependents accept the version and use the same API, and
+     what was run to show it.
+  5. **The justification.** A short statement of why the change lowers practical risk. A
+     lower alert count alone is not a justification, nor is a higher one a reason to revert.
+  6. **Post-merge check.** After the merge, compare the alerts on `main` with what the
+     inventory predicted, and record any difference on the issue before closing it.
 - **Majors are compatibility work.** A major update to a runtime or build dependency
   (Electron, Electron Forge, the Anthropic SDK) gets its own YouTrack issue when it needs
   more than a version bump. Do not fold one into a routine PR.
