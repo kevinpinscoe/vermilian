@@ -13,9 +13,11 @@ name: Release
 #
 # Linux ships AppImage only (no .deb/.rpm — the apt/rpm index repos store package
 # files in git and an ~100 MB Electron package would bloat them), built for both
-# x86_64 and arm64 (Raspberry Pi 5 / Apple-on-Linux). macOS ships an unsigned .dmg
-# (see README for the Gatekeeper workaround). Windows ships a Squirrel installer
-# plus a portable .zip for Scoop.
+# x86_64 and arm64 (Raspberry Pi 5 / Apple-on-Linux). macOS ships an unsigned
+# .zip holding Vermilian.app (see README for the Gatekeeper workaround); it
+# replaced the .dmg in VERM-195, because the dmg maker's native dependencies
+# made node-gyp unpack the Node headers with node-tar during install. Windows
+# ships a Squirrel installer plus a portable .zip for Scoop.
 #
 # NOTE: action refs below can be pinned to commit SHAs per the outside-repo
 # directive; tags are used here for readability.
@@ -84,7 +86,7 @@ jobs:
         # Pinned runner images for reproducible release builds (avoid -latest drift):
         #   ubuntu-24.04      -> Linux x86_64 AppImage
         #   ubuntu-24.04-arm  -> Linux arm64 AppImage (Raspberry Pi 5)
-        #   macos-15          -> Apple Silicon; builds the arm64 .dmg (macos-14 was retired:
+        #   macos-15          -> Apple Silicon; builds the arm64 .zip (macos-14 was retired:
         #                        "configuration not supported", v1.2.10 run 42542330858)
         #   windows-2022      -> Windows x86_64 Squirrel installer + portable .zip
         # @reforged/maker-appimage builds for the host arch, so the arm runner
@@ -150,22 +152,22 @@ jobs:
         run: |
           mkdir -p dist
           gh release download "$TAG" --repo "$REPO" --dir dist \
-            --pattern '*.dmg' --pattern '*win32*.zip'
+            --pattern '*darwin*.zip' --pattern '*win32*.zip'
           ls -la dist
 
       - name: Compute version, asset names, and checksums
         id: meta
         run: |
           VERSION="${TAG#v}"
-          DMG=$(cd dist && ls *.dmg | head -1)
+          MACZIP=$(cd dist && ls *darwin*.zip | head -1)
           WINZIP=$(cd dist && ls *win32*.zip | head -1)
-          DMG_SHA=$(sha256sum "dist/$DMG" | awk '{print $1}')
+          MAC_SHA=$(sha256sum "dist/$MACZIP" | awk '{print $1}')
           WIN_SHA=$(sha256sum "dist/$WINZIP" | awk '{print $1}')
           BASE="https://github.com/${REPO}/releases/download/${TAG}"
           {
             echo "version=$VERSION"
-            echo "dmg_url=$BASE/$DMG"
-            echo "dmg_sha=$DMG_SHA"
+            echo "mac_url=$BASE/$MACZIP"
+            echo "mac_sha=$MAC_SHA"
             echo "win_url=$BASE/$WINZIP"
             echo "win_sha=$WIN_SHA"
           } >> "$GITHUB_OUTPUT"
@@ -180,9 +182,9 @@ jobs:
           cat > tap/Casks/vermilian.rb <<EOF
           cask "vermilian" do
             version "${{ steps.meta.outputs.version }}"
-            sha256 "${{ steps.meta.outputs.dmg_sha }}"
+            sha256 "${{ steps.meta.outputs.mac_sha }}"
 
-            url "${{ steps.meta.outputs.dmg_url }}"
+            url "${{ steps.meta.outputs.mac_url }}"
             name "Vermilian"
             desc "monday.com-style desktop client for self-hosted JetBrains YouTrack"
             homepage "https://github.com/kevinpinscoe/vermilian"

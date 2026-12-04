@@ -3,7 +3,7 @@
 //
 // Run after `pnpm package`, on the runner that built the package:
 //
-//   node scripts/inspect-package.mjs --out <dir> [--install-log <file>]
+//   node scripts/inspect-package.mjs --out <dir> [--install-log <file>] [--require-no-native-build]
 //
 // It writes <dir>/package-inspection.json and .md: a small report, never the
 // package itself. It looks at the whole packaged resources directory: the
@@ -18,11 +18,22 @@
 // script fails too.
 //
 // With --install-log (the tee'd output of `pnpm install`), it also records
-// which node-gyp built each native dependency at install time, and the tar
-// version that node-gyp resolves. That is the macOS fs-xattr/macos-alias path.
+// every install-time lifecycle script pnpm ran, every node-gyp run and every
+// Node headers download, the tar version node-gyp would resolve, and any
+// natively built `.node` file under node_modules. Until VERM-195 that was the
+// macOS fs-xattr/macos-alias path of the dmg maker.
 //
-// Exit 0: package clean and control passed. Exit 1: node-tar found in the
-// package, or the control failed. Exit 2: the package could not be inspected.
+// --require-no-native-build (VERM-195) turns that record into a gate. It fails
+// when the install log shows a node-gyp run or a headers download, when a
+// natively built `.node` file exists under node_modules, when a package of the
+// removed dmg chain is installed, or when the install log is missing or does
+// not look like a complete pnpm install (so an empty log cannot pass). It only
+// proves something when the install ran without a restored dependency cache:
+// pnpm's side-effects cache can skip a native build entirely.
+//
+// Exit 0: package clean and control passed (and, if required, no native build).
+// Exit 1: node-tar found in the package, the control failed, or a required
+// no-native-build check failed. Exit 2: the package could not be inspected.
 // Reads only; writes only to --out and a temporary directory it removes.
 
 import fs from 'node:fs';
@@ -48,6 +59,8 @@ const SIGNATURES = [
   'invalid base256 encoding',
 ];
 const MIN_DISTINCT = 3;
+// The dmg maker's chain, removed in VERM-195. None of these may come back.
+const REMOVED_DMG_CHAIN = ['@electron-forge/maker-dmg', 'electron-installer-dmg', 'appdmg', 'fs-xattr', 'macos-alias', 'ds-store', 'image-size'];
 const SCAN_EXT = new Set(['.js', '.cjs', '.mjs', '.json']);
 
 function args() {
@@ -58,10 +71,10 @@ function args() {
   };
   const out = get('--out');
   if (!out) {
-    console.error('usage: inspect-package.mjs --out <dir> [--install-log <file>]');
+    console.error('usage: inspect-package.mjs --out <dir> [--install-log <file>] [--require-no-native-build]');
     process.exit(2);
   }
-  return { out: path.resolve(out), installLog: get('--install-log') };
+  return { out: path.resolve(out), installLog: get('--install-log'), requireNoNativeBuild: a.includes('--require-no-native-build') };
 }
 
 function walk(dir, base = dir, acc = []) {
@@ -134,14 +147,13 @@ function installPath(installLog) {
   r.tarResolvedByNodeGyp = { version: require(tarForGyp).version, path: path.relative(appDir, path.dirname(tarForGyp)).split(path.sep).join('/') };
   const bin = path.join(appDir, 'node_modules', '.bin', process.platform === 'win32' ? 'node-gyp.cmd' : 'node-gyp');
   r.binNodeGyp = fs.existsSync(bin) ? { present: true, target: fs.lstatSync(bin).isSymbolicLink() ? fs.readlinkSync(bin) : '(not a symlink)' } : { present: false };
-  for (const native of ['fs-xattr', 'macos-alias']) {
-    const dir = path.join(appDir, 'node_modules', native);
-    const rel = path.join(dir, 'build', 'Release');
-    r[native] = { installed: fs.existsSync(dir), built: fs.existsSync(rel) ? fs.readdirSync(rel).filter((f) => f.endsWith('.node')) : [] };
-  }
+  r.removedDmgChainInstalled = REMOVED_DMG_CHAIN.filter((n) => fs.existsSync(path.join(appDir, 'node_modules', n, 'package.json')));
+  r.nativeBuildOutputs = builtNodeFiles(path.join(appDir, 'node_modules'));
   if (installLog && fs.existsSync(installLog)) {
     const lines = fs.readFileSync(installLog, 'utf8').split(/\r?\n/);
     r.installLog = {
+      complete: lines.some((l) => /^Done in .* using pnpm v/.test(l.trim())),
+      lifecycleScripts: lines.filter((l) => /node_modules\/\S+ (preinstall|install|postinstall)\$ /.test(l)).map((l) => l.trim()),
       nodeGypRuns: lines.filter((l) => /install\$ node-gyp|gyp info using node-gyp@/.test(l)).map((l) => l.trim()),
       headerDownloads: lines.filter((l) => /gyp http (GET|200) .*headers\.tar\.gz/.test(l)).map((l) => l.trim()),
     };
@@ -149,6 +161,41 @@ function installPath(installLog) {
     r.installLog = installLog ? { error: `not found: ${installLog}` } : { note: 'no --install-log given' };
   }
   return r;
+}
+
+// Every natively compiled addon under node_modules: a `.node` file inside a
+// node-gyp `build/` directory. Prebuilt binaries a package ships elsewhere (for
+// example fsevents.node at a package root) are not install-time builds.
+function builtNodeFiles(nm) {
+  const found = [];
+  if (!fs.existsSync(nm)) return found;
+  const visit = (dir, depth) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.isSymbolicLink()) continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (depth < 12) visit(p, depth + 1);
+      } else if (e.name.endsWith('.node') && p.split(path.sep).includes('build')) {
+        found.push(path.relative(appDir, p).split(path.sep).join('/'));
+      }
+    }
+  };
+  visit(nm, 0);
+  return found;
+}
+
+// The --require-no-native-build gate: a list of failures, empty when it holds.
+function nativeBuildFailures(ip) {
+  const f = [];
+  if (!ip.installLog.lifecycleScripts) f.push(`install log unusable: ${ip.installLog.error || ip.installLog.note}`);
+  else {
+    if (!ip.installLog.complete) f.push('install log has no pnpm "Done in" line, so it is not a complete install');
+    if (ip.installLog.nodeGypRuns.length) f.push(`${ip.installLog.nodeGypRuns.length} node-gyp line(s) in the install log`);
+    if (ip.installLog.headerDownloads.length) f.push(`${ip.installLog.headerDownloads.length} Node headers download line(s) in the install log`);
+  }
+  if (ip.nativeBuildOutputs.length) f.push(`natively built addons under node_modules: ${ip.nativeBuildOutputs.join(', ')}`);
+  if (ip.removedDmgChainInstalled.length) f.push(`removed dmg-chain packages installed: ${ip.removedDmgChainInstalled.join(', ')}`);
+  return f;
 }
 
 function markdown(rep) {
@@ -175,19 +222,29 @@ function markdown(rep) {
   const ip = rep.installPath;
   L.push(`- node-gyp resolved by the project: ${ip.nodeGypResolved.version} (${ip.nodeGypResolved.path}); node_modules/.bin/node-gyp: ${ip.binNodeGyp.present ? ip.binNodeGyp.target : 'absent'}`);
   L.push(`- tar resolved by that node-gyp: ${ip.tarResolvedByNodeGyp.version} (${ip.tarResolvedByNodeGyp.path})`);
-  for (const n of ['fs-xattr', 'macos-alias']) L.push(`- ${n}: ${ip[n].installed ? `installed, built: ${ip[n].built.join(', ') || 'nothing'}` : 'not installed on this platform'}`);
-  if (ip.installLog.nodeGypRuns) {
+  L.push(`- Removed dmg-chain packages installed: ${ip.removedDmgChainInstalled.length ? ip.removedDmgChainInstalled.join(', ') : 'none'}`);
+  L.push(`- Natively built addons under node_modules: ${ip.nativeBuildOutputs.length ? ip.nativeBuildOutputs.join(', ') : 'none'}`);
+  if (ip.installLog.lifecycleScripts) {
+    L.push(`- Install log complete (pnpm "Done in" line): ${ip.installLog.complete ? 'yes' : '**no**'}`);
+    L.push(`- Lifecycle scripts pnpm ran: ${ip.installLog.lifecycleScripts.length ? '' : 'none'}`);
+    for (const l of ip.installLog.lifecycleScripts) L.push(`  - \`${l}\``);
     L.push(`- node-gyp runs in the install log: ${ip.installLog.nodeGypRuns.length ? '' : 'none'}`);
     for (const l of ip.installLog.nodeGypRuns) L.push(`  - \`${l}\``);
+    L.push(`- Node headers downloads in the install log: ${ip.installLog.headerDownloads.length ? '' : 'none'}`);
     for (const l of ip.installLog.headerDownloads) L.push(`  - \`${l}\``);
   } else {
     L.push(`- Install log: ${ip.installLog.error || ip.installLog.note}`);
+  }
+  if (rep.nativeBuildGate) {
+    L.push('', `## No-native-build gate (VERM-195)`, '');
+    L.push(`- Result: **${rep.nativeBuildGate.passed ? 'PASS' : 'FAIL'}**`);
+    for (const f of rep.nativeBuildGate.failures) L.push(`  - ${f}`);
   }
   return L.join('\n') + '\n';
 }
 
 function main() {
-  const { out, installLog } = args();
+  const { out, installLog, requireNoNativeBuild } = args();
   fs.mkdirSync(out, { recursive: true });
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'verm-inspect-'));
   try {
@@ -219,6 +276,8 @@ function main() {
       try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: appDir, encoding: 'utf8' }).trim(); } catch { commit = 'unknown'; }
     }
     const found = scan.hits.some((h) => h.nodeTar);
+    const ip = installPath(installLog);
+    const gateFailures = requireNoNativeBuild ? nativeBuildFailures(ip) : [];
     const rep = {
       package: name,
       platform: process.platform,
@@ -238,13 +297,14 @@ function main() {
       package_node_modules: nodeModulesDirs(pkgDir),
       scan,
       control,
-      installPath: installPath(installLog),
+      installPath: ip,
+      nativeBuildGate: requireNoNativeBuild ? { passed: gateFailures.length === 0, failures: gateFailures } : undefined,
     };
     fs.writeFileSync(path.join(out, 'package-inspection.json'), JSON.stringify(rep, null, 2));
     const md = markdown(rep);
     fs.writeFileSync(path.join(out, 'package-inspection.md'), md);
     process.stdout.write(md);
-    process.exitCode = !control.passed || found ? 1 : 0;
+    process.exitCode = !control.passed || found || gateFailures.length > 0 ? 1 : 0;
   } catch (err) {
     console.error(`inspect-package: ${err instanceof Error ? err.message : String(err)}`);
     process.exitCode = 2;

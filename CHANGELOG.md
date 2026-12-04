@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Start fresh** beside them. When a session cannot be resumed, a dialog says what is missing and
   offers **Start fresh**. Cancel and Escape send nothing.
 
+### Changed
+
+- **macOS now ships a `.zip` of Vermilian.app instead of a `.dmg`** (VERM-195). Download
+  `Vermilian-darwin-arm64-<version>.zip`, open it, and drag Vermilian.app to Applications. Homebrew
+  users need do nothing: `brew upgrade --cask vermilian` switches over. A copy installed from a
+  `.dmg` updates in place and keeps its settings, credentials and local data. The app is still
+  unsigned, so the Gatekeeper workaround in the README is unchanged.
+
 ### Fixed
 
 - **Two intermittent end-to-end test failures on first launch** (VERM-191). On first launch the
@@ -91,6 +99,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one is approved, the advisories for both the installed and the proposed version are listed,
   with what the upgrade resolves, what it brings in, how each is reached, compatibility, a
   written justification, and a check of the alerts on `main` after the merge.
+- **No native module is compiled when dependencies are installed** (VERM-195). The `.dmg` maker
+  needed two native modules, and building them made node-gyp download and unpack the Node
+  headers with node-tar on every Mac install and on the release runner. Removing that maker also
+  removes the image-size version behind Dependabot alert 72. CI now fails if any platform builds
+  natively during install, checked without a dependency cache, and checks the macOS ZIP against
+  the packaged app and the previous release.
 
 ## [1.9.0] - 2026-12-02
 

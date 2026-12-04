@@ -100,7 +100,8 @@ pnpm make
 
 Output artifacts land in `app/out/make/`. On Fedora the maker produces an `.AppImage`
 (Linux ships AppImage only — see [Release process](#release-process)). On macOS it
-produces a `.dmg`; on Windows, a Squirrel `Setup.exe` plus a portable `.zip`.
+produces a `.zip` holding `Vermilian.app` (VERM-195 replaced the `.dmg`); on Windows, a
+Squirrel `Setup.exe` plus a portable `.zip`.
 
 ---
 
@@ -238,8 +239,8 @@ pnpm start
 Releases are tag-driven. Pushing a signed `vMAJOR.MINOR.PATCH` tag triggers
 `.github/workflows/release.yml`, which:
 
-1. Builds the native artifact on each OS (matrix): Linux AppImage, universal macOS
-   `.dmg`, Windows Squirrel installer + portable `.zip`.
+1. Builds the native artifact on each OS (matrix): Linux AppImage, an Apple Silicon
+   macOS `.zip` of `Vermilian.app`, Windows Squirrel installer + portable `.zip`.
 2. Uploads them all to a single **draft** GitHub Release (electron-forge GitHub publisher).
 3. The `channels` job promotes the draft to published, then commits an updated
    Homebrew **Cask** to `kevinpinscoe/homebrew-tap` and a **Scoop** manifest to
@@ -247,8 +248,24 @@ Releases are tag-driven. Pushing a signed `vMAJOR.MINOR.PATCH` tag triggers
 
 Linux ships AppImage only — `.deb`/`.rpm` are intentionally not produced, because the
 `apt`/`rpm` index repos store package files in git and ~100 MB Electron packages would
-bloat them. The macOS `.dmg` is unsigned (no Apple Developer ID); the Cask clears the
+bloat them. The macOS `.zip` is unsigned (no Apple Developer ID); the Cask clears the
 Gatekeeper quarantine flag on install.
+
+**macOS ships a `.zip`, not a `.dmg` (VERM-195).** The dmg maker (`appdmg`) needed two native
+modules, `fs-xattr` and `macos-alias`, which built from source during `pnpm install`. That
+made node-gyp download the Node headers archive and unpack it with node-tar before checking its
+checksum, on every Mac install and on the release runner. The ZIP maker uses the system `zip`
+(symlinks and file modes kept) and builds nothing. The package inspection in
+`sqlite-packaged-check.yml` now fails if any platform builds natively during install. That
+check runs without a dependency cache, because a restored cache can hide a build. On macOS it
+also extracts the ZIP with `ditto` and `unzip` and checks the app against the packaged one, and
+against the previous release's `.dmg`: same files, modes, symlinks, `Info.plist` identity,
+signature state and Gatekeeper result. Do not add a maker or dependency that builds natively
+without a security review (*Dependency maintenance*).
+
+Upgrades are unaffected. The bundle identifier (`com.electron.vermilian`), name and executable
+are the same as the `.dmg` releases', so a copy installed from a `.dmg` is replaced in place.
+Its data stays in `~/Library/Application Support/Vermilian`.
 
 ### Required repo secrets
 
@@ -1100,9 +1117,9 @@ place. "Dependency constraints worth knowing" in the repository's agent notes ex
   packaging and release dependencies are assessed by their real execution paths and their
   software supply-chain exposure. That covers developer machines, CI and release runners, install
   scripts, native builds and anything downloaded and unpacked during a build. Being absent from the
-  packaged app is one fact among several, never the whole assessment. For example, the vulnerable
-  tar runs on macOS during `pnpm install` (node-gyp unpacks Node headers before it checks their
-  checksum), although no tar code is in any package (VERM-192, VERM-193).
+  packaged app is one fact among several, never the whole assessment. For example, until VERM-195 the
+  vulnerable tar ran on macOS during `pnpm install` (node-gyp unpacked Node headers before it
+  checked their checksum), although no tar code was in any package (VERM-192, VERM-193).
 - **Temporary risk acceptance is explicit.** An alert left unfixed is accepted only when Kevin
   approves it in writing, on a YouTrack issue, with its exposure, conditions and an expiry or
   review interval (for tar: VERM-192, reviewed every 30 days under VERM-194). The alert stays
