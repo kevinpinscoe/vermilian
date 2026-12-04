@@ -35,7 +35,20 @@ overrides:
   # The shipped app's fetch uses Electron's built-in Node undici instead.
   undici: ^7.30.1
   tmp: ^0.2.6
-  tar: ^7.5.18
+  # tar (node-tar) — Dependabot alerts 111–124 (VERM-192, VERM-193). One copy,
+  # reached only through node-gyp <- @electron/rebuild <- Electron Forge; nothing
+  # under `dependencies` reaches it and the packaged app contains none of it.
+  # node-gyp does run it on macOS: fs-xattr and macos-alias (dmg maker) build
+  # with `node-gyp rebuild` at install time, which extracts the Node headers
+  # tarball through this tar.
+  #
+  # 7.5.24 fixes alert 117 (GHSA-ph3c-p786-j4rp). The other 13 are fixed only in
+  # tar 8, and no node-gyp release accepts tar 8 (13.1.0 still declares ^7.5.7;
+  # tar 8 removed the streaming extract() node-gyp pipes the download into), so
+  # tar 8 is deliberately NOT forced here. Kevin accepted those 13 as a temporary
+  # risk on 2026-12-04; they stay open and are tracked in VERM-194. Keep this
+  # range inside 7.x until node-gyp supports tar 8, then remove the override.
+  tar: ^7.5.24
   js-yaml: ^4.2.0
   "@babel/core": ^7.29.6
   # browserslist — alert 57, high: an untrusted browserslist-stats.json custom

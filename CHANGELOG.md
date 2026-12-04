@@ -71,6 +71,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the rail says it could not be saved and offers **Retry**. A ticket opened or a project chosen
   before the active workspace is known also stays.
 
+### Security
+
+- **tar raised to 7.5.24 in the build toolchain** (VERM-193), fixing Dependabot alert 117
+  (GHSA-ph3c-p786-j4rp). tar is reached only through node-gyp in the Electron Forge toolchain and is
+  not part of the packaged app. tar's remaining alerts are fixed only in tar 8, which node-gyp
+  cannot use yet. They stay open under a temporary, reviewed risk acceptance (VERM-192, VERM-194),
+  including two that GitHub had dismissed automatically and that were reopened.
+- **Each platform's package is checked for node-tar code in CI** (VERM-193). The SQLite packaged
+  check now also inspects every freshly built package (Linux x64 and arm64, macOS, Windows) and
+  uploads a small report, including which node-gyp built native dependencies during install.
+- **Automatic Dependabot dismissals are not risk acceptance** (VERM-55). The dependency
+  maintenance policy in `RUNBOOK.md` now says how build-time and release dependencies are judged,
+  and that any temporary risk acceptance is documented, approved and reviewed on a schedule.
+
 ## [1.9.0] - 2026-12-02
 
 This release announces **Work in ConTower** and has no functional change from v1.8.2, which already

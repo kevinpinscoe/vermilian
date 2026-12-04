@@ -14,7 +14,7 @@ source_path: /home/kinscoe/Projects/public/vermilian/RUNBOOK.md
 | Field | Value |
 | --- | --- |
 | **Owner** | Kevin P. Inscoe |
-| **Last Updated** | 2026-11-24 |
+| **Last Updated** | 2026-12-04 |
 | **Last Tested** | 2026-05-22 |
 | **Expected Duration** | 2–5 min (first run); 15–30 s (subsequent runs) |
 | **Risk Level** | Low |
@@ -1065,6 +1065,27 @@ place. "Dependency constraints worth knowing" in the repository's agent notes ex
 - **Consolidating by hand.** When several PRs conflict, bump them together on one branch
   instead of rebasing each. Close the superseded Dependabot PRs with a comment, but only
   after the replacement is merged and checked on `main`.
+- **An automatic dismissal is not risk acceptance** (VERM-55, VERM-193). GitHub's preset
+  auto-triage rule *Dismiss low impact issues for development-scoped dependencies* is on by
+  default for this public repository. It closes npm alerts in development-scoped dependencies whose
+  weaknesses are all on its curated list (resource exhaustion, ReDoS and similar), with no person
+  involved. On 2026-12-02 it closed tar alerts 125 and 126, which the build toolchain does reach.
+  Such an alert is not reviewed and not accepted. Check for them along with the open ones:
+  `gh api 'repos/kevinpinscoe/vermilian/dependabot/alerts?state=auto_dismissed' --jq length`.
+  Assess each one like an open alert. Reopen it unless the assessment shows the dismissal is
+  right, and record that.
+- **Judge a dependency by where it runs, not only by what ships.** Development, build-time,
+  packaging and release dependencies are assessed by their real execution paths and their
+  software supply-chain exposure. That covers developer machines, CI and release runners, install
+  scripts, native builds and anything downloaded and unpacked during a build. Being absent from the
+  packaged app is one fact among several, never the whole assessment. For example, the vulnerable
+  tar runs on macOS during `pnpm install` (node-gyp unpacks Node headers before it checks their
+  checksum), although no tar code is in any package (VERM-192, VERM-193).
+- **Temporary risk acceptance is explicit.** An alert left unfixed is accepted only when Kevin
+  approves it in writing, on a YouTrack issue, with its exposure, conditions and an expiry or
+  review interval (for tar: VERM-192, reviewed every 30 days under VERM-194). The alert stays
+  open, and is never dismissed in place of that record. Each review reassesses the risk, and the
+  acceptance ends when the review finds the conditions no longer hold.
 - **Release age.** pnpm 11 will not install a version published less than a day ago
   (`minimumReleaseAge`). If `pnpm add` writes a `minimumReleaseAgeExclude` list into
   `app/pnpm-workspace.yaml`, revert it and choose the newest version that is old
