@@ -15,7 +15,9 @@
 //      the non-interactive detection (VERM-127); if that fails it is `not-sent`.
 //   5. The socket path is a socket owned by this user, with no group or other
 //      permissions on it or on its directory.
-//   6. /v1/health lists contract version 1.
+//   6. /v1/health lists a contract version this Vermilian speaks. It sends
+//      version 2 (resume) when ConTower lists it, else version 1 (VERM-131).
+//      A resume choice cannot be sent in version 1.
 //   7. /v1/work's answer validates and echoes the request id.
 //
 // No child process and no TCP: Node's http client with `socketPath` only. The
@@ -31,13 +33,14 @@ import {
   HANDOFF_ENDPOINTS,
   HANDOFF_MAX_BODY_BYTES,
   HANDOFF_VERSION,
-  isCompatible,
+  negotiateVersion,
   normaliseYouTrackInstance,
   parseHealthResponse,
   parseWorkRequest,
   parseWorkResult,
   type HandoffOutcome,
   type HandoffTicket,
+  type HandoffVersion,
   type UnavailableReason,
   type WorkRequest,
 } from '../../shared/contowerHandoff';
@@ -175,6 +178,16 @@ function errorReason(e: unknown): UnavailableReason {
   return 'bad-response';
 }
 
+/**
+ * The request in the version ConTower and Vermilian share; null when it cannot
+ * be expressed in that version (a resume choice to a version 1 ConTower).
+ */
+export function withVersion(req: WorkRequest, version: HandoffVersion): WorkRequest | null {
+  const next = { ...req, version };
+  const parsed = parseWorkRequest(next);
+  return parsed.ok ? parsed.value : null;
+}
+
 export function createContowerClient(deps: ContowerClientDeps) {
   const lstat = deps.lstat ?? defaultLstat;
   const request = deps.request ?? defaultRequest;
@@ -204,7 +217,7 @@ export function createContowerClient(deps: ContowerClientDeps) {
   }
 
   // Rules 1, 2, 5, 6.
-  async function connect(override?: { socketPath: string }): Promise<{ ok: true; socketPath: string; appVersion: string } | { ok: false; reason: UnavailableReason; detail?: string; socketPath: string }> {
+  async function connect(override?: { socketPath: string }): Promise<{ ok: true; socketPath: string; appVersion: string; version: HandoffVersion } | { ok: false; reason: UnavailableReason; detail?: string; socketPath: string }> {
     // A Settings test names the path being edited; it runs whether or not the
     // integration is switched on yet.
     const cfg = override ? { enabled: true, socketPath: override.socketPath.trim() } : await deps.config();
@@ -228,8 +241,9 @@ export function createContowerClient(deps: ContowerClientDeps) {
     }
     const health = parseHealthResponse(json);
     if (!health.ok) return { ok: false, reason: 'bad-response', detail: health.error, socketPath };
-    if (!isCompatible(health.value)) return { ok: false, reason: 'incompatible-version', detail: `ConTower ${health.value.appVersion} accepts versions ${health.value.versions.join(', ')}`, socketPath };
-    return { ok: true, socketPath, appVersion: health.value.appVersion };
+    const version = negotiateVersion(health.value);
+    if (version === null) return { ok: false, reason: 'incompatible-version', detail: `ConTower ${health.value.appVersion} accepts versions ${health.value.versions.join(', ')}`, socketPath };
+    return { ok: true, socketPath, appVersion: health.value.appVersion, version };
   }
 
   async function health(override?: { socketPath: string }): Promise<ContowerHealthResult> {
@@ -240,7 +254,8 @@ export function createContowerClient(deps: ContowerClientDeps) {
     return { ok: false, reason: c.reason, message: u.message, socketPath: c.socketPath };
   }
 
-  // Rules 3 and 4: build the request; null ticket means not-sent.
+  // Rules 3 and 4: build the request; null ticket means not-sent. It is built
+  // and checked at the highest version; work() applies the negotiated one.
   async function buildRequest(args: ContowerWorkArgs): Promise<WorkRequest | NotSent> {
     const incomplete = (message: string): NotSent => ({ outcome: 'not-sent', reason: 'ticket-identity-incomplete', message });
     if (typeof args !== 'object' || args === null) return incomplete('No ticket was given.');
@@ -287,9 +302,11 @@ export function createContowerClient(deps: ContowerClientDeps) {
       if ('outcome' in built) return built;
       const c = await connect();
       if (!c.ok) return unavailable(c.reason, c.detail);
+      const sent = withVersion(built, c.version);
+      if (!sent) return unavailable('incompatible-version', 'resuming a session needs ConTower to accept version 2');
       let reply: HttpReply;
       try {
-        reply = await request(c.socketPath, HANDOFF_ENDPOINTS.work.method, HANDOFF_ENDPOINTS.work.path, JSON.stringify(built), workTimeout);
+        reply = await request(c.socketPath, HANDOFF_ENDPOINTS.work.method, HANDOFF_ENDPOINTS.work.path, JSON.stringify(sent), workTimeout);
       } catch (e) {
         return unavailable(errorReason(e));
       }
@@ -302,8 +319,8 @@ export function createContowerClient(deps: ContowerClientDeps) {
       }
       const result = parseWorkResult(json);
       if (!result.ok) return unavailable('bad-response', result.error);
-      if (result.value.requestId !== built.requestId) return unavailable('bad-response', 'the answer is for a different request');
-      if (result.value.version !== built.version) return unavailable('bad-response', `asked in version ${built.version}, answered in version ${result.value.version}`);
+      if (result.value.requestId !== sent.requestId) return unavailable('bad-response', 'the answer is for a different request');
+      if (result.value.version !== sent.version) return unavailable('bad-response', `asked in version ${sent.version}, answered in version ${result.value.version}`);
       return result.value;
     } catch (e) {
       return unavailable('bad-response', e instanceof Error ? e.message : String(e));

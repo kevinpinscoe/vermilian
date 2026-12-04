@@ -3,7 +3,14 @@ import { AttentionBox, Button, Modal, ModalBasicLayout, ModalContent, ModalHeade
 import type { HandoffChoice, HandoffOutcome, WorkResult } from '../../../shared/contowerHandoff';
 import type { ContowerWorkArgs } from '../../../shared/ipc';
 import { useConfig } from '../settings/api';
-import { endedSessionMessage, outcomeView } from './outcomeView';
+import {
+  chooseSessionMessage,
+  endedSessionMessage,
+  outcomeView,
+  sessionCandidateView,
+  sessionUnavailableMessage,
+  START_FRESH_NOTE,
+} from './outcomeView';
 import modalLayout from '../../components/ModalLayout.module.css';
 import styles from './WorkInContower.module.css';
 
@@ -22,15 +29,27 @@ import styles from './WorkInContower.module.css';
 // starting fresh. His choice goes back as a follow-up request with a new
 // request ID linked to the one that asked (`followsRequestId`). Cancel sends
 // nothing.
+//
+// Version 2 (VERM-131) adds resume: `resumed` is shown like `started`, with the
+// host and lane; `choose-session` opens a session chooser with Resume on each
+// session and Start fresh beside them; `session-unavailable` explains what is
+// missing and offers Start fresh. Vermilian sends version 2 only to a ConTower
+// that lists it, so a version 1 ConTower still asks the version 1 questions.
 
 export interface WorkTarget {
   workspaceId: string;
   issue: ContowerWorkArgs['issue'];
 }
 
+/** The outcomes that ask Kevin to choose. */
+const CHOICE_OUTCOMES = ['choose-lane', 'ended-session-known', 'choose-session', 'session-unavailable'] as const;
+type ChoiceOutcome = (typeof CHOICE_OUTCOMES)[number];
+type ChoiceResult = Extract<WorkResult, { outcome: ChoiceOutcome }>;
+const asksForChoice = (o: HandoffOutcome): o is ChoiceResult => (CHOICE_OUTCOMES as readonly string[]).includes(o.outcome);
+
 /** A result that needs Kevin's choice, and the request that produced it. */
 export type PendingChoice = {
-  result: Extract<WorkResult, { outcome: 'choose-lane' | 'ended-session-known' }>;
+  result: ChoiceResult;
   requestId: string;
 };
 
@@ -85,7 +104,7 @@ export function useWorkInContower(target: WorkTarget | null): WorkInContowerStat
         inFlight.current = false;
         if (!live.current) return;
         setPending(false);
-        if (o.outcome === 'choose-lane' || o.outcome === 'ended-session-known') setChoice({ result: o, requestId });
+        if (asksForChoice(o)) setChoice({ result: o, requestId });
         else setOutcome(o);
       });
   }
@@ -137,8 +156,9 @@ export function WorkInContowerResult({ state, className }: { state: WorkInContow
 }
 
 /**
- * The two choices the v1 contract can ask for (VERM-128). Shown only for
- * `choose-lane` and `ended-session-known`; Cancel sends nothing.
+ * The choices ConTower can ask for: a lane and Start fresh after an ended
+ * session (version 1, VERM-128); a session to resume, and Start fresh when a
+ * session cannot be resumed (version 2, VERM-131). Cancel sends nothing.
  */
 export function WorkInContowerChoice({ state }: { state: WorkInContowerState }) {
   const pending = state.choice;
@@ -190,6 +210,93 @@ export function WorkInContowerChoice({ state }: { state: WorkInContowerState }) 
                 <Button kind="tertiary" data-testid="contower-choice-cancel" onClick={state.cancelChoice}>
                   Cancel
                 </Button>
+              </div>
+            </div>
+          </ModalContent>
+        </ModalBasicLayout>
+      </Modal>
+    );
+  }
+
+  const startFresh = (
+    <Button data-testid="contower-start-fresh" onClick={() => state.choose({ kind: 'start-fresh' })}>
+      Start fresh
+    </Button>
+  );
+  const cancelButton = (
+    <Button kind="tertiary" data-testid="contower-choice-cancel" onClick={state.cancelChoice}>
+      Cancel
+    </Button>
+  );
+
+  if (r.outcome === 'choose-session') {
+    return (
+      <Modal id="contower-choose-session-modal" show onClose={state.cancelChoice} size="medium">
+        <ModalBasicLayout className={modalLayout.layout}>
+          <ModalHeader title="Resume a session in ConTower" />
+          <ModalContent>
+            <div data-testid="contower-choose-session-dialog">
+              <p className={styles.text} data-testid="contower-choose-session-message">
+                {chooseSessionMessage(r, state.ticketKey)}
+              </p>
+              <ul className={styles.candidates}>
+                {r.candidates.map((c) => {
+                  const v = sessionCandidateView(c);
+                  return (
+                    <li key={c.sessionId} className={styles.candidate} data-testid="contower-session-candidate" data-session-id={c.sessionId}>
+                      <div className={styles.candidateText}>
+                        <span className={styles.laneName}>{v.title}</span>
+                        {v.details.map((d) => (
+                          <span key={d} className={styles.laneMeta}>
+                            {d}
+                          </span>
+                        ))}
+                      </div>
+                      <Button
+                        size="small"
+                        kind="secondary"
+                        data-testid="contower-session-resume"
+                        onClick={() => state.choose({ kind: 'resume', sessionId: c.sessionId })}
+                      >
+                        Resume
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className={styles.note}>{START_FRESH_NOTE}</p>
+              <div className={styles.actions}>
+                {cancelButton}
+                {startFresh}
+              </div>
+            </div>
+          </ModalContent>
+        </ModalBasicLayout>
+      </Modal>
+    );
+  }
+
+  if (r.outcome === 'session-unavailable') {
+    return (
+      <Modal id="contower-session-unavailable-modal" show onClose={state.cancelChoice} size="medium">
+        <ModalBasicLayout className={modalLayout.layout}>
+          <ModalHeader title="The session cannot be resumed" />
+          <ModalContent>
+            <div data-testid="contower-session-unavailable-dialog">
+              <p className={styles.text} data-testid="contower-session-unavailable-message">
+                {sessionUnavailableMessage(r, state.ticketKey)}
+              </p>
+              <ul className={styles.missing}>
+                {r.missing.map((m, i) => (
+                  <li key={`${m.code}-${i}`} data-testid="contower-missing-piece" data-code={m.code}>
+                    {m.message}
+                  </li>
+                ))}
+              </ul>
+              <p className={styles.note}>{START_FRESH_NOTE}</p>
+              <div className={styles.actions}>
+                {cancelButton}
+                {startFresh}
               </div>
             </div>
           </ModalContent>

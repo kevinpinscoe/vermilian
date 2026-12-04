@@ -29,7 +29,9 @@ let server: http.Server | undefined;
 let dir: string;
 let sock: string;
 /** Every /v1/work body ConTower received, parsed. */
-let received: Array<{ requestId: string; ticket: Record<string, unknown>; followsRequestId?: string; choice?: Record<string, unknown> }>;
+let received: Array<{ version: number; requestId: string; ticket: Record<string, unknown>; followsRequestId?: string; choice?: Record<string, unknown> }>;
+/** The /v1/health fixture: version 1 only, or versions 1 and 2 (VERM-131). */
+let healthWith: string;
 /** The fixture the next /v1/work answer is built from; a follow-up (a request with a choice) uses `followUpWith`. */
 let answerWith: string;
 let followUpWith: string;
@@ -43,6 +45,7 @@ test.beforeEach(() => {
   answerWith = 'result-started.json';
   followUpWith = 'result-focused.json';
   delayMs = 0;
+  healthWith = 'health.json';
 });
 
 test.afterEach(async () => {
@@ -61,11 +64,12 @@ async function startConTower() {
         res.writeHead(status, { 'content-type': 'application/json' });
         res.end(JSON.stringify(value));
       };
-      if (req.method === 'GET' && req.url === '/v1/health') return send(200, fixture('health.json'));
+      if (req.method === 'GET' && req.url === '/v1/health') return send(200, fixture(healthWith));
       if (req.method === 'POST' && req.url === '/v1/work') {
         const request = JSON.parse(body);
         received.push(request);
-        const reply = { ...fixture(request.choice ? followUpWith : answerWith), requestId: request.requestId };
+        // A ConTower answers in the version it was asked in.
+        const reply = { ...fixture(request.choice ? followUpWith : answerWith), requestId: request.requestId, version: request.version };
         setTimeout(() => send(200, reply), delayMs);
         return;
       }
@@ -158,6 +162,8 @@ test('YouTrack panel: only a click sends; the outcome names the host and lane; a
   await expect(result).toContainText(`Started CTW-45 in ConTower on ${started.host}: lane ${started.lane.laneName}.`);
   expect(received).toHaveLength(1);
   expect(received[0].ticket).toMatchObject({ tracker: 'youtrack', instance: 'http://e2e.local', nativeId: '2-45', key: 'CTW-45' });
+  // A ConTower that lists only version 1 is asked in version 1 (VERM-131).
+  expect(received[0].version).toBe(1);
 
   // Focused through the Ticket field mapping.
   answerWith = 'result-focused-via-mapping.json';
@@ -348,4 +354,181 @@ test('an unambiguous answer opens no dialog', async () => {
     await expect(page.locator('#contower-choose-lane-modal, #contower-start-fresh-modal')).toHaveCount(0);
   }
   expect(received.every((r) => r.choice === undefined)).toBe(true);
+});
+
+// ── VERM-131: version 2, resume ──────────────────────────────────────────────
+
+/** `YYYY-MM-DD HH:MM` local, as the chooser shows it. */
+function localTime(iso: string): string {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+test('version 2: a resumed answer names the host and lane, and opens no dialog', async () => {
+  await startConTower();
+  healthWith = 'health-v2.json';
+  answerWith = 'result-resumed.json';
+  app = await launchAppWithUserDataDir(profileWithConTower(), { VERMILIAN_E2E_YT_CONTOWER_FIXTURES: '1' });
+  const page = await app.firstWindow();
+  await openCtw45(page);
+  const resumed = fixture('result-resumed.json');
+  await tid(page, 'work-in-contower-btn').click();
+  const result = tid(page, 'work-in-contower-result');
+  await expect(result).toHaveAttribute('data-outcome', 'resumed');
+  await expect(result).toContainText(`Resumed CTW-45 in ConTower on ${resumed.host}: lane ${resumed.lane.laneName}.`);
+  await expect(page.locator('[id^="contower-"][id$="-modal"]')).toHaveCount(0);
+  expect(received).toHaveLength(1);
+  expect(received[0].version).toBe(2);
+  expect(received[0].choice).toBeUndefined();
+});
+
+test('choose-session: the chooser shows each session; Resume sends the picked session; Start fresh sits beside; Cancel and Escape send nothing', async () => {
+  await startConTower();
+  healthWith = 'health-v2.json';
+  answerWith = 'result-choose-session.json';
+  followUpWith = 'result-resumed.json';
+  app = await launchAppWithUserDataDir(profileWithConTower(), { VERMILIAN_E2E_YT_CONTOWER_FIXTURES: '1' });
+  const page = await app.firstWindow();
+  await openCtw45(page);
+  const button = tid(page, 'work-in-contower-btn');
+  const dialog = page.locator('#contower-choose-session-modal');
+  const choose = fixture('result-choose-session.json');
+
+  await button.click();
+  await expectDialogLayout('contower-choose-session', dialog, dialog.getByRole('heading', { name: 'Resume a session in ConTower', exact: true }), {
+    Cancel: tid(page, 'contower-choice-cancel'),
+    'Start fresh': tid(page, 'contower-start-fresh'),
+  });
+  await expect(tid(page, 'contower-choose-session-message')).toContainText(`${choose.candidates.length} sessions for CTW-45`);
+  await expect(tid(page, 'contower-choose-session-message')).toContainText(choose.host);
+  const rows = tid(page, 'contower-session-candidate');
+  await expect(rows).toHaveCount(choose.candidates.length);
+  for (const [i, c] of choose.candidates.entries()) {
+    const row = rows.nth(i);
+    await expect(row).toHaveAttribute('data-session-id', c.sessionId);
+    await expect(row).toContainText(`ast active ${localTime(c.lastActivityAt)}`);
+    await expect(row).toContainText(`Started ${localTime(c.startedAt)} on ${c.host}`);
+    await expect(row).toContainText(c.directory);
+    if (c.label) await expect(row).toContainText(c.label);
+    if (c.branch) await expect(row).toContainText(`branch ${c.branch}`);
+  }
+  await tid(page, 'contower-choice-cancel').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(tid(page, 'work-in-contower-result')).toHaveCount(0);
+  expect(received).toHaveLength(1);
+
+  // Escape closes the chooser only.
+  await button.click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(tid(page, 'task-detail-panel')).toBeVisible();
+  expect(received).toHaveLength(2);
+
+  // Resume the second session: a version 2 follow-up naming it, linked to the request that asked.
+  await button.click();
+  await expect(rows).toHaveCount(choose.candidates.length);
+  const asked = received[2];
+  await rows.nth(1).getByRole('button', { name: 'Resume' }).click();
+  await expect(dialog).toHaveCount(0);
+  const resumed = fixture('result-resumed.json');
+  await expect(tid(page, 'work-in-contower-result')).toHaveAttribute('data-outcome', 'resumed');
+  await expect(tid(page, 'work-in-contower-result')).toContainText(`on ${resumed.host}: lane ${resumed.lane.laneName}`);
+  expect(received).toHaveLength(4);
+  expect(received[3]).toMatchObject({ version: 2, followsRequestId: asked.requestId, choice: { kind: 'resume', sessionId: choose.candidates[1].sessionId } });
+  expect(received[3].requestId).not.toBe(asked.requestId);
+  expect(received[3].ticket).toEqual(asked.ticket);
+
+  // Start fresh from the chooser.
+  followUpWith = 'result-started.json';
+  await button.click();
+  await expect(dialog).toBeVisible();
+  const askedAgain = received[4];
+  await tid(page, 'contower-start-fresh').click();
+  await expect(tid(page, 'work-in-contower-result')).toHaveAttribute('data-outcome', 'started');
+  expect(received).toHaveLength(6);
+  expect(received[5]).toMatchObject({ version: 2, followsRequestId: askedAgain.requestId, choice: { kind: 'start-fresh' } });
+});
+
+test('session-unavailable: explains what is missing and offers Start fresh; Cancel sends nothing', async () => {
+  await startConTower();
+  healthWith = 'health-v2.json';
+  answerWith = 'result-session-unavailable.json';
+  followUpWith = 'result-started.json';
+  app = await launchAppWithUserDataDir(profileWithConTower(), { VERMILIAN_E2E_YT_CONTOWER_FIXTURES: '1' });
+  const page = await app.firstWindow();
+  await openCtw45(page);
+  const button = tid(page, 'work-in-contower-btn');
+  const dialog = page.locator('#contower-session-unavailable-modal');
+  const unavailable = fixture('result-session-unavailable.json');
+
+  await button.click();
+  await expectDialogLayout('contower-session-unavailable', dialog, dialog.getByRole('heading', { name: 'The session cannot be resumed', exact: true }), {
+    Cancel: tid(page, 'contower-choice-cancel'),
+    'Start fresh': tid(page, 'contower-start-fresh'),
+  });
+  await expect(tid(page, 'contower-session-unavailable-message')).toContainText(unavailable.sessionLabel);
+  await expect(tid(page, 'contower-session-unavailable-message')).toContainText(unavailable.host);
+  const pieces = tid(page, 'contower-missing-piece');
+  await expect(pieces).toHaveCount(unavailable.missing.length);
+  for (const [i, m] of unavailable.missing.entries()) {
+    await expect(pieces.nth(i)).toHaveText(m.message);
+    await expect(pieces.nth(i)).toHaveAttribute('data-code', m.code);
+  }
+  await expect(dialog).toContainText('not resumed');
+  await tid(page, 'contower-choice-cancel').click();
+  await expect(dialog).toHaveCount(0);
+  expect(received).toHaveLength(1);
+
+  await button.click();
+  await expect(dialog).toBeVisible();
+  const asked = received[1];
+  await tid(page, 'contower-start-fresh').click();
+  await expect(tid(page, 'work-in-contower-result')).toHaveAttribute('data-outcome', 'started');
+  expect(received).toHaveLength(3);
+  expect(received[2]).toMatchObject({ version: 2, followsRequestId: asked.requestId, choice: { kind: 'start-fresh' } });
+});
+
+test('Jira panel, version 2: the session chooser resumes the picked session, and session-unavailable offers Start fresh', async () => {
+  await startConTower();
+  healthWith = 'health-v2.json';
+  answerWith = 'result-choose-session.json';
+  followUpWith = 'result-resumed.json';
+  app = await launchAppWithUserDataDir(profileWithConTower(), {
+    VERMILIAN_E2E_WORKSPACE_STORAGE: 'per-workspace',
+    VERMILIAN_E2E_JIRA_CLOUD_ID: CLOUD_ID,
+  });
+  const page = await app.firstWindow();
+  await openJiraWorkspace(page, 'ws-e2ejcs131');
+  const button = tid(page, 'work-in-contower-btn');
+  const choose = fixture('result-choose-session.json');
+
+  await button.click();
+  const chooser = page.locator('#contower-choose-session-modal');
+  await expect(chooser).toBeVisible();
+  await tid(page, 'contower-session-resume').first().click();
+  await expect(chooser).toHaveCount(0);
+  await expect(tid(page, 'work-in-contower-result')).toHaveAttribute('data-outcome', 'resumed');
+  expect(received).toHaveLength(2);
+  expect(received[1]).toMatchObject({ version: 2, followsRequestId: received[0].requestId, choice: { kind: 'resume', sessionId: choose.candidates[0].sessionId } });
+  expect(received[1].ticket).toMatchObject({ tracker: 'jira', instance: CLOUD_ID, key: 'DEMO-102' });
+
+  answerWith = 'result-session-unavailable.json';
+  followUpWith = 'result-started.json';
+  await button.click();
+  const explain = page.locator('#contower-session-unavailable-modal');
+  await expect(explain).toBeVisible();
+  await expect(tid(page, 'contower-missing-piece')).toHaveCount(fixture('result-session-unavailable.json').missing.length);
+  // Escape closes the dialog only, and leaves the Jira ticket open.
+  await page.keyboard.press('Escape');
+  await expect(explain).toHaveCount(0);
+  await expect(tid(page, 'jira-issue-detail-panel')).toBeVisible();
+  expect(received).toHaveLength(3);
+  await button.click();
+  await expect(explain).toBeVisible();
+  await tid(page, 'contower-start-fresh').click();
+  await expect(tid(page, 'work-in-contower-result')).toHaveAttribute('data-outcome', 'started');
+  expect(received).toHaveLength(5);
+  expect(received[4].choice).toEqual({ kind: 'start-fresh' });
 });

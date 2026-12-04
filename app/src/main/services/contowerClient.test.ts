@@ -157,8 +157,8 @@ describe('health', () => {
     expect(outcomeOf(await c.work(args()))).toBe('unavailable:not-configured');
   });
 
-  it('is incompatible-version when version 1 is not accepted, and sends no work', async () => {
-    await serve(answer('result-started.json'), { contract: 'vermilian-contower', versions: [2], app: 'contower', appVersion: '9.0.0' });
+  it('is incompatible-version when no version this Vermilian speaks is accepted, and sends no work', async () => {
+    await serve(answer('result-started.json'), { contract: 'vermilian-contower', versions: [3], app: 'contower', appVersion: '9.0.0' });
     expect(outcomeOf(await client().work(args()))).toBe('unavailable:incompatible-version');
     expect(received.map((r) => r.url)).toEqual(['/v1/health']);
   });
@@ -307,6 +307,48 @@ describe('work requests', () => {
     await new Promise<void>((r) => server!.close(() => r()));
     await serve((_r, body, res) => json(res, { ...fixture('result-started.json'), version: 2, requestId: JSON.parse(body).requestId }));
     expect(outcomeOf(await client().work(args()))).toBe('unavailable:bad-response');
+  });
+
+  // VERM-131: version 2 when ConTower lists it.
+  it('sends version 2 to a ConTower that lists it, and passes the version 2 outcomes through', async () => {
+    for (const name of ['result-resumed.json', 'result-choose-session.json', 'result-session-unavailable.json']) {
+      received = [];
+      await serve(answer(name), fixture('health-v2.json'));
+      const out = await client().work(args());
+      expect(out.outcome).toBe(fixture(name).outcome);
+      expect(JSON.parse(received.find((r) => r.url === '/v1/work')!.body).version).toBe(2);
+      await new Promise<void>((r) => server!.close(() => r()));
+    }
+    server = null;
+  });
+
+  it('sends a resume choice in version 2, linked to the request that asked', async () => {
+    await serve(answer('result-resumed.json'), fixture('health-v2.json'));
+    const sessionId = '00000000-0000-4000-8000-0000000000a1';
+    const out = await client().work(
+      args({ requestId: '00000000-0000-4000-8000-000000000002', followsRequestId: REQUEST_ID, choice: { kind: 'resume', sessionId } }),
+    );
+    expect(out.outcome).toBe('resumed');
+    const sent = JSON.parse(received.find((r) => r.url === '/v1/work')!.body);
+    expect(sent).toMatchObject({ version: 2, followsRequestId: REQUEST_ID, choice: { kind: 'resume', sessionId } });
+  });
+
+  it('never sends a resume choice to a version 1 ConTower', async () => {
+    await serve(answer('result-resumed.json'));
+    const out = await client().work(
+      args({ requestId: '00000000-0000-4000-8000-000000000002', followsRequestId: REQUEST_ID, choice: { kind: 'resume', sessionId: '00000000-0000-4000-8000-0000000000a1' } }),
+    );
+    expect(outcomeOf(out)).toBe('unavailable:incompatible-version');
+    expect(received.map((r) => r.url)).toEqual(['/v1/health']);
+  });
+
+  it('is not-sent for a resume choice without a session ID', async () => {
+    await serve(answer('result-resumed.json'), fixture('health-v2.json'));
+    const out = await client().work(
+      args({ requestId: '00000000-0000-4000-8000-000000000002', followsRequestId: REQUEST_ID, choice: { kind: 'resume', sessionId: 'not-a-uuid' } }),
+    );
+    expect(outcomeOf(out)).toBe('not-sent:ticket-identity-incomplete');
+    expect(received).toEqual([]);
   });
 
   it('is bad-response for a malformed, non-JSON or non-200 answer', async () => {
