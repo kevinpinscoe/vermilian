@@ -15,11 +15,26 @@ name: SQLite packaged check
 # The same jobs also inspect each freshly built package for node-tar code
 # (VERM-193, VERM-192): scripts/inspect-package.mjs searches the asar contents,
 # app.asar.unpacked, other resources and any node_modules in the package for
-# node-tar's own string literals, with a positive control, and records which
-# node-gyp (and tar) built native dependencies during `pnpm install` — on macOS
-# that is fs-xattr and macos-alias. Only a small report is uploaded, never the
-# package. No extra job and no extra permission: artifact upload does not use
-# GITHUB_TOKEN.
+# node-tar's own string literals, with a positive control, and records every
+# install-time lifecycle script and node-gyp run.
+#
+# Since VERM-195 that record is also a gate (--require-no-native-build): no
+# platform may build anything natively during `pnpm install`, so node-gyp never
+# downloads and unpacks the Node headers with node-tar. Until then macOS built
+# fs-xattr and macos-alias for the dmg maker. The gate only means something on
+# an install that could not reuse an earlier build, so this workflow restores
+# no dependency cache (no `cache: pnpm`) and installs with pnpm's side-effects
+# cache off.
+#
+# On macOS the job also makes the release ZIP from the packaged app and checks
+# it with scripts/inspect-macos-zip.mjs: extracted with ditto and with unzip,
+# the app must match the packaged one file for file (modes, symlinks, content),
+# with the same Info.plist identity, code-signature state and Gatekeeper
+# assessment, and the same identity as the app in the previous release's .dmg.
+#
+# Only small reports are uploaded, never a package. No extra job and no extra
+# permission: artifact upload does not use GITHUB_TOKEN, and the previous
+# release's .dmg is a public download checked against its checksums.txt.
 
 on:
   workflow_dispatch:
@@ -30,6 +45,7 @@ on:
       - app/pnpm-lock.yaml
       - app/pnpm-workspace.yaml
       - app/scripts/inspect-package.mjs
+      - app/scripts/inspect-macos-zip.mjs
       - app/forge.config.ts
       - app/vite.main.config.ts
       - app/src/main.ts
@@ -63,25 +79,57 @@ jobs:
         with:
           version: 11.5.0
 
+      # No `cache: pnpm` here, deliberately (VERM-195): a restored store can
+      # carry already-built native modules and hide an install-time build.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.15.0
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
 
-      # tee keeps the install output for the native-build check below; the
+      # tee keeps the install output for the native-build gate below; the
       # default bash shell runs with pipefail, so a failed install still fails.
-      - run: pnpm install --frozen-lockfile 2>&1 | tee "$RUNNER_TEMP/pnpm-install.log"
+      # The side-effects cache is off so pnpm cannot reuse a build from its store.
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false 2>&1 | tee "$RUNNER_TEMP/pnpm-install.log"
 
       - name: Package
         run: pnpm package
 
-      - name: Inspect the package for node-tar code (VERM-193)
+      - name: Inspect the package for node-tar code and native builds (VERM-193, VERM-195)
         run: |
           set +e
-          node scripts/inspect-package.mjs --out "$RUNNER_TEMP/package-inspection" --install-log "$RUNNER_TEMP/pnpm-install.log"
+          node scripts/inspect-package.mjs --out "$RUNNER_TEMP/package-inspection" --install-log "$RUNNER_TEMP/pnpm-install.log" --require-no-native-build
           rc=$?
           cat "$RUNNER_TEMP/package-inspection/package-inspection.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          exit $rc
+
+      # macOS ships a ZIP of Vermilian.app (VERM-195). Make it from the package
+      # above with the same maker the release uses, then check what users and
+      # Homebrew get when they unpack it.
+      - name: Make the macOS ZIP
+        if: runner.os == 'macOS'
+        run: pnpm exec electron-forge make --from-package --platform darwin --arch "$(node -p process.arch)"
+
+      - name: Fetch the previous release's .dmg for the upgrade check
+        if: runner.os == 'macOS'
+        env:
+          REF_TAG: v1.9.0
+          REF_DMG: Vermilian-1.9.0-arm64.dmg
+        run: |
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${REF_TAG}"
+          mkdir -p "$RUNNER_TEMP/ref"
+          cd "$RUNNER_TEMP/ref"
+          curl -fsSL -o "$REF_DMG" "$base/$REF_DMG"
+          curl -fsSL -o checksums.txt "$base/checksums.txt"
+          grep -F "  $REF_DMG" checksums.txt | shasum -a 256 -c -
+
+      - name: Inspect the macOS ZIP (VERM-195)
+        if: runner.os == 'macOS'
+        run: |
+          set +e
+          zip=$(ls out/make/zip/darwin/*/Vermilian-darwin-*.zip)
+          app=$(ls -d out/Vermilian-darwin-*/Vermilian.app)
+          node scripts/inspect-macos-zip.mjs --zip "$zip" --app "$app" --out "$RUNNER_TEMP/package-inspection" --reference-dmg "$RUNNER_TEMP/ref/Vermilian-1.9.0-arm64.dmg"
+          rc=$?
+          cat "$RUNNER_TEMP/package-inspection/macos-zip-inspection.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
           exit $rc
 
       - name: Upload the inspection report

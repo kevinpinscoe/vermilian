@@ -1,7 +1,6 @@
 import type { ForgeConfig } from '@electron-forge/shared-types';
 import { MakerSquirrel } from '@electron-forge/maker-squirrel';
 import { MakerZIP } from '@electron-forge/maker-zip';
-import { MakerDMG } from '@electron-forge/maker-dmg';
 import { MakerAppImage } from '@reforged/maker-appimage';
 import { PublisherGitHub } from '@electron-forge/publisher-github';
 import { VitePlugin } from '@electron-forge/plugin-vite';
@@ -19,9 +18,14 @@ const config: ForgeConfig = {
     // Windows: Squirrel auto-installer (.exe) for direct download,
     // plus a portable .zip consumed by the Scoop manifest.
     new MakerSquirrel({}),
-    new MakerZIP({}, ['win32']),
-    // macOS: .dmg disk image — the installer, served direct and via Homebrew Cask.
-    new MakerDMG({ icon: './build/icon.icns' }, ['darwin']),
+    // macOS: a .zip holding Vermilian.app, served direct and via the Homebrew
+    // Cask (VERM-195). It replaced the .dmg: the dmg maker (appdmg) needed two
+    // native modules, fs-xattr and macos-alias, whose install-time node-gyp
+    // builds downloaded and unpacked the Node headers with node-tar. The zip
+    // maker calls the system `zip`, keeps symlinks and file modes, and builds
+    // nothing natively. Do not bring back a maker with native dependencies
+    // without a security review (RUNBOOK.md, Dependency maintenance).
+    new MakerZIP({}, ['win32', 'darwin']),
     // Linux: AppImage only — one self-contained file, every distro, no repo index.
     new MakerAppImage(
       {

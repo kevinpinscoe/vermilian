@@ -113,12 +113,18 @@ brew uninstall --cask vermilian           # remove
 
 The tap + Cask in one line also works: `brew install --cask kevinpinscoe/tap/vermilian`.
 
-Prefer a manual install? Download the Apple Silicon (arm64) `.dmg` from the release and
-drag **Vermilian** to Applications. (Intel Macs are not yet served — see [Target platforms](#target-platforms).)
+Prefer a manual install? Download the Apple Silicon (arm64) `Vermilian-darwin-arm64-<version>.zip`
+from the release, open it (Finder unpacks it to **Vermilian.app**), and drag **Vermilian.app** to
+Applications. To update, replace it the same way; your settings, credentials and local data stay
+where they are. (Intel Macs are not yet served — see [Target platforms](#target-platforms).)
+
+Releases up to v1.9.0 shipped a `.dmg` instead. A copy installed from one updates in place from
+the ZIP or the Cask. The `.zip` replaced the `.dmg` because the tool that built disk images
+needed native modules compiled at install time (VERM-195).
 
 > **Unsigned build:** Vermilian is not yet notarized with an Apple Developer ID, so Gatekeeper
 > reports that the app "cannot be opened" or "is damaged." The Homebrew Cask clears the quarantine
-> flag for you automatically. For the manual `.dmg`, run this once after dragging it in:
+> flag for you automatically. For a manual install, run this once after dragging it in:
 >
 > ```bash
 > xattr -dr com.apple.quarantine /Applications/Vermilian.app
@@ -153,7 +159,7 @@ against its spec and shipping as of v1.0.0 (see [Status](#status)):
 - **Layered credential sources** — read your YouTrack token from a shell command (e.g. a secrets
   manager), a file path, the OS keyring, or [OpenBao](RUNBOOK.md#openbao-credential-storage-verm-64),
   configured separately for each workspace.
-- **Cross-platform desktop** — Linux (x86_64 AppImage), macOS (Apple Silicon `.dmg`), and Windows.
+- **Cross-platform desktop** — Linux (x86_64 AppImage), macOS (Apple Silicon `.zip`), and Windows.
   Intel macOS and Raspberry Pi / arm64 Linux can be built from source (see
   [Target platforms](#target-platforms)).
 - **Workspace Runways** (new in v1.7.0) — each workspace keeps its own ordered list of tickets, numbered Runway #1, #2, #3…, with section
@@ -236,9 +242,9 @@ in the [spec](spec/features/workspace-runway.md); step-by-step help is in the
 | Platform | Artifact | Architecture | v1.0.0 |
 | --- | --- | --- | --- |
 | Linux (Fedora / Ubuntu) | AppImage | x86_64 | published |
-| macOS (Apple Silicon) | `.dmg` | arm64 | published |
+| macOS (Apple Silicon) | `.zip` of `Vermilian.app` | arm64 | published |
 | Windows 11 | Squirrel installer + Scoop | x86_64 | published |
-| macOS (Intel) | `.dmg` | x86_64 | build from source |
+| macOS (Intel) | `.zip` of `Vermilian.app` | x86_64 | build from source |
 | Raspberry Pi OS | AppImage | arm64 (64-bit only) | build from source |
 
 CI currently publishes Linux x86_64, macOS arm64, and Windows x86_64. The other two
@@ -249,7 +255,7 @@ cd app
 mise install && corepack enable pnpm
 pnpm install
 pnpm make
-# Intel Mac  → app/out/make/Vermilian-<ver>-x64.dmg
+# Intel Mac  → app/out/make/zip/darwin/x64/Vermilian-darwin-x64-<ver>.zip
 # 64-bit Pi  → app/out/make/AppImage/x64/Vermilian-<ver>-arm64.AppImage
 ```
 
@@ -422,7 +428,7 @@ packagerConfig: {
   icon: './build/icon',   // no extension — forge picks the right format per platform
 },
 // ...
-new MakerDMG({ icon: './build/icon.icns' }, ['darwin']),
+new MakerZIP({}, ['win32', 'darwin']),   // macOS uses the app icon from packagerConfig
 new MakerAppImage({ options: { icon: './build/icon.png' } }, ['linux']),
 ```
 
