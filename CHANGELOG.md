@@ -18,16 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ticket panels can show the new results (VERM-131). An answer in a different version from the
   request is now reported as a bad response.
 
-### Security
-
-- **tar raised to 7.5.24 in the build toolchain** (VERM-193), fixing Dependabot alert 117
-  (GHSA-ph3c-p786-j4rp). tar is reached only through node-gyp in the Electron Forge toolchain and is
-  not part of the packaged app. Its other 13 open alerts are fixed only in tar 8, which node-gyp
-  cannot use yet; they stay open as an accepted, tracked risk (VERM-192, VERM-194).
-- **Each platform's package is checked for node-tar code in CI** (VERM-193). The SQLite packaged
-  check now also inspects every freshly built package (Linux x64 and arm64, macOS, Windows) and
-  uploads a small report, including which node-gyp built native dependencies during install.
-
 ### Fixed
 
 - **Two intermittent end-to-end test failures on first launch** (VERM-191). On first launch the
@@ -74,6 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   layout shown now stays until the save ends. If that first save is refused, the layout also stays,
   and the rail says it could not be saved and offers **Retry**. A ticket opened or a project chosen
   before the active workspace is known also stays.
+
+### Security
+
+- **tar raised to 7.5.24 in the build toolchain** (VERM-193), fixing Dependabot alert 117
+  (GHSA-ph3c-p786-j4rp). tar is reached only through node-gyp in the Electron Forge toolchain and is
+  not part of the packaged app. Its other 13 open alerts are fixed only in tar 8, which node-gyp
+  cannot use yet; they stay open as an accepted, tracked risk (VERM-192, VERM-194).
+- **Each platform's package is checked for node-tar code in CI** (VERM-193). The SQLite packaged
+  check now also inspects every freshly built package (Linux x64 and arm64, macOS, Windows) and
+  uploads a small report, including which node-gyp built native dependencies during install.
 
 ## [1.9.0] - 2026-12-02
 
