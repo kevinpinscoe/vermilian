@@ -11,6 +11,15 @@ name: SQLite packaged check
 # It runs on demand, and on pull requests that touch the things that could
 # break it: dependencies (Electron decides the bundled Node), build config,
 # the main entry, or the self-test itself.
+#
+# The same jobs also inspect each freshly built package for node-tar code
+# (VERM-193, VERM-192): scripts/inspect-package.mjs searches the asar contents,
+# app.asar.unpacked, other resources and any node_modules in the package for
+# node-tar's own string literals, with a positive control, and records which
+# node-gyp (and tar) built native dependencies during `pnpm install` — on macOS
+# that is fs-xattr and macos-alias. Only a small report is uploaded, never the
+# package. No extra job and no extra permission: artifact upload does not use
+# GITHUB_TOKEN.
 
 on:
   workflow_dispatch:
@@ -19,6 +28,8 @@ on:
     paths:
       - app/package.json
       - app/pnpm-lock.yaml
+      - app/pnpm-workspace.yaml
+      - app/scripts/inspect-package.mjs
       - app/forge.config.ts
       - app/vite.main.config.ts
       - app/src/main.ts
@@ -58,10 +69,29 @@ jobs:
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
 
-      - run: pnpm install --frozen-lockfile
+      # tee keeps the install output for the native-build check below; the
+      # default bash shell runs with pipefail, so a failed install still fails.
+      - run: pnpm install --frozen-lockfile 2>&1 | tee "$RUNNER_TEMP/pnpm-install.log"
 
       - name: Package
         run: pnpm package
+
+      - name: Inspect the package for node-tar code (VERM-193)
+        run: |
+          set +e
+          node scripts/inspect-package.mjs --out "$RUNNER_TEMP/package-inspection" --install-log "$RUNNER_TEMP/pnpm-install.log"
+          rc=$?
+          cat "$RUNNER_TEMP/package-inspection/package-inspection.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null
+          exit $rc
+
+      - name: Upload the inspection report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: package-inspection-${{ matrix.os }}
+          path: ${{ runner.temp }}/package-inspection
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Run the self-test in the packaged app
         env:
