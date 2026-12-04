@@ -65,6 +65,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
         case 'remote-newer':
           showToast('warning', 'Configuration was updated on another machine — changes merged.');
           break;
+        case 'article-unverified':
         case 'storage-blocked':
           if (blockedToastId !== null) dismissToast(blockedToastId);
           blockedToastId = showToast('negative', status.message, 8000);

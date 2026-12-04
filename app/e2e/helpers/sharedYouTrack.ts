@@ -57,7 +57,7 @@ export async function startSharedYouTrack(): Promise<SharedYouTrack> {
         if (!a) return send({ error: 'Not Found' }, 404);
         if (method === 'POST') { a.content = (JSON.parse(body) as { content: string }).content; a.updated = ++clock; writes.push(a.summary); }
         if (method === 'DELETE') articles.delete(id);
-        return send(a);
+        return send({ ...a, project: { shortName: 'VERM' } });
       }
       if (u.pathname === '/api/articles') return send([...articles.values()]);
       return send([]);

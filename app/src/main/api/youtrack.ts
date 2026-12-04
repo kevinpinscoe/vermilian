@@ -805,24 +805,6 @@ export interface VermilianArticle {
   summary?: string;
 }
 
-export async function findVermilianArticle(
-  url: string,
-  token: string,
-): Promise<VermilianArticle | null> {
-  try {
-    // Fetch up to 500 articles; filter client-side by summary.
-    const articles = await request<RawArticle[]>(
-      url,
-      token,
-      `/api/articles?fields=${ARTICLE_FIELDS}&$top=500`,
-    );
-    const match = articles.find((a) => a.summary === CONFIG_ARTICLE_SUMMARY);
-    return match ? { id: match.id, content: match.content ?? '{}', updated: match.updated ?? 0 } : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function createVermilianArticle(
   url: string,
   token: string,
@@ -899,14 +881,19 @@ export async function getVermilianArticle(
  * confirmed, not assumed (the import's cleanup, VERM-104).
  */
 export type ArticleLookupResult =
-  | { state: 'found'; article: { id: string; summary: string; content: string; updated: number } }
+  | { state: 'found'; article: { id: string; summary: string; content: string; updated: number; projectShortName: string } }
   | { state: 'absent' }
   | { state: 'failed'; message: string };
 
 export async function lookupVermilianArticle(url: string, token: string, articleId: string): Promise<ArticleLookupResult> {
   try {
-    const r = await request<RawArticle>(url, token, `/api/articles/${encodeURIComponent(articleId)}?fields=${ARTICLE_FIELDS}`);
-    return { state: 'found', article: { id: r.id, summary: r.summary ?? '', content: r.content ?? '', updated: r.updated ?? 0 } };
+    const r = await request<RawArticle & { project?: { shortName?: string } }>(
+      url, token, `/api/articles/${encodeURIComponent(articleId)}?fields=${ARTICLE_FIELDS},project(shortName)`,
+    );
+    return {
+      state: 'found',
+      article: { id: r.id, summary: r.summary ?? '', content: r.content ?? '', updated: r.updated ?? 0, projectShortName: r.project?.shortName ?? '' },
+    };
   } catch (err) {
     const e = err as { status?: unknown; message?: unknown } | null;
     if (e?.status === 404) return { state: 'absent' };

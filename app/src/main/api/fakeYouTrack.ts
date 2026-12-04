@@ -848,10 +848,6 @@ export function setStandupDelayForTests(ms: number, project?: string): void {
 
 // ─── _vermilian-config Article (in-memory) ──────────────────────────────────────
 
-export async function findVermilianArticle(_url: string, _token: string): Promise<VermilianArticle | null> {
-  return article ? { id: article.id, content: article.content, updated: article.updated } : null;
-}
-
 export async function createVermilianArticle(
   _url: string, _token: string, content: string,
 ): Promise<VermilianArticle | null> {
@@ -1004,7 +1000,14 @@ export async function createWorkspaceArticle(
 
 export async function lookupVermilianArticle(_url: string, _token: string, articleId: string): Promise<ArticleLookupResult> {
   const ws = wsArticles.get(articleId);
-  return ws ? { state: 'found', article: { ...ws } } : { state: 'absent' };
+  if (ws) return { state: 'found', article: { ...ws, projectShortName: 'VERM' } };
+  // A relaunch starts this fake empty, but a server keeps its articles: the one
+  // created by an earlier launch of the profile is still there (VERM-167).
+  if (!article && articleId === 'e2e-article') {
+    article = { id: articleId, content: '{"version":1,"workspaces":[],"activeWorkspaceId":"","boards":{},"dismissals":{}}', updated: nextUpdated() };
+  }
+  if (article?.id === articleId) return { state: 'found', article: { ...article, summary: '_vermilian-config', projectShortName: 'VERM' } };
+  return { state: 'absent' };
 }
 
 export async function deleteVermilianArticle(_url: string, _token: string, articleId: string): Promise<boolean> {

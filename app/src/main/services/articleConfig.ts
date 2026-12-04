@@ -8,7 +8,6 @@ import path from 'node:path';
 import type { ArticleFullConfig, BoardConfig, Dismissals, NotThisWeekDismissal } from '../../shared/boardConfig';
 import {
   emptyArticleConfig,
-  ARTICLE_CONFIG_VERSION,
   defaultBoardConfig,
   dismissalKey,
 } from '../../shared/boardConfig';
@@ -19,8 +18,13 @@ import {
 } from '../../shared/articleCodec';
 import type { VermilianConfig } from '../../shared/workspace';
 import type { ConfigSyncStatus } from '../../shared/ipc';
+import { CONFIG_ARTICLE_TITLE } from '../../shared/workspaceMigration';
+import { configFormat, normaliseServerUrl, parseConfigArticleIdentity, type ConfigArticleIdentity } from '../../shared/configArticle';
 import { youtrack as yt } from '../api/client';
-import type { VermilianArticle } from '../api/youtrack';
+import { writeFileAtomic } from './atomicFile';
+
+// Vermilian creates its articles in this project only (api/youtrack.ts).
+const ARTICLE_PROJECT = 'VERM';
 
 // ─── Status notifier (set by ipc.ts to broadcast to renderer windows) ─────────
 
@@ -45,22 +49,103 @@ export function setWriteGuard(fn: LegacyWriteGuard): void {
   writeGuard = fn;
 }
 
-// ─── Persistent article ID cache ─────────────────────────────────────────────
+// ─── Which article it is (VERM-167) ──────────────────────────────────────────
+// An article is _vermilian-config only when its server, id, project, title and
+// format all say so. The identity is remembered per server, as a starting point
+// only: the article itself is read and checked again before every write.
 
-function articleIdFile(): string {
+function identityFile(): string {
+  return path.join(app.getPath('userData'), 'article-config-identity.json');
+}
+
+// Before VERM-167: an id alone, for whichever server was configured then. It
+// never selects an article any more; see discover().
+function legacyIdFile(): string {
   return path.join(app.getPath('userData'), 'article-config-id.txt');
 }
 
-async function loadCachedArticleId(): Promise<string | null> {
+async function rememberedIdentity(serverUrl: string): Promise<ConfigArticleIdentity | null> {
+  const raw = await fs.readFile(identityFile(), 'utf8').catch(() => '');
+  const identity = parseConfigArticleIdentity(raw);
+  return identity?.serverUrl === serverUrl ? identity : null;
+}
+
+// Best effort: without it the article is searched for again next time.
+async function rememberIdentity(serverUrl: string, articleId: string): Promise<void> {
+  const identity: ConfigArticleIdentity = { schema: 1, serverUrl, articleId, project: ARTICLE_PROJECT, title: CONFIG_ARTICLE_TITLE };
   try {
-    return (await fs.readFile(articleIdFile(), 'utf-8')).trim() || null;
-  } catch {
-    return null;
+    const text = JSON.stringify(identity, null, 2);
+    if ((await fs.readFile(identityFile(), 'utf8').catch(() => '')) !== text) await writeFileAtomic(identityFile(), text);
+    await fs.rm(legacyIdFile(), { force: true });
+  } catch (e) {
+    console.warn(`[vermilian] the configuration article's identity was not stored (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
   }
 }
 
-async function saveCachedArticleId(id: string): Promise<void> {
-  await fs.writeFile(articleIdFile(), id, 'utf-8');
+type Resolved =
+  | { kind: 'article'; article: { id: string; content: string; updated: number } }
+  | { kind: 'none' } // certainly none on this server: it may be created
+  | { kind: 'unavailable'; message: string } // could not be checked; try again later
+  | { kind: 'refused'; message: string } // needs the user
+  | { kind: 'too-new'; version: number };
+
+const NOTHING_WRITTEN = 'Nothing was written to YouTrack.';
+
+/** Reads and checks the configuration article. Never guesses between two. */
+async function resolveArticle(url: string, token: string, serverUrl: string): Promise<Resolved> {
+  const known = articleId ?? (await rememberedIdentity(serverUrl))?.articleId ?? null;
+  if (known) {
+    const r = await yt.lookupVermilianArticle(url, token, known);
+    if (r.state === 'failed') return { kind: 'unavailable', message: r.message };
+    if (r.state === 'found' && r.article.summary === CONFIG_ARTICLE_TITLE && r.article.projectShortName === ARTICLE_PROJECT) {
+      return checkedFormat(r.article);
+    }
+    // Deleted, renamed, moved, or never it: look for the real one.
+  }
+  const found = await discover(url, token);
+  if (found.kind === 'none' && known) {
+    return {
+      kind: 'refused',
+      message: `The configuration article ${CONFIG_ARTICLE_TITLE} used before can no longer be found in project ${ARTICLE_PROJECT}. ${NOTHING_WRITTEN} `
+        + 'Check your access and whether it was renamed, moved or deleted. Force resync in Settings creates a new one if it is really gone.',
+    };
+  }
+  return found;
+}
+
+function checkedFormat(article: { id: string; content: string; updated: number }): Resolved {
+  const format = configFormat(article.content);
+  if (format === 'ok') return { kind: 'article', article };
+  if (format !== 'not-config') return { kind: 'too-new', version: format.tooNew };
+  return {
+    kind: 'refused',
+    message: `The content of the YouTrack article ${CONFIG_ARTICLE_TITLE} is not a Vermilian configuration. ${NOTHING_WRITTEN} Restore it from the article's history.`,
+  };
+}
+
+async function discover(url: string, token: string): Promise<Resolved> {
+  const listed = await yt.listMigrationSourceArticles(url, token);
+  if (!listed.ok) return { kind: 'unavailable', message: 'the articles could not be listed' };
+  const matches = listed.articles.filter((a) => a.summary === CONFIG_ARTICLE_TITLE);
+  if (matches.length > 1) {
+    return {
+      kind: 'refused',
+      message: `${matches.length} articles in project ${ARTICLE_PROJECT} are named ${CONFIG_ARTICLE_TITLE} (${matches.map((a) => a.idReadable ?? a.id).join(', ')}). `
+        + `${NOTHING_WRITTEN} Rename or delete all but the right one.`,
+    };
+  }
+  if (matches.length === 1) return checkedFormat(matches[0]);
+  // None. An id remembered before VERM-167 is asked one thing only: whether it
+  // is the configuration article, outside its project, so as not to make a second.
+  const old = (await fs.readFile(legacyIdFile(), 'utf8').catch(() => '')).trim();
+  if (old) {
+    const r = await yt.lookupVermilianArticle(url, token, old);
+    if (r.state === 'failed') return { kind: 'unavailable', message: r.message };
+    if (r.state === 'found' && r.article.summary === CONFIG_ARTICLE_TITLE) {
+      return { kind: 'refused', message: `The article ${CONFIG_ARTICLE_TITLE} is not in project ${ARTICLE_PROJECT}. ${NOTHING_WRITTEN} Move it back to that project.` };
+    }
+  }
+  return { kind: 'none' };
 }
 
 // ─── Module-level state (singleton in main process) ──────────────────────────
@@ -69,7 +154,44 @@ let cache: ArticleFullConfig | null = null;
 let articleId: string | null = null;
 let lastReadUpdated = 0;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-let loadPromise: Promise<void> | null = null;
+let loading: { server: string; promise: Promise<void> } | null = null;
+// The server everything above was read from. Nothing of one server's is ever
+// sent to another (VERM-167). `serverEpoch` lets work that awaited notice.
+let server: string | null = null;
+let serverEpoch = 0;
+
+/**
+ * The configured server. When it changed, what was read from the old one is
+ * dropped, unsaved edits included: they are that server's, never this one's.
+ */
+export function bindServer(url: string): void {
+  const next = normaliseServerUrl(url);
+  if (!next || next === server) return;
+  const changed = server !== null;
+  server = next;
+  if (!changed) return;
+  if (hasUnsavedEdits()) {
+    notify({ kind: 'article-unverified', message: 'A configuration change made on the previous YouTrack server had not been saved there. It was not sent to the new server.' });
+  }
+  dropServerState();
+}
+
+function dropServerState(): void {
+  serverEpoch++;
+  cache = null;
+  articleId = null;
+  lastReadUpdated = 0;
+  savedRevision = revision;
+  if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  retryDelay = 0;
+  writeHadFailure = false;
+}
+
+function report(r: Resolved): void {
+  if (r.kind === 'refused') notify({ kind: 'article-unverified', message: r.message });
+  if (r.kind === 'too-new') notify({ kind: 'version-too-high', version: r.version });
+}
 
 // Write-failure backoff state. A failed remote write retries with exponential
 // backoff (2s → 30s cap) until it succeeds; the renderer is told once on the
@@ -115,54 +237,52 @@ export function isFrozenForActivation(): boolean {
 // ─── Load ─────────────────────────────────────────────────────────────────────
 
 export async function load(url: string, token: string): Promise<void> {
-  if (loadPromise) { await loadPromise; return; }
-  loadPromise = _load(url, token).finally(() => { loadPromise = null; });
-  await loadPromise;
+  const target = normaliseServerUrl(url);
+  if (!target || !token) return;
+  bindServer(url);
+  if (loading?.server !== target) {
+    const promise = _load(url, token, target).finally(() => {
+      if (loading?.promise === promise) loading = null;
+    });
+    loading = { server: target, promise };
+  }
+  await loading.promise;
 }
 
-async function _load(url: string, token: string): Promise<void> {
-  if (!url || !token) return;
+async function _load(url: string, token: string, target: string): Promise<void> {
+  const epoch = serverEpoch;
+  let found = await resolveArticle(url, token, target);
+  if (epoch !== serverEpoch) return; // the server changed meanwhile
 
-  // Try cached ID first — avoids listing all articles on every startup.
-  articleId = await loadCachedArticleId();
-
-  let article: VermilianArticle | null = null;
-
-  if (articleId) {
-    article = await yt.getVermilianArticle(url, token, articleId);
-    if (!article) {
-      // Article was deleted or ID is stale; clear and re-search.
-      articleId = null;
-    }
-  }
-
-  if (!article) {
-    article = await yt.findVermilianArticle(url, token);
-  }
-
-  if (!article && (await writeGuard()).allowed) {
+  if (found.kind === 'none') {
     // First run — create the Article (never once per-workspace storage is in play).
-    article = await yt.createVermilianArticle(url, token, serialiseArticleConfig(emptyArticleConfig()));
+    if (!(await writeGuard()).allowed || epoch !== serverEpoch) return;
+    const created = await yt.createVermilianArticle(url, token, serialiseArticleConfig(emptyArticleConfig()));
+    if (!created || epoch !== serverEpoch) return;
+    found = { kind: 'article', article: created };
   }
-
-  if (!article) return; // YouTrack Articles API unavailable — run with local cache only
-
-  articleId = article.id;
-  lastReadUpdated = article.updated;
-  await saveCachedArticleId(articleId);
-
-  const parsed = parseArticleConfig(article.content);
-
-  // Version guard
-  if (parsed.version > ARTICLE_CONFIG_VERSION) {
-    // Refuse to cache a config newer than this client understands, and tell the
-    // renderer so it can warn the user. (Caller also receives the throw.)
+  // With per-workspace storage this article is not used, so its state is not news.
+  if (found.kind !== 'refused' || (await writeGuard()).allowed) report(found);
+  if (epoch !== serverEpoch) return;
+  if (found.kind === 'too-new') {
+    // Refuse to cache a config newer than this client understands.
     cache = null;
-    notify({ kind: 'version-too-high', version: parsed.version });
-    throw new Error(`CONFIG_VERSION_TOO_HIGH:${parsed.version}`);
+    throw new Error(`CONFIG_VERSION_TOO_HIGH:${found.version}`);
   }
+  if (found.kind !== 'article') return; // unavailable or refused — run with local cache only
 
-  cache = parsed;
+  articleId = found.article.id;
+  lastReadUpdated = found.article.updated;
+  await rememberIdentity(target, articleId);
+  if (epoch !== serverEpoch) return;
+
+  // An edit made while this was loading is not in the article: keep it.
+  const read = parseArticleConfig(found.article.content);
+  if (cache && hasUnsavedEdits()) {
+    cache = mergeRemoteConfig(read, cache);
+    return;
+  }
+  cache = read;
   savedRevision = revision; // what was just read is what YouTrack holds
 }
 
@@ -197,6 +317,7 @@ export function getDismissals(): Dismissals {
 // what let one machine's pre-rebuild project ids get echoed back through a
 // later save and clobber the shared Article — see RUNBOOK.md.
 export async function waitForLoad(url: string, token: string, timeoutMs = 5000): Promise<void> {
+  bindServer(url);
   if (cache) return;
   await Promise.race([
     load(url, token),
@@ -208,10 +329,11 @@ export async function waitForLoad(url: string, token: string, timeoutMs = 5000):
 // Used by the "Force resync from server" Settings action to recover from a
 // corrupted Article without requiring manual API surgery.
 export async function forceReload(url: string, token: string): Promise<VermilianConfig | null> {
-  cache = null;
-  articleId = null;
-  lastReadUpdated = 0;
-  savedRevision = revision; // local edits are discarded on purpose
+  bindServer(url);
+  dropServerState(); // local edits are discarded on purpose
+  loading = null;
+  // The user asked to start over, so the article may be found, or made, anew.
+  await fs.rm(identityFile(), { force: true });
   await load(url, token);
   return getWorkspaceConfig();
 }
@@ -301,7 +423,17 @@ async function doWrite(url: string, token: string): Promise<WriteOutcome> {
   if (!hasUnsavedEdits()) return { kind: 'clean' };
   if (!cache || !url || !token) return { kind: 'failed', message: 'YouTrack is not configured, so the configuration could not be saved.' };
 
+  const target = normaliseServerUrl(url);
+  if (server === null) bindServer(url);
+  if (!target || target !== server) {
+    // The edits belong to another server; bindServer() decides about them.
+    return { kind: 'failed', message: 'The YouTrack server changed, so the configuration was not saved to it.' };
+  }
+  const epoch = serverEpoch;
+  const moved: WriteOutcome = { kind: 'failed', message: 'The YouTrack server changed during the save.' };
+
   const guard = await writeGuard();
+  if (epoch !== serverEpoch) return moved;
   if (!guard.allowed) {
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     retryDelay = 0;
@@ -309,40 +441,55 @@ async function doWrite(url: string, token: string): Promise<WriteOutcome> {
     return { kind: 'blocked', message: guard.message };
   }
 
-  // The newest edit this write carries; edits made while it runs stay unsaved.
-  const writing = revision;
+  // Which article this is, checked against YouTrack now (VERM-167).
+  const found = await resolveArticle(url, token, target);
+  if (epoch !== serverEpoch) return moved;
+  if (found.kind === 'refused' || found.kind === 'too-new') {
+    // Not retried by itself: the user has to act. The edit stays, and the next
+    // save, or quitting, tries again.
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    retryDelay = 0;
+    report(found);
+    return { kind: 'blocked', message: found.kind === 'refused' ? found.message : 'The configuration in YouTrack was written by a newer Vermilian.' };
+  }
+  if (found.kind === 'unavailable') {
+    scheduleRetry(url, token);
+    return { kind: 'failed', message: `The configuration article could not be checked (${found.message}).` };
+  }
 
-  // Stale-write check: if the Article was updated by another machine, refetch.
-  if (articleId) {
-    const current = await yt.getVermilianArticle(url, token, articleId);
-    if (current && current.updated > lastReadUpdated) {
-      // Another machine wrote; merge theirs as base, overlay our boards.
-      const remote = parseArticleConfig(current.content);
-      cache = mergeRemoteConfig(remote, cache);
-      lastReadUpdated = current.updated;
-      notify({ kind: 'remote-newer' });
-    }
+  // Edits made while this write runs stay unsaved.
+  const writing = revision;
+  if (!cache) return { kind: 'clean' };
+
+  if (found.kind === 'article' && (found.article.id !== articleId || found.article.updated > lastReadUpdated)) {
+    // Another machine wrote; merge theirs as base, overlay our boards.
+    cache = mergeRemoteConfig(parseArticleConfig(found.article.content), cache);
+    articleId = found.article.id;
+    lastReadUpdated = found.article.updated;
+    notify({ kind: 'remote-newer' });
   }
 
   const content = serialiseArticleConfig(cache);
 
   let written: { id: string; updated: number } | null = null;
-  if (articleId) {
-    const result = await yt.updateVermilianArticle(url, token, articleId, content);
-    if (result) written = { id: articleId, updated: result.updated };
+  if (found.kind === 'article') {
+    const result = await yt.updateVermilianArticle(url, token, found.article.id, content);
+    if (result) written = { id: found.article.id, updated: result.updated };
   } else {
     const created = await yt.createVermilianArticle(url, token, content);
-    if (created) {
-      articleId = created.id;
-      await saveCachedArticleId(articleId);
-      written = { id: created.id, updated: created.updated };
-    }
+    if (created) written = { id: created.id, updated: created.updated };
+  }
+  if (epoch !== serverEpoch) return moved;
+  if (written) {
+    articleId = written.id;
+    await rememberIdentity(target, written.id);
   }
 
   // Positive confirmation: read it back and compare.
   let verified = false;
   if (written) {
     const back = await yt.getVermilianArticle(url, token, written.id);
+    if (epoch !== serverEpoch) return moved;
     verified = !!back && sameContent(back.content, content);
     if (back) lastReadUpdated = back.updated;
   }
@@ -439,6 +586,9 @@ export async function flush(url: string, token: string): Promise<void> {
 
 // Test-only: back to a fresh module state.
 export function resetForTests(): void {
+  server = null;
+  serverEpoch++;
+  loading = null;
   cache = null;
   articleId = null;
   lastReadUpdated = 0;

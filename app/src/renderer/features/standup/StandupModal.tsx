@@ -165,7 +165,7 @@ export function StandupModal({
       folder: dailyNotesFolder,
       dateStr: isoDate(now),
       timeStr: isoTime(now),
-    });
+    }).catch(() => ({ ok: false as const, error: 'The stand-up was not saved.' }));
     setSaving(false);
     if (!result.ok) {
       showToast('negative', result.error ?? 'Failed to save report.', 5000);

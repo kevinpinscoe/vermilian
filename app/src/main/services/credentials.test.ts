@@ -42,6 +42,12 @@ vi.mock('node:fs', () => {
   };
 });
 
+// The real one is exercised on a disk in credentialFiles.test.ts.
+vi.mock('./atomicFile', () => ({
+  writeFileAtomic: vi.fn(async (p: string, d: Buffer) => void files.set(p, Buffer.from(d))),
+  removeFile: vi.fn(async (p: string) => void files.delete(p)),
+}));
+
 vi.mock('node:child_process', () => ({
   // promisify(exec) — fail every command.
   exec: (_cmd: string, _opts: unknown, cb: (e: Error | null, r?: unknown) => void) => cb(new Error('exit 1')),

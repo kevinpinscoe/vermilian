@@ -50,7 +50,6 @@ import {
   type GetWorkspaceJiraIssueDetailArgs,
   type SearchWorkspaceJiraIssuesArgs,
 } from './shared/ipc';
-import type { AppConfig } from './shared/config';
 import type { QuitChoice, UnsavedQuitRequest, UnsavedState } from './shared/quitGuard';
 import type { JiraProfile } from './shared/jiraProfile';
 import type { WorkspaceDocument } from './shared/workspaceSchema';
@@ -61,7 +60,7 @@ import type { VermilianConfig } from './shared/workspace';
 
 const api: VermilianAPI = {
   getConfig: () => ipcRenderer.invoke(IPC.getConfig),
-  saveConfig: (patch: Partial<AppConfig>) => ipcRenderer.invoke(IPC.saveConfig, patch),
+  saveConfig: (patch, entries) => ipcRenderer.invoke(IPC.saveConfig, patch, entries),
   getSettingsDamage: () => ipcRenderer.invoke(IPC.getSettingsDamage),
   recoverSettings: (action, confirmed) => ipcRenderer.invoke(IPC.recoverSettings, action, confirmed),
   onSettingsDamageChanged: (callback: () => void) => {

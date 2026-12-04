@@ -24,7 +24,9 @@ const yt = {
 vi.mock('../api/client', () => ({
   youtrack: {
     getVermilianArticle: async (_u: string, _t: string, id: string) => (id === yt.article.id ? { ...yt.article } : null),
-    findVermilianArticle: async () => ({ ...yt.article }),
+    listMigrationSourceArticles: async () => ({ ok: true, articles: [{ ...yt.article, summary: '_vermilian-config' }] }),
+    lookupVermilianArticle: async (_u: string, _t: string, id: string) =>
+      id === yt.article.id ? { state: 'found', article: { ...yt.article, summary: '_vermilian-config', projectShortName: 'VERM' } } : { state: 'absent' },
     createVermilianArticle: async () => null,
     updateVermilianArticle: async (_u: string, _t: string, _id: string, content: string) => {
       yt.inFlight++;

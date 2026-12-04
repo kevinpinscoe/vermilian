@@ -884,12 +884,19 @@ export type ConfigSyncStatus =
   | { kind: 'version-too-high'; version: number }
   // VERM-53: a configuration write was refused by the storage guard
   // (shared/storageActivation.ts); nothing was saved. Names no secret.
-  | { kind: 'storage-blocked'; message: string };
+  | { kind: 'storage-blocked'; message: string }
+  // VERM-167: which article holds the configuration could not be established,
+  // so nothing was written to YouTrack.
+  | { kind: 'article-unverified'; message: string };
 
 // The surface exposed on `window.vermilian` by the preload bridge.
 export interface VermilianAPI {
   getConfig(): Promise<AppConfig>;
-  saveConfig(patch: Partial<AppConfig>): Promise<{ ok: boolean }>;
+  /** Per-workspace entries go in `entries`, one change each (VERM-167); whole lists in `patch` are ignored. */
+  saveConfig(
+    patch: Partial<AppConfig>,
+    entries?: import('./workspaceSettings').WorkspaceSettingChange[],
+  ): Promise<{ ok: boolean }>;
   // A settings file that cannot be read (VERM-166).
   getSettingsDamage(): Promise<import('./settingsRecovery').SettingsDamage | null>;
   /** 'defaults' is refused unless `confirmed` is true. */
