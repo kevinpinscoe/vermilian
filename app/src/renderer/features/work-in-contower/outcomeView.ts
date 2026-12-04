@@ -45,6 +45,22 @@ export function outcomeView(o: HandoffOutcome, ticketKey: string): OutcomeView {
         title: 'An ended session is known',
         text: `ConTower on ${o.host} knows an ended session for ${ticketKey}${o.sessionLabel ? ` (${o.sessionLabel})` : ''}. Start it fresh in ConTower.`,
       };
+    // Version 2 (VERM-130). The client still sends version 1, so these arrive only once
+    // VERM-131 moves it to version 2 and adds the session dialogs.
+    case 'resumed':
+      return { tone: 'positive', title: 'Resumed in ConTower', text: `Resumed ${ticketKey} in ConTower on ${o.host}: lane ${o.lane.laneName}.` };
+    case 'choose-session':
+      return {
+        tone: 'warning',
+        title: 'More than one session can be resumed',
+        text: `${o.candidates.length} sessions for ${ticketKey} can be resumed in ConTower on ${o.host}. Choose one, or start fresh.`,
+      };
+    case 'session-unavailable':
+      return {
+        tone: 'warning',
+        title: 'The session cannot be resumed',
+        text: `ConTower on ${o.host} cannot resume ${ticketKey}${o.sessionLabel ? ` (${o.sessionLabel})` : ''}: ${o.missing.map((m) => m.message).join(' ')} Start it fresh instead.`,
+      };
     case 'refused':
       return { tone: 'negative', title: 'ConTower refused', text: `ConTower on ${o.host} refused: ${o.reason.message} (${o.reason.code})` };
     case 'unavailable':

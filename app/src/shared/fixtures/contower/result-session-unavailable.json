@@ -1,0 +1,20 @@
+{
+  "contract": "vermilian-contower",
+  "version": 2,
+  "requestId": "00000000-0000-4000-8000-000000000006",
+  "completedAt": "2026-12-01T15:00:01Z",
+  "host": "workstation.example.test",
+  "outcome": "session-unavailable",
+  "sessionId": "00000000-0000-4000-8000-0000000000a1",
+  "sessionLabel": "READ-12, ended yesterday 16:14",
+  "missing": [
+    {
+      "code": "transcript-missing",
+      "message": "The session's transcript is not in Claude Code's projects folder."
+    },
+    {
+      "code": "worktree-missing",
+      "message": "The worktree /home/user/src/reader/ai-wt/READ-12 no longer exists."
+    }
+  ]
+}

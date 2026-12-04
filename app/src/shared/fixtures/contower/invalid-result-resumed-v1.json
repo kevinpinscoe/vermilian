@@ -1,0 +1,13 @@
+{
+  "contract": "vermilian-contower",
+  "version": 1,
+  "requestId": "00000000-0000-4000-8000-000000000006",
+  "completedAt": "2026-12-01T15:00:01Z",
+  "host": "workstation.example.test",
+  "outcome": "resumed",
+  "lane": {
+    "laneId": "srv-a#4242#1764600000|@11",
+    "laneName": "spare-2"
+  },
+  "sessionId": "00000000-0000-4000-8000-0000000000a1"
+}

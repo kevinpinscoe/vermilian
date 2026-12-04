@@ -1,0 +1,9 @@
+{
+  "contract": "vermilian-contower",
+  "versions": [
+    1,
+    2
+  ],
+  "app": "contower",
+  "appVersion": "0.4.0"
+}

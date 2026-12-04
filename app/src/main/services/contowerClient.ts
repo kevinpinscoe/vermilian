@@ -303,6 +303,7 @@ export function createContowerClient(deps: ContowerClientDeps) {
       const result = parseWorkResult(json);
       if (!result.ok) return unavailable('bad-response', result.error);
       if (result.value.requestId !== built.requestId) return unavailable('bad-response', 'the answer is for a different request');
+      if (result.value.version !== built.version) return unavailable('bad-response', `asked in version ${built.version}, answered in version ${result.value.version}`);
       return result.value;
     } catch (e) {
       return unavailable('bad-response', e instanceof Error ? e.message : String(e));

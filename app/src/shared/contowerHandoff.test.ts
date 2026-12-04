@@ -5,7 +5,11 @@ import {
   HANDOFF_CONTRACT,
   HANDOFF_ENDPOINTS,
   HANDOFF_VERSION,
+  HANDOFF_VERSIONS,
+  KNOWN_MISSING_CODES,
+  KNOWN_REFUSAL_CODES,
   isCompatible,
+  negotiateVersion,
   normaliseYouTrackInstance,
   parseHealthResponse,
   parseWorkRequest,
@@ -29,6 +33,7 @@ describe('contract constants', () => {
   it('names the contract, version and versioned endpoints', () => {
     expect(HANDOFF_CONTRACT).toBe('vermilian-contower');
     expect(HANDOFF_VERSION).toBe(1);
+    expect(HANDOFF_VERSIONS).toEqual([1, 2]);
     expect(HANDOFF_ENDPOINTS.health).toEqual({ method: 'GET', path: '/v1/health' });
     expect(HANDOFF_ENDPOINTS.work).toEqual({ method: 'POST', path: '/v1/work' });
   });
@@ -60,7 +65,17 @@ describe('fixtures', () => {
   });
 
   it('has a valid result fixture for every outcome', () => {
-    const outcomes: WorkOutcome[] = ['focused', 'started', 'choose-lane', 'no-capacity', 'ended-session-known', 'refused'];
+    const outcomes: WorkOutcome[] = [
+      'focused',
+      'started',
+      'choose-lane',
+      'no-capacity',
+      'ended-session-known',
+      'refused',
+      'resumed',
+      'choose-session',
+      'session-unavailable',
+    ];
     const seen = files
       .filter((f) => f.startsWith('result-'))
       .map((f) => parseWorkResult(load(f)))
@@ -167,5 +182,121 @@ describe('results', () => {
   it('a ConTower that does not accept version 1 is incompatible', () => {
     const h = parseHealthResponse({ contract: HANDOFF_CONTRACT, versions: [2], app: 'contower', appVersion: '9.0.0' });
     expect(h.ok && isCompatible(h.value)).toBe(false);
+  });
+});
+
+describe('version 2: resume (VERM-130)', () => {
+  const result = (name: string) => {
+    const p = parseWorkResult(load(name));
+    if (!p.ok) throw new Error(`${name}: ${p.error}`);
+    return p.value;
+  };
+
+  it('every version 1 fixture is still accepted unchanged', () => {
+    const v1 = files.filter((f) => /^(request|result)-/.test(f) && (load(f) as { version: number }).version === 1);
+    expect(v1.length).toBeGreaterThanOrEqual(15);
+    for (const f of v1) {
+      const p = f.startsWith('request-') ? parseWorkRequest(load(f)) : parseWorkResult(load(f));
+      expect(p.ok ? null : p.error, f).toBeNull();
+    }
+  });
+
+  it('a version 2 request may carry the version 1 choices and a resume choice', () => {
+    const r = request('request-choice-resume.json');
+    expect(r.version).toBe(2);
+    expect(r.choice).toEqual({ kind: 'resume', sessionId: '00000000-0000-4000-8000-0000000000a1' });
+    expect(request('request-v2-choice-start-fresh.json').choice).toEqual({ kind: 'start-fresh' });
+    expect(request('request-v2-youtrack.json').choice).toBeUndefined();
+  });
+
+  it('a resume choice needs version 2, a session UUID and an earlier request', () => {
+    const v1 = parseWorkRequest(load('invalid-request-resume-choice-v1.json'));
+    expect(v1.ok ? '' : v1.error).toMatch(/version 2/);
+    const none = parseWorkRequest(load('invalid-request-resume-without-session.json'));
+    expect(none.ok ? '' : none.error).toMatch(/sessionId/);
+    const r = request('request-choice-resume.json');
+    expect(parseWorkRequest({ ...r, choice: { kind: 'resume', sessionId: 'READ-12' } }).ok).toBe(false);
+    expect(parseWorkRequest({ ...r, choice: { kind: 'resume', sessionId: r.choice!.kind === 'resume' ? r.choice!.sessionId.toUpperCase() : '' } }).ok).toBe(false);
+    const { followsRequestId: _f, ...unanchored } = r;
+    expect(parseWorkRequest(unanchored).ok).toBe(false);
+    expect(parseWorkRequest({ ...r, choice: { kind: 'other' } }).ok).toBe(false);
+  });
+
+  it('resumed names the lane and the session it resumed', () => {
+    const r = result('result-resumed.json');
+    expect(r.outcome === 'resumed' && [r.lane.laneName, r.sessionId]).toEqual(['spare-2', '00000000-0000-4000-8000-0000000000a1']);
+  });
+
+  it('choose-session gives each candidate its date, directory, branch, last activity and host, newest first', () => {
+    const r = result('result-choose-session.json');
+    if (r.outcome !== 'choose-session') throw new Error(r.outcome);
+    expect(r.candidates).toHaveLength(2);
+    const [a, b] = r.candidates;
+    expect(Object.keys(a).sort()).toEqual(['branch', 'directory', 'host', 'label', 'lastActivityAt', 'sessionId', 'startedAt']);
+    expect(b.branch).toBeUndefined(); // not in a repository, or not known
+    expect(Date.parse(a.lastActivityAt)).toBeGreaterThan(Date.parse(b.lastActivityAt));
+  });
+
+  it('choose-session needs two different, complete candidates', () => {
+    expect(parseWorkResult(load('invalid-result-choose-session-one-candidate.json')).ok).toBe(false);
+    const r = load('result-choose-session.json') as { candidates: Record<string, unknown>[] };
+    const [a, b] = r.candidates;
+    expect(parseWorkResult({ ...r, candidates: [a, { ...a }] }).ok).toBe(false);
+    for (const field of ['sessionId', 'startedAt', 'directory', 'lastActivityAt', 'host']) {
+      const { [field]: _gone, ...rest } = b;
+      const p = parseWorkResult({ ...r, candidates: [a, rest] });
+      expect(p.ok ? '' : p.error, field).toMatch(new RegExp(field));
+    }
+    expect(parseWorkResult({ ...r, candidates: [a, { ...b, branch: '' }] }).ok).toBe(false);
+    expect(parseWorkResult({ ...r, candidates: [a, { ...b, lastActivityAt: 'yesterday' }] }).ok).toBe(false);
+  });
+
+  it('session-unavailable says what is missing, and keeps a code from a newer ConTower', () => {
+    const r = result('result-session-unavailable.json');
+    if (r.outcome !== 'session-unavailable') throw new Error(r.outcome);
+    expect(r.missing.map((m) => m.code)).toEqual(['transcript-missing', 'worktree-missing']);
+    for (const m of r.missing) expect(KNOWN_MISSING_CODES).toContain(m.code);
+    expect(parseWorkResult(load('invalid-result-session-unavailable-nothing-missing.json')).ok).toBe(false);
+    const raw = load('result-session-unavailable.json') as Record<string, unknown>;
+    expect(parseWorkResult({ ...raw, missing: [{ code: 'something-new', message: 'x' }] }).ok).toBe(true);
+    expect(parseWorkResult({ ...raw, missing: [{ code: 'transcript-missing' }] }).ok).toBe(false);
+    const { sessionId: _s, sessionLabel: _l, ...anonymous } = raw;
+    expect(parseWorkResult(anonymous).ok).toBe(true);
+  });
+
+  it('a version 1 result never carries a version 2 outcome, and version 2 replaces ended-session-known', () => {
+    const v1 = parseWorkResult(load('invalid-result-resumed-v1.json'));
+    expect(v1.ok ? '' : v1.error).toMatch(/needs version 2/);
+    for (const f of ['result-choose-session.json', 'result-session-unavailable.json']) {
+      expect(parseWorkResult({ ...(load(f) as object), version: 1 }).ok, f).toBe(false);
+    }
+    const ended = parseWorkResult(load('invalid-result-ended-session-known-v2.json'));
+    expect(ended.ok ? '' : ended.error).toMatch(/version 1 only/);
+  });
+
+  it('a version 2 result may still carry the other version 1 outcomes', () => {
+    for (const f of ['result-focused.json', 'result-started.json', 'result-choose-lane.json', 'result-no-capacity.json', 'result-refused-mapping-ambiguous.json']) {
+      const p = parseWorkResult({ ...(load(f) as object), version: 2 });
+      expect(p.ok ? null : p.error, f).toBeNull();
+    }
+  });
+
+  it('refuses an unknown version 3', () => {
+    expect(parseWorkRequest({ ...request('request-v2-youtrack.json'), version: 3 }).ok).toBe(false);
+    expect(parseWorkResult({ ...(load('result-resumed.json') as object), version: 3 }).ok).toBe(false);
+  });
+
+  it('adds session-unknown to the refusal codes', () => {
+    expect(KNOWN_REFUSAL_CODES).toContain('session-unknown');
+  });
+
+  it('negotiates the highest shared version; a version 1 ConTower stays compatible', () => {
+    const v2 = parseHealthResponse(load('health-v2.json'));
+    const v1 = parseHealthResponse(load('health.json'));
+    if (!v2.ok || !v1.ok) throw new Error('health fixtures');
+    expect(negotiateVersion(v2.value)).toBe(2);
+    expect(negotiateVersion(v1.value)).toBe(1);
+    expect(isCompatible(v2.value)).toBe(true);
+    expect(negotiateVersion({ ...v1.value, versions: [3] })).toBeNull();
   });
 });

@@ -11,7 +11,8 @@ to work the ticket on this computer:
 - otherwise ConTower starts work in a lane Kevin has marked eligible;
 - Vermilian asks Kevin to choose only when there is genuine ambiguity.
 
-Resuming an ended session is milestone 2 and is added to this contract as version 2.
+Resuming an ended session is milestone 2. It is version 2 of this contract (VERM-130); see
+[Version 2: resume](#version-2-resume).
 
 **Vermilian supplies the ticket's identity and shows the outcome. ConTower owns lane selection,
 tmux and agent launch.** Vermilian works unchanged without ConTower. While ConTower is turned
@@ -129,6 +130,45 @@ Two outcomes exist on Vermilian's side only and are never sent on the wire:
 calls it before `POST /v1/work` and reports `unavailable` (`incompatible-version`) if version 1 is
 not listed.
 
+## Version 2: resume
+
+Version 2 (VERM-130) adds resuming an ended Claude Code session. It is a superset of version 1, on
+the same endpoint: a version 2 request may carry everything a version 1 request can. The
+validators accept both versions and refuse any other. Fixtures: the `*-v2-*`, `*resume*`,
+`*session*` and `health-v2.json` files.
+
+**Which version is sent.** `/v1/health` lists the versions ConTower accepts. A Vermilian that can
+show the version 2 results sends the highest version both sides list (`negotiateVersion`), so a
+ConTower that lists only version 1 never receives a resume choice. A result carries the version
+of the request it answers. Vermilian reports any other version as `unavailable` (`bad-response`).
+Until VERM-131 adds the panels for the new results, Vermilian sends version 1.
+
+**What ConTower answers to a version 2 request** when no live lane works the ticket, but an ended
+session for it is known:
+
+| Outcome | Meaning | Vermilian shows |
+| --- | --- | --- |
+| `resumed` | Exactly one recorded session was verified as resumable here (CT-43). ConTower claimed an eligible lane and resumed that session in it, with the same checks and one-launch rule as `started` (CT-44). Carries `lane` and `sessionId` | The host, the lane and that the session was resumed |
+| `choose-session` | More than one session can be resumed. Carries at least two `candidates`, newest last activity first, each with `sessionId`, `startedAt`, `directory`, `branch` (absent when unknown or not in a repository), `lastActivityAt`, `host` and an optional `label` | A chooser listing each candidate, plus **Start fresh** |
+| `session-unavailable` | A session is known, but it cannot be resumed here. Carries `missing`: at least one `{ code, message }` saying what is missing, and optionally that session's `sessionId` and `sessionLabel` | What is missing, and **Start fresh** |
+
+`ended-session-known` is a version 1 result. A version 2 result never carries it; it uses one of
+the three above. A version 1 result never carries any of the three.
+
+The `missing` codes are CT-43's: `other-host`, `still-active`, `projects-unreadable`,
+`transcript-missing`, `transcript-ambiguous`, `transcript-unreadable`, `transcript-empty`,
+`session-mismatch`, `directory-unknown`, `directory-mismatch`, `directory-missing`,
+`worktree-missing` and `worktree-broken`. An unknown code from a newer ConTower is kept, and the
+message is always shown.
+
+**Follow-ups.** Kevin's answer to `choose-session` is a version 2 follow-up with
+`{ kind: "resume", sessionId }`, naming one of the candidates, or `{ kind: "start-fresh" }`. The
+answer to `session-unavailable` is **Start fresh**. A resume choice is valid only in version 2, and
+only with `followsRequestId`. ConTower refuses one that names a session it does not have for the
+ticket with the new refusal code `session-unknown`. ConTower checks the session again just before
+typing (CT-44): if it is no longer resumable, it answers `session-unavailable`, and if the lane
+changed, it refuses with `lane-changed`.
+
 ## At most one launch
 
 - A retry of the same click reuses the `requestId`. ConTower answers a repeated `requestId` with
@@ -146,6 +186,13 @@ not listed.
 - [ ] A key-only ticket, a YouTrack readable ID used as the native ID, an unknown version, and a
       choice without `followsRequestId` are all rejected.
 - [ ] The types are pure: no Electron, Node or React imports.
+
+### Contract version 2 (VERM-130)
+
+- [ ] Fixtures validate for `resumed`, `choose-session` with candidates, and
+      `session-unavailable` saying what is missing.
+- [ ] Every version 1 fixture is still accepted, a resume choice in version 1 is rejected, and so
+      is a version 2 outcome in a version 1 result.
 
 ### Implementation (other children of VERM-124)
 
@@ -166,8 +213,8 @@ workstation.example.test: lane OPS-3 (matched through OPS-3's Ticket field)."*
 
 ## Out of scope
 
-Cross-host dispatch; Runway status badges; resuming an ended session (milestone 2, contract
-version 2); any change to the Runway's no-dispatch rule.
+Cross-host dispatch; Runway status badges; any change to the Runway's no-dispatch rule. Resuming
+an ended session is milestone 2 (contract version 2, above; panels in VERM-131).
 
 ## Wireframe
 
