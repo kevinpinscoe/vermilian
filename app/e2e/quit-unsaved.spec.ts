@@ -15,6 +15,7 @@ import path from 'path';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { WORKSPACE_SCHEMA_VERSION, serialiseNewWorkspaceDocument, type WorkspaceDocument } from '../src/shared/workspaceSchema';
 import { workspaceArticleTitle } from '../src/shared/workspaceArticle';
+import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 const LOGIN = 'your.login';
 
@@ -55,7 +56,7 @@ test.describe('Quitting with unsaved changes (VERM-123)', () => {
     exited = false;
     app.on('close', () => { exited = true; });
     page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
   }
 
   test.beforeEach(async () => {
@@ -242,7 +243,7 @@ test.describe('Closing the window without quitting, as on macOS (VERM-123 review
     exited = false;
     app.on('close', () => { exited = true; });
     page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
   });
 
   test.afterEach(async () => {

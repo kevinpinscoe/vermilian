@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Two intermittent end-to-end test failures on first launch** (VERM-191). On first launch the
+  workspace rail shows a default layout before the main process has stored it, so for a moment the
+  main process has no layout and no active workspace. Tests treated the project list appearing as
+  the app being ready, and read the main process during that moment. The rail now reports when the
+  main process holds the layout it shows and has settled on a workspace in it
+  (`data-workspace-ready`), and the tests that read workspace state wait for that. A new test holds
+  the first layout save open so both failures are reproduced every time. The app's own behaviour is
+  unchanged.
 - **Another YouTrack article can no longer be overwritten by the configuration** (VERM-167). The
   configuration article was remembered by its ID alone, so after a change of server, or with a damaged
   ID, a save could replace an unrelated article. Vermilian now checks the server, ID, project, title

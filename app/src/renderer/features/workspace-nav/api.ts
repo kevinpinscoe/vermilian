@@ -97,7 +97,7 @@ export function useActiveWorkspace() {
   });
 }
 
-const SAVE_WORKSPACE_CONFIG_KEY = ['save-workspace-config'];
+export const SAVE_WORKSPACE_CONFIG_KEY = ['save-workspace-config'];
 
 export function useSaveWorkspaceConfig() {
   const queryClient = useQueryClient();
