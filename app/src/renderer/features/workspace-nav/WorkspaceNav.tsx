@@ -564,6 +564,12 @@ export interface NewWorkspaceRequest {
   aiCredentialRef: string | null;
 }
 
+// Electron prefixes an error from the main process with the channel it crossed.
+function layoutErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, '');
+}
+
 interface WorkspaceSwitcherProps {
   workspaces: Workspace[];
   activeId: string;
@@ -1347,7 +1353,25 @@ export function WorkspaceNav({
           </>
         )}
 
-        {!isLoading && !config && !workspaceConfig.isLoading && (
+        {/* A layout that could not be read is not a first launch (VERM-166). */}
+        {!isLoading && !config && workspaceConfig.isError && !contentCollapsed && (
+          <div className={styles.emptyHint} data-testid="layout-unreadable" role="alert" style={{ padding: '8px 12px', overflowWrap: 'anywhere' }}>
+            <Text type="text2" ellipsis={false}>{layoutErrorMessage(workspaceConfig.error)}</Text>
+            <button
+              type="button"
+              data-testid="layout-unreadable-retry"
+              disabled={workspaceConfig.isFetching}
+              onClick={() => {
+                void queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
+                void queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
+              }}
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {!isLoading && !config && !workspaceConfig.isError && (
           <div className={styles.emptyHint}>
             {!contentCollapsed && (
               <Text type="text2" style={{ color: 'var(--color-text-secondary)', padding: '8px 12px' }}>

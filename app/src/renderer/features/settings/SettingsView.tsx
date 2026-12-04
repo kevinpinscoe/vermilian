@@ -34,6 +34,8 @@ import modalLayout from '../../components/ModalLayout.module.css';
 
 interface Props {
   canCancel: boolean;
+  /** The settings file cannot be read: not a first launch, and nothing can be saved. */
+  settingsUnreadable?: boolean;
   onClose: () => void;
 }
 
@@ -104,7 +106,7 @@ function credentialList(kinds: CredentialKind[]): string {
   return kinds.map((k) => CREDENTIAL_LABEL[k]).join(', ');
 }
 
-export function SettingsView({ canCancel, onClose }: Props) {
+export function SettingsView({ canCancel, settingsUnreadable = false, onClose }: Props) {
   const { data: config } = useConfig();
   const { data: cred } = useCredentialStatus();
   const { data: jiraProfile, isFetched: jiraProfileFetched } = useJiraProfile();
@@ -220,6 +222,11 @@ export function SettingsView({ canCancel, onClose }: Props) {
 
   async function handleSave(): Promise<boolean> {
     if (!draft) return false;
+    // Refused by the main process too; said here in words (VERM-166).
+    if (settingsUnreadable) {
+      setFailClosed('The settings file cannot be read, so nothing was saved. Choose an action in the message at the top of the window.');
+      return false;
+    }
     setSaving(true);
     setFailClosed(null);
     setJiraSaveError(null);
@@ -350,7 +357,7 @@ export function SettingsView({ canCancel, onClose }: Props) {
       <div className={styles.scroll}>
         <Heading className={styles.header}>Settings</Heading>
 
-        {!canCancel && (
+        {!canCancel && !settingsUnreadable && (
           <AttentionBox
             type="primary"
             title="Connect your YouTrack instance to get started"
@@ -358,7 +365,7 @@ export function SettingsView({ canCancel, onClose }: Props) {
           />
         )}
 
-        {failClosed && <AttentionBox type="negative" title="Credentials not saved" text={failClosed} />}
+        {failClosed && <AttentionBox type="negative" title={settingsUnreadable ? 'Settings not saved' : 'Credentials not saved'} text={failClosed} />}
         {cred.plaintext.length > 0 && (
           <div data-testid="plaintext-credentials">
             <AttentionBox

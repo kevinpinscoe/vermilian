@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A damaged settings file or workspace layout is no longer overwritten** (VERM-166). A settings file
+  that could not be read was treated as a first launch, and the next save replaced it. Vermilian now
+  leaves it alone, refuses saves, and shows a message naming the file and the reason, with **Try
+  again**, **Restore last good settings** and **Start with defaults**. A damaged local workspace
+  layout no longer leads to a default layout being shared. Both files are now flushed to disk and
+  replaced in one step.
 - **Settings saved at the same moment are all kept** (VERM-162). Two overlapping saves could lose one
   of the changes, or make one fail. Saves now run one after another.
 - **The last workspace chosen wins** (VERM-160). Choosing the original workspace again while a switch

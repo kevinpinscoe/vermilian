@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader } from '@vibe/core';
-import { useConfig, useCredentialStatus } from './features/settings/api';
+import { useConfig, useCredentialStatus, useSettingsDamage } from './features/settings/api';
+import { SettingsDamageBanner } from './features/settings/SettingsDamageBanner';
 import { SettingsView } from './features/settings/SettingsView';
 import { AppShell } from './AppShell';
 import { UnsavedQuitGuard } from './features/quit/UnsavedQuitGuard';
@@ -12,12 +13,15 @@ export function App() {
   const { data: credData, isLoading: credLoading } = useCredentialStatus();
   const initTheme = useThemeStore((s) => s.init);
   const [showSettings, setShowSettings] = useState(false);
+  const { data: damage, isLoading: damageLoading } = useSettingsDamage();
+  // A form opened on the defaults must not outlive the recovery (VERM-166).
+  const [recoveries, setRecoveries] = useState(0);
 
   useEffect(() => {
     if (configData) initTheme(configData.theme);
   }, [configData, initTheme]);
 
-  if (configLoading || credLoading) {
+  if (configLoading || credLoading || damageLoading) {
     return (
       <div className={styles.center}>
         <Loader size={40} />
@@ -30,19 +34,23 @@ export function App() {
   const connected =
     Boolean(configData?.youtrackUrl) && Boolean(credData?.hasYouTrackToken);
 
-  if (!connected || showSettings) {
-    return (
-      <>
-        <SettingsView canCancel={connected} onClose={() => setShowSettings(false)} />
-        <UnsavedQuitGuard />
-      </>
-    );
-  }
-
+  // The wrapper is always there, so the banner never remounts the view under it.
   return (
-    <>
-      <AppShell onOpenSettings={() => setShowSettings(true)} />
+    <div className={styles.shell}>
+      {damage && <SettingsDamageBanner damage={damage} onRecovered={() => setRecoveries((n) => n + 1)} />}
+      <div className={styles.view}>
+        {!connected || showSettings ? (
+          <SettingsView
+            key={recoveries}
+            canCancel={connected}
+            settingsUnreadable={Boolean(damage)}
+            onClose={() => setShowSettings(false)}
+          />
+        ) : (
+          <AppShell onOpenSettings={() => setShowSettings(true)} />
+        )}
+      </div>
       <UnsavedQuitGuard />
-    </>
+    </div>
   );
 }

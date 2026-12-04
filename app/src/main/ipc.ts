@@ -83,7 +83,8 @@ import { runwayWorkspaceTracker } from '../shared/runwayItem';
 import type { AppConfig } from '../shared/config';
 import { pruneStaleProjectIds, type VermilianConfig } from '../shared/workspace';
 import { planBoardSave } from '../shared/boardSave';
-import { readConfig, writeConfig } from './services/config';
+import { readConfig, recoverSettings, setSettingsDamageNotifier, settingsDamage, writeConfig } from './services/config';
+import type { SettingsDamage, SettingsRecoveryAction, SettingsRecoveryResult } from '../shared/settingsRecovery';
 import {
   saveSecret,
   loadSecretWithSources,
@@ -101,7 +102,7 @@ import {
   isSecure,
   FILES,
 } from './services/credentials';
-import { readWorkspaceConfig, writeWorkspaceConfig } from './services/workspaceConfig';
+import { LayoutUnreadableError, layoutCacheDamaged, readWorkspaceConfig, writeWorkspaceConfig } from './services/workspaceConfig';
 import {
   readStoredActiveWorkspaceId,
   writeStoredActiveWorkspaceId,
@@ -467,6 +468,19 @@ export function registerIpc(): void {
     await writeConfig(rest);
     return { ok: true };
   });
+
+  // A settings file that cannot be read (VERM-166): services/config.ts.
+  setSettingsDamageNotifier(() => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('settings:damage-changed');
+    }
+  });
+  ipcMain.handle(IPC.getSettingsDamage, (): Promise<SettingsDamage | null> => settingsDamage());
+  ipcMain.handle(
+    IPC.recoverSettings,
+    (_e, action: SettingsRecoveryAction, confirmed: unknown): Promise<SettingsRecoveryResult> =>
+      recoverSettings(action, confirmed === true),
+  );
 
   ipcMain.handle(
     IPC.credentialStatus,
@@ -841,7 +855,13 @@ export function registerIpc(): void {
         listingOk: Boolean(listed?.ok),
       };
     }
-    const legacy = await loadLegacyWorkspaceConfig();
+    // An unreadable layout cache is a failed listing, not an empty one (VERM-166).
+    let listingOk = true;
+    const legacy = await loadLegacyWorkspaceConfig().catch((e: unknown) => {
+      if (!(e instanceof LayoutUnreadableError)) throw e;
+      listingOk = false;
+      return null;
+    });
     return {
       choices: (legacy?.workspaces ?? []).map((w) => ({
         id: w.id,
@@ -853,7 +873,7 @@ export function registerIpc(): void {
       legacyHint: legacy?.activeWorkspaceId ?? '',
       configuredServerUrl: cfg.youtrackUrl,
       // The legacy store is local: an absent config is a fresh install, not a failure.
-      listingOk: true,
+      listingOk,
     };
   }
 
@@ -1021,6 +1041,11 @@ export function registerIpc(): void {
   // Also the Markdown import's Apply (VERM-104).
   async function saveLegacyWorkspaceConfig(config: VermilianConfig): Promise<{ ok: boolean; error?: string }> {
     {
+      // With the cache unreadable and no shared layout, the layout being saved
+      // was not made from the user's own: never store or share it (VERM-166).
+      if (!articleConfig.getWorkspaceConfig() && (await layoutCacheDamaged())) {
+        return { ok: false, error: 'The saved workspace layout cannot be read, so nothing was saved.' };
+      }
       const cfg = await readConfig();
       const token = await loadYtToken(cfg);
 
@@ -2971,7 +2996,10 @@ export function registerIpc(): void {
       // Keep local workspace-config.json in sync with the article.
       const wsFromArticle = articleConfig.getWorkspaceConfig();
       if (wsFromArticle) {
-        await writeWorkspaceConfig(wsFromArticle);
+        // A local cache that cannot be written must not hide the shared layout (VERM-166).
+        await writeWorkspaceConfig(wsFromArticle).catch((e: unknown) => {
+          console.warn(`[vermilian] the local workspace layout was not updated (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
+        });
       }
 
       // Notify all open renderer windows to refetch workspace + board configs.
