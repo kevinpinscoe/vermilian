@@ -13,6 +13,7 @@ import { test, expect, type Page } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
+import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
 
@@ -296,7 +297,7 @@ test.describe('legacy storage (before VERM-53 activation)', () => {
   test.beforeEach(async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir());
     page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
   });
 
   test.afterEach(async () => { await app.close(); });

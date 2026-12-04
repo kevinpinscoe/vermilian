@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { IconButton, Loader, Text, Divider, AttentionBox } from '@vibe/core';
 import { Settings, Inbox, Menu as MenuIcon, Favorite, Numbers } from '@vibe/icons';
-import { useQueryClient } from '@tanstack/react-query';
+import { useIsMutating, useQueryClient } from '@tanstack/react-query';
 import {
   DndContext, DragOverlay, PointerSensor, useSensor, useSensors,
   closestCenter, type DragEndEvent, type DragStartEvent,
@@ -14,7 +14,8 @@ import type { VermilianConfig, Workspace, WorkspaceFolder, YouTrackProject, Boar
 import { makeInitialConfig, allAssignedProjectIds } from '../../../shared/workspace';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useBoardDragStore } from '../../stores/boardDrag';
-import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY } from './api';
+import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY, SAVE_WORKSPACE_CONFIG_KEY } from './api';
+import { workspaceReady } from './readiness';
 import { useConfig } from '../settings/api';
 import type { WorkspaceStorageMode } from '../../../shared/activeWorkspace';
 import { generateWorkspaceId } from '../../../shared/workspaceSchema';
@@ -854,6 +855,10 @@ export function WorkspaceNav({
   const appConfig = useConfig();
   const queryClient = useQueryClient();
   const storage: WorkspaceStorageMode = activeContext.data?.storage ?? 'legacy';
+  // Whether the main process holds the layout shown and has settled on a
+  // workspace in it (VERM-191). Exposed on the rail as data-workspace-ready.
+  const savesInFlight = useIsMutating({ mutationKey: SAVE_WORKSPACE_CONFIG_KEY });
+  const ready = workspaceReady({ active: activeContext.data, config: workspaceConfig.data, savesInFlight, unsavedDefault });
 
   const {
     activeWorkspaceId,
@@ -1154,6 +1159,8 @@ export function WorkspaceNav({
   return (
     <div className={`${styles.railSlot} ${railCollapsed ? styles.railSlotCollapsed : ''}`}>
     <nav
+      data-testid="workspace-rail"
+      data-workspace-ready={ready ? 'true' : 'false'}
       className={`${styles.rail} ${railCollapsed ? styles.railCollapsed : ''} ${flyoutOpen ? styles.railFlyout : ''}`}
       onMouseEnter={() => { if (railCollapsed) setFlyoutOpen(true); }}
       onMouseLeave={() => setFlyoutOpen(false)}

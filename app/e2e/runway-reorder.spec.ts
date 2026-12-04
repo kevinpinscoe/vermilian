@@ -17,6 +17,7 @@ import type { ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
 import type { RunwayItem } from '../src/shared/runwayItem';
+import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
 const rows = (page: Page) => tid(page, 'runway-list').locator('[data-testid="runway-row"]');
@@ -100,7 +101,7 @@ test.describe('Runway row actions', () => {
     const userDataDir = freshUserDataDir();
     app = await launchAppWithUserDataDir(userDataDir);
     let page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     const ws = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
 
     await seed(page, ws, [
@@ -200,7 +201,7 @@ test.describe('Runway row actions', () => {
     await app.close();
     app = await launchAppWithUserDataDir(userDataDir);
     page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     await tid(page, 'nav-runway').click();
     await expectOrder(page, ws, before);
   });

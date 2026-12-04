@@ -16,6 +16,7 @@ import { test, expect, type Page } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
+import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
 const rows = (page: Page) => tid(page, 'runway-list').locator('[data-testid="runway-row"]');
@@ -89,7 +90,7 @@ test.describe('Runway view', () => {
     const userDataDir = freshUserDataDir();
     app = await launchAppWithUserDataDir(userDataDir);
     let page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     const workspaceId = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
 
     await seed(page, workspaceId, [
@@ -145,7 +146,7 @@ test.describe('Runway view', () => {
     await app.close();
     app = await launchAppWithUserDataDir(userDataDir);
     page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     await tid(page, 'nav-runway').click();
     await expect(rows(page)).toHaveCount(order.length);
     expect(await itemOrder(page)).toEqual(order);

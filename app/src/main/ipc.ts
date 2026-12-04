@@ -395,6 +395,17 @@ function importSession(): RunwayImportSession {
 // E2E only: holds a confirmed import between its backup and the replacement
 // for this many milliseconds, so tests can send overlapping IPC requests
 // while it is active. Ignored outside VERMILIAN_E2E.
+// Holds the first-launch layout save (legacy storage, while the main process
+// holds no layout yet) for this long before it is stored, so the window in
+// which the rail shows a layout the main process does not hold is wide enough
+// to reproduce every time (VERM-191). Later saves are not held. Ignored
+// outside VERMILIAN_E2E.
+function e2eFirstLayoutSaveHoldMs(): number {
+  if (!IS_E2E) return 0;
+  const ms = Number(process.env.VERMILIAN_E2E_FIRST_LAYOUT_SAVE_HOLD_MS ?? 0);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
 function e2eImportHoldMs(): number {
   if (!IS_E2E) return 0;
   const ms = Number(process.env.VERMILIAN_E2E_RUNWAY_IMPORT_HOLD_MS ?? 0);
@@ -1053,6 +1064,8 @@ export function registerIpc(): void {
   // Also the Markdown import's Apply (VERM-104).
   async function saveLegacyWorkspaceConfig(config: VermilianConfig): Promise<{ ok: boolean; error?: string }> {
     {
+      const hold = e2eFirstLayoutSaveHoldMs();
+      if (hold > 0 && !articleConfig.getWorkspaceConfig()) await new Promise((resolve) => setTimeout(resolve, hold));
       // With the cache unreadable and no shared layout, the layout being saved
       // was not made from the user's own: never store or share it (VERM-166).
       if (!articleConfig.getWorkspaceConfig() && (await layoutCacheDamaged())) {
