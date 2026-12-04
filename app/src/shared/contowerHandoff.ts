@@ -13,11 +13,11 @@
 
 export const HANDOFF_CONTRACT = 'vermilian-contower' as const;
 /**
- * The version this Vermilian sends. Version 2 (resume) is understood by the
- * validators below; the client moves to it with the panels that show its
- * outcomes (VERM-131).
+ * The highest version this Vermilian sends (VERM-131). It sends version 2 to a
+ * ConTower that lists it on /v1/health, and version 1 to one that does not
+ * (see negotiateVersion).
  */
-export const HANDOFF_VERSION = 1 as const;
+export const HANDOFF_VERSION = 2 as const;
 /** Every version the validators accept. Version 2 is a superset of version 1. */
 export const HANDOFF_VERSIONS = [1, 2] as const;
 export type HandoffVersion = (typeof HANDOFF_VERSIONS)[number];
@@ -411,7 +411,7 @@ export function parseHealthResponse(raw: unknown): Parsed<HealthResponse> {
 
 /** True when this Vermilian can talk to the ConTower that answered /v1/health. */
 export function isCompatible(health: HealthResponse): boolean {
-  return health.versions.includes(HANDOFF_VERSION);
+  return negotiateVersion(health) !== null;
 }
 
 /**

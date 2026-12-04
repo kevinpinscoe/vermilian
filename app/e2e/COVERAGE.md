@@ -179,6 +179,18 @@ Each handler and the step of `runway-process-boundary.spec.ts` that exercises it
 
 The `runway:get` / `runway:update` / `runway:list` handlers are the Jira Priority Desk's `runway_entry` (VERM-37), not the Workspace Runway, and are outside this criterion.
 
+## work-in-contower.md — version 2, resume (VERM-131)
+
+A fake ConTower on an owner-only Unix socket answers from the contract fixtures; `health-v2.json` makes it list version 2.
+
+| Criterion | Status | How |
+| --- | --- | --- |
+| A ConTower that lists only version 1 is asked in version 1 | ✅ E2E | `work-in-contower.spec.ts` "YouTrack panel: only a click sends…" 🧪 `contowerClient.test.ts` |
+| `resumed` shows the host and lane, with no dialog; the request is version 2 | ✅ E2E | `work-in-contower.spec.ts` "version 2: a resumed answer names the host and lane…" |
+| The session chooser lists each session (label, times, host, directory, branch); Resume sends the picked session linked to the request that asked; Start fresh sits beside; Cancel and Escape send nothing | ✅ E2E | `work-in-contower.spec.ts` "choose-session: …" (YouTrack) and "Jira panel, version 2: …" 🧪 `outcomeView.test.ts` |
+| `session-unavailable` lists every missing piece and offers Start fresh; Cancel and Escape send nothing | ✅ E2E | `work-in-contower.spec.ts` "session-unavailable: …" (YouTrack) and "Jira panel, version 2: …" |
+| A resume choice is never sent to a version 1 ConTower | 🧪 Unit | `contowerClient.test.ts` "never sends a resume choice to a version 1 ConTower" |
+
 ## create-task.md
 | Section | Status | Where |
 |---|---|---|

@@ -141,7 +141,23 @@ validators accept both versions and refuse any other. Fixtures: the `*-v2-*`, `*
 show the version 2 results sends the highest version both sides list (`negotiateVersion`), so a
 ConTower that lists only version 1 never receives a resume choice. A result carries the version
 of the request it answers. Vermilian reports any other version as `unavailable` (`bad-response`).
-Until VERM-131 adds the panels for the new results, Vermilian sends version 1.
+Since VERM-131 Vermilian sends version 2 to a ConTower that lists it, and version 1 to one that
+lists only version 1. If ConTower stops listing version 2 between a `choose-session` question and
+Kevin's answer, the resume choice is not sent: the panel reports `unavailable`
+(`incompatible-version`).
+
+**The panels (VERM-131).** Both detail panels show version 2 the same way:
+
+- `resumed` appears below the button like `started`: "Resumed KEY in ConTower on HOST: lane NAME."
+- `choose-session` opens **Resume a session in ConTower**. It lists each candidate in ConTower's
+  order with its label and last activity, when it started and on which host, and its directory and
+  branch. Times are shown as `YYYY-MM-DD HH:MM` in this computer's time zone. Each candidate has
+  **Resume**; **Start fresh** and **Cancel** sit below the list.
+- `session-unavailable` opens **The session cannot be resumed**. It names the host and the session
+  label, lists every `missing` message as ConTower sent it, and offers **Start fresh** and
+  **Cancel**.
+
+As in version 1, Cancel and Escape close the dialog, leave the ticket open and send nothing.
 
 **What ConTower answers to a version 2 request** when no live lane works the ticket, but an ended
 session for it is known:
@@ -202,6 +218,9 @@ changed, it refuses with `lane-changed`.
 - [ ] ConTower serves the socket owner-only and opens no TCP or UDP listener (CT-35), and it
       answers `/v1/work` per this contract (CT-48).
 - [ ] Ambiguity and Start fresh are explicit choices (VERM-128).
+- [ ] On both panels, `resumed` shows the host and lane; the session chooser sends the picked
+      session; `session-unavailable` explains what is missing and offers Start fresh; and the
+      VERM-106 boundary spec still passes (VERM-131).
 
 ## Example (synthetic)
 
@@ -214,7 +233,7 @@ workstation.example.test: lane OPS-3 (matched through OPS-3's Ticket field)."*
 ## Out of scope
 
 Cross-host dispatch; Runway status badges; any change to the Runway's no-dispatch rule. Resuming
-an ended session is milestone 2 (contract version 2, above; panels in VERM-131).
+an ended session is milestone 2 (contract version 2 and the panels, above).
 
 ## Wireframe
 

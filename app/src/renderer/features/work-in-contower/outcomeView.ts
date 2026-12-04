@@ -1,11 +1,12 @@
 // What the Work in ConTower button shows for each outcome (VERM-127, contract
 // VERM-125). Pure: no React, no Electron, unit-tested.
 //
-// Choosing between several lanes and Start fresh are explicit choices made in
-// a dialog (VERM-128), so the panel normally never shows those two outcomes as
-// a message; their views remain for completeness.
+// Choosing between several lanes or sessions, Start fresh, and a session that
+// cannot be resumed are explicit choices made in a dialog (VERM-128, VERM-131),
+// so the panel normally never shows those outcomes as a message; their views
+// remain for completeness.
 
-import type { HandoffOutcome } from '../../../shared/contowerHandoff';
+import type { HandoffOutcome, SessionCandidate } from '../../../shared/contowerHandoff';
 
 export interface OutcomeView {
   tone: 'positive' | 'warning' | 'negative';
@@ -45,8 +46,7 @@ export function outcomeView(o: HandoffOutcome, ticketKey: string): OutcomeView {
         title: 'An ended session is known',
         text: `ConTower on ${o.host} knows an ended session for ${ticketKey}${o.sessionLabel ? ` (${o.sessionLabel})` : ''}. Start it fresh in ConTower.`,
       };
-    // Version 2 (VERM-130). The client still sends version 1, so these arrive only once
-    // VERM-131 moves it to version 2 and adds the session dialogs.
+    // Version 2 (VERM-130, VERM-131).
     case 'resumed':
       return { tone: 'positive', title: 'Resumed in ConTower', text: `Resumed ${ticketKey} in ConTower on ${o.host}: lane ${o.lane.laneName}.` };
     case 'choose-session':
@@ -78,3 +78,43 @@ export function endedSessionMessage(r: Extract<HandoffOutcome, { outcome: 'ended
     'Start fresh begins a new session in a free lane; the ended session is not resumed.'
   );
 }
+
+/** `YYYY-MM-DD HH:MM` in this computer's time zone; the raw value if it is not a date. */
+export function localTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** One row of the session chooser (VERM-131). */
+export interface SessionCandidateView {
+  title: string;
+  details: string[];
+}
+
+export function sessionCandidateView(c: SessionCandidate): SessionCandidateView {
+  return {
+    title: c.label ? `${c.label}, last active ${localTime(c.lastActivityAt)}` : `Last active ${localTime(c.lastActivityAt)}`,
+    details: [
+      `Started ${localTime(c.startedAt)} on ${c.host}`,
+      c.branch ? `${c.directory} · branch ${c.branch}` : c.directory,
+    ],
+  };
+}
+
+/** The question above the session chooser (VERM-131). */
+export function chooseSessionMessage(r: Extract<HandoffOutcome, { outcome: 'choose-session' }>, ticketKey: string): string {
+  return (
+    `${r.candidates.length} sessions for ${ticketKey} can be resumed in ConTower on ${r.host}. ` +
+    'Resume one, or start fresh in a new session.'
+  );
+}
+
+/** Why a session cannot be resumed, before the Start fresh question (VERM-131). */
+export function sessionUnavailableMessage(r: Extract<HandoffOutcome, { outcome: 'session-unavailable' }>, ticketKey: string): string {
+  const label = r.sessionLabel ? ` (${r.sessionLabel})` : '';
+  return `ConTower on ${r.host} cannot resume the session for ${ticketKey}${label}. What is missing:`;
+}
+
+export const START_FRESH_NOTE = 'Start fresh begins a new session in a free lane; the earlier session is not resumed.';

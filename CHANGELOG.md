@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fixtures. Version 1 messages are still accepted, and Vermilian still sends version 1 until the
   ticket panels can show the new results (VERM-131). An answer in a different version from the
   request is now reported as a bad response.
+- **Resume from Work in ConTower** (VERM-131). Vermilian now sends version 2 of the handoff
+  contract to a ConTower that accepts it, and version 1 to one that does not. On both ticket
+  panels, a resumed session shows the host and lane. When several sessions can be resumed, a
+  dialog lists each one with its times, host, directory and branch, with **Resume** on each and
+  **Start fresh** beside them. When a session cannot be resumed, a dialog says what is missing and
+  offers **Start fresh**. Cancel and Escape send nothing.
 
 ### Fixed
 

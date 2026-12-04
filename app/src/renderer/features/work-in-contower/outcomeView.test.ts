@@ -2,7 +2,15 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseWorkResult, type HandoffOutcome, type WorkResult } from '../../../shared/contowerHandoff';
-import { endedSessionMessage, outcomeView } from './outcomeView';
+import {
+  chooseSessionMessage,
+  endedSessionMessage,
+  localTime,
+  outcomeView,
+  sessionCandidateView,
+  sessionUnavailableMessage,
+  START_FRESH_NOTE,
+} from './outcomeView';
 
 const FIXTURES = path.join(__dirname, '..', '..', '..', 'shared', 'fixtures', 'contower');
 function result(name: string): WorkResult {
@@ -107,5 +115,44 @@ describe('outcomeView, version 2 outcomes (VERM-130)', () => {
     const v = outcomeView(r, 'READ-12');
     for (const m of r.outcome === 'session-unavailable' ? r.missing : []) expect(v.text).toContain(m.message);
     expect(v.text).toContain('Start it fresh');
+  });
+});
+
+describe('session dialogs (VERM-131)', () => {
+  it('formats a time as local YYYY-MM-DD HH:MM, and leaves a non-date alone', () => {
+    const d = new Date(2026, 10, 30, 9, 5);
+    expect(localTime(d.toISOString())).toBe('2026-11-30 09:05');
+    expect(localTime('yesterday')).toBe('yesterday');
+  });
+
+  it('shows each candidate with its label, times, host, directory and branch', () => {
+    const r = result('result-choose-session.json');
+    if (r.outcome !== 'choose-session') throw new Error('fixture');
+    const [withBranch, bare] = r.candidates;
+    const a = sessionCandidateView(withBranch);
+    expect(a.title).toBe(`${withBranch.label}, last active ${localTime(withBranch.lastActivityAt)}`);
+    expect(a.details).toEqual([`Started ${localTime(withBranch.startedAt)} on ${withBranch.host}`, `${withBranch.directory} · branch ${withBranch.branch}`]);
+    const b = sessionCandidateView(bare);
+    expect(b.title).toBe(`Last active ${localTime(bare.lastActivityAt)}`);
+    expect(b.details[1]).toBe(bare.directory);
+  });
+
+  it('asks which session to resume, naming the count, ticket and host', () => {
+    const r = result('result-choose-session.json');
+    if (r.outcome !== 'choose-session') throw new Error('fixture');
+    const text = chooseSessionMessage(r, 'READ-12');
+    expect(text).toContain(`${r.candidates.length} sessions for READ-12`);
+    expect(text).toContain(r.host);
+    expect(text).toContain('start fresh');
+  });
+
+  it('names the session that cannot be resumed; the missing pieces are listed separately', () => {
+    const r = result('result-session-unavailable.json');
+    if (r.outcome !== 'session-unavailable') throw new Error('fixture');
+    const text = sessionUnavailableMessage(r, 'READ-12');
+    expect(text).toContain(r.host);
+    expect(text).toContain(`(${r.sessionLabel})`);
+    expect(sessionUnavailableMessage({ ...r, sessionLabel: undefined }, 'READ-12')).not.toContain('(');
+    expect(START_FRESH_NOTE).toContain('not resumed');
   });
 });

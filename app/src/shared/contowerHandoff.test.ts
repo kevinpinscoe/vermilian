@@ -32,7 +32,7 @@ const request = (name: string): WorkRequest => {
 describe('contract constants', () => {
   it('names the contract, version and versioned endpoints', () => {
     expect(HANDOFF_CONTRACT).toBe('vermilian-contower');
-    expect(HANDOFF_VERSION).toBe(1);
+    expect(HANDOFF_VERSION).toBe(2);
     expect(HANDOFF_VERSIONS).toEqual([1, 2]);
     expect(HANDOFF_ENDPOINTS.health).toEqual({ method: 'GET', path: '/v1/health' });
     expect(HANDOFF_ENDPOINTS.work).toEqual({ method: 'POST', path: '/v1/work' });
@@ -179,8 +179,8 @@ describe('results', () => {
     expect(parseWorkResult({ ...r, reason: { code: 'something-new', message: 'x' } }).ok).toBe(true);
   });
 
-  it('a ConTower that does not accept version 1 is incompatible', () => {
-    const h = parseHealthResponse({ contract: HANDOFF_CONTRACT, versions: [2], app: 'contower', appVersion: '9.0.0' });
+  it('a ConTower that accepts no version this Vermilian speaks is incompatible', () => {
+    const h = parseHealthResponse({ contract: HANDOFF_CONTRACT, versions: [3], app: 'contower', appVersion: '9.0.0' });
     expect(h.ok && isCompatible(h.value)).toBe(false);
   });
 });
@@ -297,6 +297,9 @@ describe('version 2: resume (VERM-130)', () => {
     expect(negotiateVersion(v2.value)).toBe(2);
     expect(negotiateVersion(v1.value)).toBe(1);
     expect(isCompatible(v2.value)).toBe(true);
+    expect(isCompatible(v1.value)).toBe(true);
+    expect(isCompatible({ ...v1.value, versions: [2] })).toBe(true);
+    expect(isCompatible({ ...v1.value, versions: [3] })).toBe(false);
     expect(negotiateVersion({ ...v1.value, versions: [3] })).toBeNull();
   });
 });
