@@ -19,6 +19,7 @@ import type { ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
 import type { FakeJiraChange } from '../src/main/api/fakeJira';
+import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
 const viewRows = (page: Page) => tid(page, 'runway-list').locator('[data-testid="runway-row"]');
@@ -61,7 +62,7 @@ test.describe('Runway # in the ticket detail panel', () => {
   test('YouTrack: add at #N, move, remove and add at end from the panel; the Runway view follows', async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir());
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     const ws = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
     await seed(page, ws, ['yt:TEST-3', 'yt:TEST-4']);
 

@@ -17,6 +17,7 @@ import { test, expect, type Page } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
+import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
 const rows = (page: Page) => tid(page, 'runway-list').locator('[data-testid="runway-row"]');
@@ -179,7 +180,7 @@ test.describe('Runway view: add a ticket', () => {
   test('a YouTrack workspace: key, link at #1, a search pick at #2, a project-view link, a duplicate, and foreign links refused', async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir());
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     const configBefore = await page.evaluate(() => window.vermilian.getWorkspaceConfig());
 
     await tid(page, 'nav-runway').click();

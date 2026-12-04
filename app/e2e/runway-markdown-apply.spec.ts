@@ -20,6 +20,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
+import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 const RUNWAY_ENV = { VERMILIAN_E2E_YT_RUNWAY_FIXTURES: '1' };
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
@@ -197,7 +198,7 @@ test.describe('Runway: applying a Markdown import', () => {
     const userDataDir = freshUserDataDir();
     app = await launchAppWithUserDataDir(userDataDir, RUNWAY_ENV);
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     const activeId = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
     await tid(page, 'nav-runway').click();
     await expect(tid(page, 'runway-view')).toBeVisible();
@@ -224,7 +225,7 @@ test.describe('Runway: applying a Markdown import', () => {
   test('a group mapped to a workspace whose Runway has rows shows what is already there, what is added and what is not in the file', async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir(), RUNWAY_ENV);
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     const activeId = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
     await tid(page, 'nav-runway').click();
     await seedMarker(page, activeId);
@@ -242,7 +243,7 @@ test.describe('Runway: applying a Markdown import', () => {
   test('a mixed import applies both its tickets and a group of only sections and notes', async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir(), RUNWAY_ENV);
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     await tid(page, 'nav-runway').click();
     await stubOpenDialog(app, scratchFile('mixed.md', ['## Ship it', '- READ-12 Cache', '', '## Reading', '', '### Later', '', 'A paragraph to keep.', ''].join('\n')));
     await tid(page, 'runway-import-markdown').click();
@@ -269,7 +270,7 @@ test.describe('Runway: applying a Markdown import', () => {
   test('while Apply runs the preview is frozen: Skip, Undo and Escape do nothing, and what is written is what stayed on screen', async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir(), { ...RUNWAY_ENV, VERMILIAN_E2E_RUNWAY_APPLY_HOLD_MS: '2500' });
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     await tid(page, 'nav-runway').click();
     await stubOpenDialog(app, scratchFile('two.md', ['## Keep me', '- READ-12 Cache', '', '## Also keep', '- SYNC-3 Merge', ''].join('\n')));
     await tid(page, 'runway-import-markdown').click();
@@ -338,7 +339,7 @@ test.describe('Runway: a repeat import into a Runway that has rows (VERM-105)', 
   test('spec 2: after moving READ-20 to #1 and adding a key, the whole earlier sequence stays a prefix and only the new key is appended', async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir(), RUNWAY_ENV);
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     await tid(page, 'nav-runway').click();
     const id = await firstImport(app, page);
     // Runway writes are for the active workspace: switch to the new one to move READ-20.
@@ -384,7 +385,7 @@ test.describe('Runway: a repeat import into a Runway that has rows (VERM-105)', 
     const userDataDir = freshUserDataDir();
     app = await launchAppWithUserDataDir(userDataDir, RUNWAY_ENV);
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     await tid(page, 'nav-runway').click();
     const id = await firstImport(app, page);
     const before = await rowsOf(page, id);
@@ -404,7 +405,7 @@ test.describe('Runway: a repeat import into a Runway that has rows (VERM-105)', 
   test('spec 18: two Later sections each holding the same note import as two of each, and a second import adds nothing', async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir(), RUNWAY_ENV);
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     await tid(page, 'nav-runway').click();
     const md = ['## Repeated', '', '- READ-12 Cache', '', '### Later', '', 'Same note.', '', '### Later', '', 'Same note.', ''].join('\n');
     let dialog = await openImport(app, page, 'repeated.md', md);
@@ -431,7 +432,7 @@ test.describe('Runway: a repeat import into a Runway that has rows (VERM-105)', 
       VERMILIAN_E2E_YT_UNREADABLE: 'READ-101',
     });
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     const activeId = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
     await tid(page, 'nav-runway').click();
     const added = await page.evaluate((w) => window.vermilian.runwayItemsAddIssue({ workspaceId: w, issueId: 'yt:READ-101' }), activeId);
@@ -463,7 +464,7 @@ test.describe('Runway: a repeat import into a Runway that has rows (VERM-105)', 
     const userDataDir = freshUserDataDir();
     app = await launchAppWithUserDataDir(userDataDir, RUNWAY_ENV);
     const page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
     await tid(page, 'nav-runway').click();
     const id = await firstImport(app, page);
 

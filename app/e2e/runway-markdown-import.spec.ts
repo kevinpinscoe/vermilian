@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
+import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 // The fake YouTrack's Runway projects READ, SYNC and PLAT (VERM-94).
 const RUNWAY_ENV = { VERMILIAN_E2E_YT_RUNWAY_FIXTURES: '1' };
@@ -76,7 +77,7 @@ async function baseline(page: Page, userDataDir: string) {
 
 async function openRunway(app: ElectronApplication): Promise<{ page: Page; workspaceId: string }> {
   const page = await app.firstWindow();
-  await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+  await waitForWorkspaceReady(page);
   const workspaceId = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
   await tid(page, 'nav-runway').click();
   await expect(tid(page, 'runway-view')).toBeVisible();

@@ -20,6 +20,7 @@ import fs from 'fs';
 import path from 'path';
 import { launchApp, launchAppWithUserDataDir, freshUserDataDir } from './helpers/launch';
 import type { ElectronApplication } from '@playwright/test';
+import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 // Fixture project ids from src/main/api/fakeYouTrack.ts (0-e1..0-e4). A stale
 // id from "before a rebuild" is any id outside that set.
@@ -36,7 +37,7 @@ test.describe('Workspace config: stale-id pruning on save', () => {
   test.beforeEach(async () => {
     app = await launchApp();
     page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
   });
   test.afterEach(async () => { await app.close(); });
 
@@ -130,7 +131,7 @@ test.describe('Workspace config: startup precedence over a stale local cache', (
     });
     try {
       const page = await app.firstWindow();
-      await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+      await waitForWorkspaceReady(page);
 
       // The board must show the live fixture projects from the "server" —
       // not be empty, and not show the stale-only project.
@@ -152,7 +153,7 @@ test.describe('Workspace config: manual "Force resync from server"', () => {
   test.beforeEach(async () => {
     app = await launchApp();
     page = await app.firstWindow();
-    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+    await waitForWorkspaceReady(page);
   });
   test.afterEach(async () => { await app.close(); });
 
