@@ -77,13 +77,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (GHSA-ph3c-p786-j4rp). tar is reached only through node-gyp in the Electron Forge toolchain and is
   not part of the packaged app. tar's remaining alerts are fixed only in tar 8, which node-gyp
   cannot use yet. They stay open under a temporary, reviewed risk acceptance (VERM-192, VERM-194),
-  including two that GitHub had dismissed automatically and that were reopened.
+  including two that GitHub had dismissed automatically and that were reopened. Four further
+  advisories, which GitHub records only against tar 7.5.22 and later, became alerts when 7.5.24
+  merged. The code they describe is identical in every tar 7 release from 7.5.21 on, so 7.5.24
+  is still the safest tar 7 and they are assessed under VERM-193.
 - **Each platform's package is checked for node-tar code in CI** (VERM-193). The SQLite packaged
   check now also inspects every freshly built package (Linux x64 and arm64, macOS, Windows) and
   uploads a small report, including which node-gyp built native dependencies during install.
 - **Automatic Dependabot dismissals are not risk acceptance** (VERM-55). The dependency
   maintenance policy in `RUNBOOK.md` now says how build-time and release dependencies are judged,
   and that any temporary risk acceptance is documented, approved and reviewed on a schedule.
+- **A security upgrade must now show a net security improvement** (VERM-55, VERM-193). Before
+  one is approved, the advisories for both the installed and the proposed version are listed,
+  with what the upgrade resolves, what it brings in, how each is reached, compatibility, a
+  written justification, and a check of the alerts on `main` after the merge.
 
 ## [1.9.0] - 2026-12-02
 
