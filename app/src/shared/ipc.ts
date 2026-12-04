@@ -29,6 +29,8 @@ import type {
 export const IPC = {
   getConfig: 'settings:getConfig',
   saveConfig: 'settings:saveConfig',
+  getSettingsDamage: 'settings:getDamage',
+  recoverSettings: 'settings:recover',
   credentialStatus: 'credentials:status',
   encryptPlaintextCredentials: 'credentials:encryptPlaintext',
   saveYouTrackToken: 'credentials:saveYouTrackToken',
@@ -888,6 +890,14 @@ export type ConfigSyncStatus =
 export interface VermilianAPI {
   getConfig(): Promise<AppConfig>;
   saveConfig(patch: Partial<AppConfig>): Promise<{ ok: boolean }>;
+  // A settings file that cannot be read (VERM-166).
+  getSettingsDamage(): Promise<import('./settingsRecovery').SettingsDamage | null>;
+  /** 'defaults' is refused unless `confirmed` is true. */
+  recoverSettings(
+    action: import('./settingsRecovery').SettingsRecoveryAction,
+    confirmed?: boolean,
+  ): Promise<import('./settingsRecovery').SettingsRecoveryResult>;
+  onSettingsDamageChanged(callback: () => void): void;
   credentialStatus(): Promise<CredentialStatus>;
   encryptPlaintextCredentials(): Promise<EncryptPlaintextResult>;
   saveYouTrackToken(token: string): Promise<SaveSecretResult>;

@@ -7,6 +7,7 @@ import started from 'electron-squirrel-startup';
 import { createWindow, registerQuitProtection } from './main/window';
 import { registerIpc } from './main/ipc';
 import { windowCloseQuits } from './main/windowClose';
+import { ensureSettingsBackup } from './main/services/config';
 import { encryptPlaintextSecrets } from './main/services/credentials';
 import { runSqliteSelfTest } from './main/services/sqliteSelfTest';
 
@@ -35,6 +36,7 @@ if (started) {
     // Plain-text credentials left by versions before VERM-57 are encrypted
     // as soon as safeStorage can; Settings reports any that remain.
     if (process.env.VERMILIAN_E2E !== '1') void encryptPlaintextSecrets().catch(() => {});
+    void ensureSettingsBackup();
     registerQuitProtection();
     createWindow();
   });

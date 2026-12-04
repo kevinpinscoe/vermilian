@@ -61,12 +61,12 @@ describe('credentialSources in app-config.json', () => {
 describe('overlapping saves', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  function holdFirst(op: 'writeFile' | 'rename') {
+  function holdFirst(op: 'open' | 'rename') {
     let release!: () => void;
     const released = new Promise<void>((r) => { release = r; });
     let reached!: () => void;
     const held = new Promise<void>((r) => { reached = r; });
-    const original = fs[op] as (...a: unknown[]) => Promise<void>;
+    const original = fs[op] as (...a: unknown[]) => Promise<unknown>;
     let first = true;
     vi.spyOn(fs, op).mockImplementation((async (...a: unknown[]) => {
       if (first) {
@@ -81,7 +81,7 @@ describe('overlapping saves', () => {
   const othersRun = () => new Promise((r) => setTimeout(r, 50));
   const saved = () => JSON.parse(readFileSync(file(), 'utf8')) as Record<string, unknown>;
 
-  it.each(['writeFile', 'rename'] as const)('keeps both fields and neither fails (first %s held)', async (op) => {
+  it.each(['open', 'rename'] as const)('keeps both fields and neither fails (first %s held)', async (op) => {
     const gate = holdFirst(op);
     const a = writeConfig({ claudeKeyFile: '/a' });
     await gate.held;
@@ -91,7 +91,7 @@ describe('overlapping saves', () => {
     gate.release();
     expect((await results).map((r) => (r.status === 'rejected' ? String(r.reason) : 'ok'))).toEqual(['ok', 'ok']);
     expect(saved()).toMatchObject({ claudeKeyFile: '/a', jiraTokenFile: '/b' });
-    expect(readdirSync(state.userData)).toEqual(['app-config.json']);
+    expect(readdirSync(state.userData).sort()).toEqual(['app-config.json', 'app-config.json.last-good']);
   });
 
   it('later saves of one field win in call order', async () => {
@@ -100,7 +100,7 @@ describe('overlapping saves', () => {
   });
 
   it('a change built from the current config keeps the one saved just before it', async () => {
-    const gate = holdFirst('writeFile');
+    const gate = holdFirst('open');
     const add = (ref: string) => writeConfig((cur) => ({
       credentialSources: { ...cur.credentialSources, [ref]: { command: '', file: `/${ref}` } },
     }));
@@ -115,12 +115,12 @@ describe('overlapping saves', () => {
 
   it('a change that returns null writes nothing', async () => {
     await writeConfig({ claudeKeyFile: '/a' });
-    const write = vi.spyOn(fs, 'writeFile');
+    const write = vi.spyOn(fs, 'open');
     expect(await writeConfig(() => null)).toBeNull();
     expect(write).not.toHaveBeenCalled();
   });
 
-  it.each(['writeFile', 'rename'] as const)('a failed %s rejects its own caller and does not block the next save', async (op) => {
+  it.each(['open', 'rename'] as const)('a failed %s rejects its own caller and does not block the next save', async (op) => {
     vi.spyOn(fs, op).mockRejectedValueOnce(new Error('disk full'));
     const [a, b] = await Promise.allSettled([writeConfig({ claudeKeyFile: '/a' }), writeConfig({ jiraTokenFile: '/b' })]);
     expect(a).toMatchObject({ status: 'rejected', reason: { message: 'disk full' } });
@@ -143,6 +143,6 @@ describe('overlapping saves', () => {
     const tokens = { youtrackToken: 'x', claudeKey: 'x', jiraToken: 'x', apiKey: 'x' };
     await writeConfig({ claudeKeyFile: '/a', ...tokens } as never);
     expect(Object.keys(saved()).filter((k) => k in tokens)).toEqual([]);
-    expect(rename).toHaveBeenCalledWith(`${file()}.tmp`, file());
+    expect(rename).toHaveBeenCalledWith(expect.stringMatching(/app-config\.json\.[\w-]+\.tmp$/), file());
   });
 });

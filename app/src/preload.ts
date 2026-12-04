@@ -62,6 +62,12 @@ import type { VermilianConfig } from './shared/workspace';
 const api: VermilianAPI = {
   getConfig: () => ipcRenderer.invoke(IPC.getConfig),
   saveConfig: (patch: Partial<AppConfig>) => ipcRenderer.invoke(IPC.saveConfig, patch),
+  getSettingsDamage: () => ipcRenderer.invoke(IPC.getSettingsDamage),
+  recoverSettings: (action, confirmed) => ipcRenderer.invoke(IPC.recoverSettings, action, confirmed),
+  onSettingsDamageChanged: (callback: () => void) => {
+    ipcRenderer.removeAllListeners('settings:damage-changed');
+    ipcRenderer.on('settings:damage-changed', () => callback());
+  },
   credentialStatus: () => ipcRenderer.invoke(IPC.credentialStatus),
   encryptPlaintextCredentials: () => ipcRenderer.invoke(IPC.encryptPlaintextCredentials),
   saveYouTrackToken: (token: string) => ipcRenderer.invoke(IPC.saveYouTrackToken, token),

@@ -951,6 +951,54 @@ to an empty directory and pass `-dev-no-store-token`, so it cannot replace a sto
 
 ---
 
+## Damaged settings file or workspace layout (VERM-166)
+
+Both files are in Vermilian's user data directory (`~/.config/Vermilian/` on Linux). The message on
+screen gives the full path.
+
+### Settings: `app-config.json`
+
+When the file exists but cannot be read, a message stays at the top of the window and no settings
+changes are saved. Vermilian changes nothing until you choose:
+
+| Action | What it does |
+| --- | --- |
+| **Try again** | Reads the file again, for example after you repaired it or its permissions |
+| **Restore last good settings** | Replaces it with `app-config.json.last-good`, whose date is shown. Disabled, with the reason, when that copy is missing or damaged |
+| **Start with defaults** | Asks for confirmation, then replaces it with default settings. Not available while a timer runs |
+
+Files that can appear beside it:
+
+| File | Meaning |
+| --- | --- |
+| `app-config.json.last-good` | Copy of the settings last saved, or of the first valid settings found at start-up. Holds no credentials |
+| `app-config.json.damaged-<UTC time>-<random>` | The damaged file, unchanged and with its original permissions |
+| `app-config.json.last-good.kept-<UTC time>-<random>` | The earlier last good copy, kept before starting with defaults or after the settings file went missing |
+| `app-config.json.<process>-<random>.tmp` | Left by a crash during a write. Never read |
+
+The `damaged`, `kept` and `.tmp` files are never removed automatically. Delete them once they are no
+longer needed, with Vermilian closed. A `damaged` file can hold anything the original did.
+
+To put one back by hand: quit Vermilian, copy it over `app-config.json`, run
+`chmod 600 app-config.json`, and start Vermilian. No message at the top of the window means it was
+read.
+
+### Workspace layout: `workspace-config.json`
+
+This is a local copy of the shared layout (legacy storage only). If it is damaged, the shared layout
+is used and the damaged file is kept as `workspace-config.json.damaged-<UTC time>-<random>`. If there
+is no shared layout either, for example offline, the left rail shows an error with **Try again**.
+Nothing is created, saved or shared in that state. Reconnect to YouTrack, or put a valid copy back,
+then choose **Try again**.
+
+### What the file writes guarantee
+
+- Contents are flushed before the rename, and the directory after it where the platform supports it.
+  Windows does not support the directory step.
+- Files are owner-only. Existing permissions are never widened.
+- Writes are in order within one Vermilian process only. Two processes on one profile cannot corrupt
+  the file, but one can replace the other's change.
+
 ## Dependency maintenance (VERM-55)
 
 Dependabot (`.github/dependabot.yml`) checks `app/` (npm) and the workflows (GitHub

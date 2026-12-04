@@ -1,0 +1,35 @@
+.banner {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 50%;
+  overflow: auto;
+  padding: 12px 16px;
+  font: var(--font-text2-normal);
+  color: var(--primary-text-color);
+  background: var(--negative-color-selected);
+  border-bottom: 2px solid var(--negative-color);
+}
+
+.path {
+  font-family: monospace;
+  overflow-wrap: anywhere;
+}
+
+.error {
+  font-weight: 600;
+}
+
+.actions,
+.confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.confirm > span {
+  flex-basis: 100%;
+}

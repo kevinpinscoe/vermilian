@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { AppConfig } from '../../../shared/config';
 
@@ -5,6 +6,7 @@ import type { AppConfig } from '../../../shared/config';
 // must import from here so there is never a key mismatch.
 export const CONFIG_QUERY_KEY = ['config'] as const;
 export const CRED_STATUS_QUERY_KEY = ['cred-status'] as const;
+export const SETTINGS_DAMAGE_QUERY_KEY = ['settings-damage'] as const;
 export const JIRA_PROFILE_QUERY_KEY = ['jira-profile'] as const;
 export const OPENBAO_STATE_QUERY_KEY = ['openbao-state'] as const;
 
@@ -12,6 +14,20 @@ export function useConfig() {
   return useQuery({
     queryKey: CONFIG_QUERY_KEY,
     queryFn: () => window.vermilian.getConfig(),
+  });
+}
+
+/** The settings file's damage, or null; follows damage found mid-session (VERM-166). */
+export function useSettingsDamage() {
+  const qc = useQueryClient();
+  useEffect(() => {
+    window.vermilian.onSettingsDamageChanged(() => {
+      void qc.invalidateQueries({ queryKey: SETTINGS_DAMAGE_QUERY_KEY });
+    });
+  }, [qc]);
+  return useQuery({
+    queryKey: SETTINGS_DAMAGE_QUERY_KEY,
+    queryFn: () => window.vermilian.getSettingsDamage(),
   });
 }
 
