@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Refresh buttons** (VERM-163) in All tasks, the Jira board, and the YouTrack and Jira ticket
   panels. Each reads the tracker again at once. Refreshing a ticket panel also updates the ticket's
   row or card on the board. If the read fails, what was loaded stays on screen with the reason.
+- **Version 2 of the Work in ConTower handoff contract** (VERM-130), for resuming an ended session:
+  a resume choice, and the `resumed`, `choose-session` and `session-unavailable` results, with
+  fixtures. Version 1 messages are still accepted, and Vermilian still sends version 1 until the
+  ticket panels can show the new results (VERM-131). An answer in a different version from the
+  request is now reported as a bad response.
 
 ### Fixed
 

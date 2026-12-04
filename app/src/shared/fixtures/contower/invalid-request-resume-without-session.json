@@ -1,0 +1,22 @@
+{
+  "contract": "vermilian-contower",
+  "version": 2,
+  "requestId": "00000000-0000-4000-8000-000000000009",
+  "createdAt": "2026-12-01T15:00:00Z",
+  "ticket": {
+    "tracker": "youtrack",
+    "instance": "https://youtrack.example.test",
+    "nativeId": "2-45",
+    "key": "READ-12",
+    "summary": "Synthetic reader ticket",
+    "url": "https://youtrack.example.test/issue/READ-12"
+  },
+  "client": {
+    "app": "vermilian",
+    "version": "1.9.0"
+  },
+  "followsRequestId": "00000000-0000-4000-8000-000000000001",
+  "choice": {
+    "kind": "resume"
+  }
+}

@@ -86,3 +86,26 @@ describe('endedSessionMessage', () => {
     expect(endedSessionMessage({ ...r, sessionLabel: undefined }, 'READ-12')).not.toContain('(');
   });
 });
+
+describe('outcomeView, version 2 outcomes (VERM-130)', () => {
+  it('names the lane a session was resumed in', () => {
+    const r = result('result-resumed.json');
+    const v = outcomeView(r, 'READ-12');
+    expect(v.tone).toBe('positive');
+    expect(v.text).toContain('Resumed READ-12');
+    expect(v.text).toContain('spare-2');
+  });
+
+  it('counts the sessions that can be resumed and offers Start fresh', () => {
+    const v = outcomeView(result('result-choose-session.json'), 'READ-12');
+    expect(v.tone).toBe('warning');
+    expect(v.text).toMatch(/^2 sessions .* start fresh\.$/);
+  });
+
+  it('says what is missing when a session cannot be resumed', () => {
+    const r = result('result-session-unavailable.json');
+    const v = outcomeView(r, 'READ-12');
+    for (const m of r.outcome === 'session-unavailable' ? r.missing : []) expect(v.text).toContain(m.message);
+    expect(v.text).toContain('Start it fresh');
+  });
+});

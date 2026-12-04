@@ -1,4 +1,5 @@
-// The Work in ConTower handoff contract (VERM-125, epic VERM-124).
+// The Work in ConTower handoff contract (VERM-125, epic VERM-124; version 2,
+// resume, VERM-130).
 //
 // Vermilian asks ConTower to work a ticket; ConTower decides how (focus a live
 // lane, start in an eligible lane, or ask) and answers on the same connection.
@@ -11,7 +12,15 @@
 // fixtures in ./fixtures/contower/ without importing Vermilian.
 
 export const HANDOFF_CONTRACT = 'vermilian-contower' as const;
+/**
+ * The version this Vermilian sends. Version 2 (resume) is understood by the
+ * validators below; the client moves to it with the panels that show its
+ * outcomes (VERM-131).
+ */
 export const HANDOFF_VERSION = 1 as const;
+/** Every version the validators accept. Version 2 is a superset of version 1. */
+export const HANDOFF_VERSIONS = [1, 2] as const;
+export type HandoffVersion = (typeof HANDOFF_VERSIONS)[number];
 
 /** Versioned endpoints on ConTower's socket. */
 export const HANDOFF_ENDPOINTS = {
@@ -89,17 +98,24 @@ export function sameTicket(a: TicketIdentity, b: TicketIdentity): boolean {
 
 // ---------------------------------------------------------------- request
 
-export type HandoffChoice = { kind: 'lane'; laneId: string } | { kind: 'start-fresh' };
+/**
+ * Kevin's answer to a question ConTower asked. `resume` (version 2 only) names
+ * one of the sessions a choose-session result offered.
+ */
+export type HandoffChoice =
+  | { kind: 'lane'; laneId: string }
+  | { kind: 'start-fresh' }
+  | { kind: 'resume'; sessionId: string };
 
 export interface WorkRequest {
   contract: typeof HANDOFF_CONTRACT;
-  version: typeof HANDOFF_VERSION;
+  version: HandoffVersion;
   /** One per click; a retry of the same click reuses it. UUID. */
   requestId: string;
   /** ISO 8601 UTC. */
   createdAt: string;
   ticket: HandoffTicket;
-  /** Set on a follow-up that answers a choose-lane or ended-session-known result. */
+  /** Set on a follow-up that answers a choose-lane, ended-session-known, choose-session or session-unavailable result. */
   followsRequestId?: string;
   choice?: HandoffChoice;
   client: { app: 'vermilian'; version: string };
@@ -135,12 +151,57 @@ export const KNOWN_REFUSAL_CODES = [
   'lane-changed',
   'unknown-choice',
   'not-implemented',
+  'session-unknown',
 ] as const;
 export type RefusalCode = (typeof KNOWN_REFUSAL_CODES)[number] | (string & {});
 
+/** A Claude Code session ConTower could resume (version 2). */
+export interface SessionCandidate {
+  /** Claude Code's session ID; sent back in a resume choice. */
+  sessionId: string;
+  /** When the session started. ISO 8601 UTC. */
+  startedAt: string;
+  /** The working directory it would be resumed from. */
+  directory: string;
+  /** The Git branch at its last activity. Absent when unknown or not in a repository. */
+  branch?: string;
+  /** Its last recorded activity. ISO 8601 UTC. */
+  lastActivityAt: string;
+  /** The host the session ran on. */
+  host: string;
+  /** What Kevin sees, e.g. the lane name it ran in. */
+  label?: string;
+}
+
+/**
+ * What ConTower's check found missing (CT-43). Unknown codes from a newer
+ * ConTower are kept as strings; the message is always shown.
+ */
+export const KNOWN_MISSING_CODES = [
+  'other-host',
+  'still-active',
+  'projects-unreadable',
+  'transcript-missing',
+  'transcript-ambiguous',
+  'transcript-unreadable',
+  'transcript-empty',
+  'session-mismatch',
+  'directory-unknown',
+  'directory-mismatch',
+  'directory-missing',
+  'worktree-missing',
+  'worktree-broken',
+] as const;
+export type MissingCode = (typeof KNOWN_MISSING_CODES)[number] | (string & {});
+
+export interface MissingPiece {
+  code: MissingCode;
+  message: string;
+}
+
 interface ResultBase {
   contract: typeof HANDOFF_CONTRACT;
-  version: typeof HANDOFF_VERSION;
+  version: HandoffVersion;
   requestId: string;
   /** ISO 8601 UTC. */
   completedAt: string;
@@ -154,7 +215,14 @@ export type WorkResult =
   | (ResultBase & { outcome: 'choose-lane'; candidates: LaneCandidate[] })
   | (ResultBase & { outcome: 'no-capacity'; eligibleLanes: number })
   | (ResultBase & { outcome: 'ended-session-known'; endedAt?: string; sessionLabel?: string })
-  | (ResultBase & { outcome: 'refused'; reason: { code: RefusalCode; message: string } });
+  | (ResultBase & { outcome: 'refused'; reason: { code: RefusalCode; message: string } })
+  // Version 2 only.
+  | (ResultBase & { version: 2; outcome: 'resumed'; lane: HandoffLane; sessionId: string })
+  | (ResultBase & { version: 2; outcome: 'choose-session'; candidates: SessionCandidate[] })
+  | (ResultBase & { version: 2; outcome: 'session-unavailable'; sessionId?: string; sessionLabel?: string; missing: MissingPiece[] });
+
+/** Outcomes a version 1 result may not carry. */
+export const V2_OUTCOMES = ['resumed', 'choose-session', 'session-unavailable'] as const;
 
 export type WorkOutcome = WorkResult['outcome'];
 
@@ -198,9 +266,12 @@ const isStr = (v: unknown, max = 512): v is string => typeof v === 'string' && v
 const isIso = (v: unknown): v is string => isStr(v, 40) && !Number.isNaN(Date.parse(v as string));
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
 
+const isVersion = (v: unknown): v is HandoffVersion => (HANDOFF_VERSIONS as readonly unknown[]).includes(v);
+const isUuid = (v: unknown): v is string => isStr(v, 64) && UUID_RE.test(v);
+
 function checkEnvelope(o: Obj): string | null {
   if (o.contract !== HANDOFF_CONTRACT) return 'contract must be "vermilian-contower"';
-  if (o.version !== HANDOFF_VERSION) return `unsupported version: ${JSON.stringify(o.version)}`;
+  if (!isVersion(o.version)) return `unsupported version: ${JSON.stringify(o.version)}`;
   if (!isStr(o.requestId, 64) || !UUID_RE.test(o.requestId)) return 'requestId must be a lower-case UUID';
   return null;
 }
@@ -237,8 +308,11 @@ export function parseWorkRequest(raw: unknown): Parsed<WorkRequest> {
     if (!isObj(c)) return fail('choice must be an object');
     if (c.kind === 'lane') {
       if (!isStr(c.laneId)) return fail('choice.laneId is required');
+    } else if (c.kind === 'resume') {
+      if (raw.version !== 2) return fail('a resume choice needs version 2');
+      if (!isUuid(c.sessionId)) return fail('choice.sessionId must be a lower-case UUID');
     } else if (c.kind !== 'start-fresh') {
-      return fail('choice.kind must be lane or start-fresh');
+      return fail(raw.version === 2 ? 'choice.kind must be lane, start-fresh or resume' : 'choice.kind must be lane or start-fresh');
     }
     if (!isStr(raw.followsRequestId, 64) || !UUID_RE.test(raw.followsRequestId)) return fail('a choice requires followsRequestId');
     if (raw.followsRequestId === raw.requestId) return fail('followsRequestId must differ from requestId');
@@ -253,12 +327,31 @@ function checkLane(l: unknown, where: string): string | null {
   return null;
 }
 
+function checkCandidate(c: unknown, where: string): string | null {
+  if (!isObj(c)) return `${where} must be an object`;
+  if (!isUuid(c.sessionId)) return `${where}.sessionId must be a lower-case UUID`;
+  if (!isIso(c.startedAt)) return `${where}.startedAt must be an ISO 8601 time`;
+  if (!isStr(c.directory, 4096)) return `${where}.directory is required`;
+  if (c.branch !== undefined && !isStr(c.branch, 256)) return `${where}.branch must be a non-empty string`;
+  if (!isIso(c.lastActivityAt)) return `${where}.lastActivityAt must be an ISO 8601 time`;
+  if (!isStr(c.host, 255)) return `${where}.host is required`;
+  if (c.label !== undefined && !isStr(c.label, 256)) return `${where}.label must be a non-empty string`;
+  return null;
+}
+
+function checkMissing(m: unknown, where: string): string | null {
+  if (!isObj(m) || !isStr(m.code, 64) || !isStr(m.message, 1024)) return `${where} must have code and message`;
+  return null;
+}
+
 export function parseWorkResult(raw: unknown): Parsed<WorkResult> {
   if (!isObj(raw)) return fail('result must be a JSON object');
   const env = checkEnvelope(raw);
   if (env) return fail(env);
   if (!isIso(raw.completedAt)) return fail('completedAt must be an ISO 8601 time');
   if (!isStr(raw.host, 255)) return fail('host is required');
+  if (raw.version === 1 && (V2_OUTCOMES as readonly unknown[]).includes(raw.outcome)) return fail(`${String(raw.outcome)} needs version 2`);
+  if (raw.version === 2 && raw.outcome === 'ended-session-known') return fail('ended-session-known is version 1 only; version 2 answers with resumed, choose-session or session-unavailable');
   let e: string | null = null;
   switch (raw.outcome) {
     case 'focused': {
@@ -285,6 +378,23 @@ export function parseWorkResult(raw: unknown): Parsed<WorkResult> {
       if (!isObj(r) || !isStr(r.code, 64) || !isStr(r.message, 1024)) e = 'reason must have code and message';
       break;
     }
+    case 'resumed':
+      e = checkLane(raw.lane, 'lane') ?? (isUuid(raw.sessionId) ? null : 'sessionId must be a lower-case UUID');
+      break;
+    case 'choose-session':
+      if (!Array.isArray(raw.candidates) || raw.candidates.length < 2) e = 'choose-session needs at least two candidates';
+      else {
+        e = raw.candidates.map((c, i) => checkCandidate(c, `candidates[${i}]`)).find(Boolean) ?? null;
+        const ids = raw.candidates.map((c) => (c as Obj).sessionId);
+        if (!e && new Set(ids).size !== ids.length) e = 'choose-session candidates must be different sessions';
+      }
+      break;
+    case 'session-unavailable':
+      if (raw.sessionId !== undefined && !isUuid(raw.sessionId)) e = 'sessionId must be a lower-case UUID';
+      else if (raw.sessionLabel !== undefined && !isStr(raw.sessionLabel, 256)) e = 'sessionLabel must be a non-empty string';
+      else if (!Array.isArray(raw.missing) || raw.missing.length < 1) e = 'session-unavailable must say what is missing';
+      else e = raw.missing.map((m, i) => checkMissing(m, `missing[${i}]`)).find(Boolean) ?? null;
+      break;
     default:
       e = `unknown outcome: ${JSON.stringify(raw.outcome)}`;
   }
@@ -302,4 +412,14 @@ export function parseHealthResponse(raw: unknown): Parsed<HealthResponse> {
 /** True when this Vermilian can talk to the ConTower that answered /v1/health. */
 export function isCompatible(health: HealthResponse): boolean {
   return health.versions.includes(HANDOFF_VERSION);
+}
+
+/**
+ * The highest version both sides accept, for a client that can send either:
+ * 2 when ConTower lists it, else 1, else null (incompatible). A ConTower that
+ * lists only version 1 never receives a resume choice.
+ */
+export function negotiateVersion(health: HealthResponse): HandoffVersion | null {
+  const shared = HANDOFF_VERSIONS.filter((v) => health.versions.includes(v));
+  return shared.length ? shared[shared.length - 1] : null;
 }

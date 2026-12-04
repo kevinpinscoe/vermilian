@@ -301,6 +301,14 @@ describe('work requests', () => {
     expect(outcomeOf(out)).toBe('unavailable:bad-response');
   });
 
+  it('is bad-response for an answer in a different version from the request (VERM-130)', async () => {
+    await serve(answer('result-resumed.json'));
+    expect(outcomeOf(await client().work(args()))).toBe('unavailable:bad-response');
+    await new Promise<void>((r) => server!.close(() => r()));
+    await serve((_r, body, res) => json(res, { ...fixture('result-started.json'), version: 2, requestId: JSON.parse(body).requestId }));
+    expect(outcomeOf(await client().work(args()))).toBe('unavailable:bad-response');
+  });
+
   it('is bad-response for a malformed, non-JSON or non-200 answer', async () => {
     await serve((_r, _b, res) => json(res, { outcome: 'queued' }));
     expect(outcomeOf(await client().work(args()))).toBe('unavailable:bad-response');
