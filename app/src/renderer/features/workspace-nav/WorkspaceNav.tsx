@@ -11,10 +11,13 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { VermilianConfig, Workspace, WorkspaceFolder, YouTrackProject, BoardIssue } from '../../../shared/workspace';
-import { makeInitialConfig, allAssignedProjectIds } from '../../../shared/workspace';
+import {
+  makeInitialConfig, allAssignedProjectIds, addProjectToWorkspace, removeProjectFromWorkspace, moveProjectToWorkspace,
+  moveProjectToFolder, reorderProjectInFolder, renameFolder, deleteFolder,
+} from '../../../shared/workspace';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useBoardDragStore } from '../../stores/boardDrag';
-import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY, SAVE_WORKSPACE_CONFIG_KEY } from './api';
+import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useSharedMembership, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY, SAVE_WORKSPACE_CONFIG_KEY } from './api';
 import { workspaceReady } from './readiness';
 import { useConfig } from '../settings/api';
 import type { WorkspaceStorageMode } from '../../../shared/activeWorkspace';
@@ -53,62 +56,8 @@ function isInbox(projectName: string): boolean {
 }
 
 // ─── Project assignment helpers ───────────────────────────────────────────────
-
-function moveProjectToWorkspace(
-  config: VermilianConfig,
-  projectId: string,
-  targetWorkspaceId: string,
-): VermilianConfig {
-  // Remove from every folder in every workspace
-  const stripped = config.workspaces.map((ws) => ({
-    ...ws,
-    folders: ws.folders.map((f) => ({
-      ...f,
-      projectIds: f.projectIds.filter((id) => id !== projectId),
-    })),
-  }));
-
-  // Add to target workspace: first existing folder, or create a "Projects" folder
-  const updated = stripped.map((ws) => {
-    if (ws.id !== targetWorkspaceId) return ws;
-    if (ws.folders.length > 0) {
-      return {
-        ...ws,
-        folders: ws.folders.map((f, i) =>
-          i === 0 ? { ...f, projectIds: [...f.projectIds, projectId] } : f,
-        ),
-      };
-    }
-    return {
-      ...ws,
-      folders: [{
-        id: `folder-${Date.now()}`,
-        name: 'Projects',
-        order: 0,
-        parentId: null,
-        projectIds: [projectId],
-      }],
-    };
-  });
-
-  return { ...config, workspaces: updated };
-}
-
-function reorderProjectInFolder(
-  config: VermilianConfig,
-  folderId: string,
-  fromIndex: number,
-  toIndex: number,
-): VermilianConfig {
-  const workspaces = config.workspaces.map((ws) => ({
-    ...ws,
-    folders: ws.folders.map((f) => {
-      if (f.id !== folderId) return f;
-      return { ...f, projectIds: arrayMove(f.projectIds, fromIndex, toIndex) };
-    }),
-  }));
-  return { ...config, workspaces };
-}
+// Project and folder operations live in shared/workspace.ts and each names the
+// workspace it changes (VERM-134).
 
 function reorderFolders(
   config: VermilianConfig,
@@ -125,24 +74,6 @@ function reorderFolders(
     const moved = arrayMove(sorted, fromIndex, toIndex);
     return { ...ws, folders: moved.map((f, i) => ({ ...f, order: i })) };
   });
-  return { ...config, workspaces };
-}
-
-function moveProjectToFolder(
-  config: VermilianConfig,
-  projectId: string,
-  targetFolderId: string,
-): VermilianConfig {
-  // Remove from its current folder then add to the target folder (same workspace)
-  const workspaces = config.workspaces.map((ws) => ({
-    ...ws,
-    folders: ws.folders.map((f) => {
-      if (f.id === targetFolderId) {
-        return { ...f, projectIds: [...f.projectIds.filter((id) => id !== projectId), projectId] };
-      }
-      return { ...f, projectIds: f.projectIds.filter((id) => id !== projectId) };
-    }),
-  }));
   return { ...config, workspaces };
 }
 
@@ -167,29 +98,6 @@ function createFolder(
       ],
     };
   });
-  return { ...config, workspaces };
-}
-
-function renameFolder(
-  config: VermilianConfig,
-  folderId: string,
-  newName: string,
-): VermilianConfig {
-  const workspaces = config.workspaces.map((ws) => ({
-    ...ws,
-    folders: ws.folders.map((f) => (f.id === folderId ? { ...f, name: newName } : f)),
-  }));
-  return { ...config, workspaces };
-}
-
-function deleteFolder(
-  config: VermilianConfig,
-  folderId: string,
-): VermilianConfig {
-  const workspaces = config.workspaces.map((ws) => ({
-    ...ws,
-    folders: ws.folders.filter((f) => f.id !== folderId),
-  }));
   return { ...config, workspaces };
 }
 
@@ -233,11 +141,17 @@ interface ProjectContextMenuProps {
   onMoveToWorkspace: (targetWorkspaceId: string) => void;
   onMoveToFolder: (targetFolderId: string) => void;
   onClose: () => void;
+  // Shared project membership (VERM-134): the workspaces holding the project,
+  // and an add or remove for one workspace in place of a move.
+  shared?: {
+    holding: ReadonlySet<string>;
+    onToggle: (workspaceId: string, holds: boolean) => void;
+  };
 }
 
 function ProjectContextMenu({
   x, y, projectName, workspaces, currentWorkspaceId, currentFolderId,
-  workspaceFolders, onMoveToWorkspace, onMoveToFolder, onClose,
+  workspaceFolders, onMoveToWorkspace, onMoveToFolder, onClose, shared,
 }: ProjectContextMenuProps) {
   return (
     <ContextMenuBase x={x} y={y} onClose={onClose}>
@@ -259,19 +173,51 @@ function ProjectContextMenu({
           ))}
         </>
       )}
-      <div className={styles.contextMenuSection}>Move to workspace</div>
-      {workspaces.map((ws) => (
-        <button
-          key={ws.id}
-          type="button"
-          className={`${styles.contextMenuItem} ${ws.id === currentWorkspaceId ? styles.contextMenuItemCurrent : ''}`}
-          onClick={() => { onMoveToWorkspace(ws.id); onClose(); }}
-        >
-          <span className={styles.contextMenuInitial}>{initial(ws.name)}</span>
-          <span>{ws.name}</span>
-          {ws.id === currentWorkspaceId && <span className={styles.contextMenuCheck}>✓</span>}
-        </button>
-      ))}
+      {shared ? (
+        <>
+          <div className={styles.contextMenuSection}>In workspaces</div>
+          {workspaces.map((ws) => {
+            const holds = shared.holding.has(ws.id);
+            // The last workspace holding it is kept here: taking it out of
+            // every workspace is done from Add projects, where it is explicit.
+            const last = holds && shared.holding.size === 1;
+            return (
+              <button
+                key={ws.id}
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={holds}
+                disabled={last}
+                data-testid="project-workspace-toggle"
+                data-ws-name={ws.name}
+                title={last ? 'Its only workspace. Use Add projects to remove it from every workspace.' : holds ? `Remove from “${ws.name}”` : `Also add to “${ws.name}”`}
+                className={`${styles.contextMenuItem} ${holds ? styles.contextMenuItemCurrent : ''}`}
+                onClick={() => { shared.onToggle(ws.id, holds); onClose(); }}
+              >
+                <span className={styles.contextMenuInitial}>{initial(ws.name)}</span>
+                <span>{ws.name}</span>
+                {holds && <span className={styles.contextMenuCheck}>✓</span>}
+              </button>
+            );
+          })}
+        </>
+      ) : (
+        <>
+          <div className={styles.contextMenuSection}>Move to workspace</div>
+          {workspaces.map((ws) => (
+            <button
+              key={ws.id}
+              type="button"
+              className={`${styles.contextMenuItem} ${ws.id === currentWorkspaceId ? styles.contextMenuItemCurrent : ''}`}
+              onClick={() => { onMoveToWorkspace(ws.id); onClose(); }}
+            >
+              <span className={styles.contextMenuInitial}>{initial(ws.name)}</span>
+              <span>{ws.name}</span>
+              {ws.id === currentWorkspaceId && <span className={styles.contextMenuCheck}>✓</span>}
+            </button>
+          ))}
+        </>
+      )}
     </ContextMenuBase>
   );
 }
@@ -851,6 +797,7 @@ export function WorkspaceNav({
   const workspaceConfig = useWorkspaceConfig();
   const activeContext = useActiveWorkspace();
   const saveConfig = useSaveWorkspaceConfig();
+  const sharedMembership = useSharedMembership();
   const unsavedDefault = useUnsavedDefault();
   const appConfig = useConfig();
   const queryClient = useQueryClient();
@@ -1007,13 +954,23 @@ export function WorkspaceNav({
 
   function handleMoveProject(projectId: string, targetWorkspaceId: string) {
     if (!config) return;
-    const updated = moveProjectToWorkspace(config, projectId, targetWorkspaceId);
+    const updated = moveProjectToWorkspace(config, projectId, targetWorkspaceId, `folder-${Date.now()}`);
     void saveConfig.mutateAsync({ config: updated, base: config }).then(() => onRequestSwitchWorkspace(targetWorkspaceId)).catch(() => undefined);
   }
 
-  function handleMoveProjectToFolder(projectId: string, targetFolderId: string) {
+  // Shared membership (VERM-134): add to or remove from one workspace; every
+  // other workspace keeps the project.
+  function handleToggleProjectMembership(projectId: string, workspaceId: string, holds: boolean) {
     if (!config) return;
-    saveConfig.mutate({ config: moveProjectToFolder(config, projectId, targetFolderId), base: config });
+    const updated = holds
+      ? removeProjectFromWorkspace(config, workspaceId, projectId)
+      : addProjectToWorkspace(config, workspaceId, projectId, `folder-${Date.now()}`);
+    saveConfig.mutate({ config: updated, base: config });
+  }
+
+  function handleMoveProjectToFolder(projectId: string, targetFolderId: string) {
+    if (!config || !activeWorkspace) return;
+    saveConfig.mutate({ config: moveProjectToFolder(config, activeWorkspace.id, projectId, targetFolderId), base: config });
   }
 
   function handleCreateFolder(name: string) {
@@ -1022,13 +979,13 @@ export function WorkspaceNav({
   }
 
   function handleRenameFolder(folderId: string, name: string) {
-    if (!config) return;
-    saveConfig.mutate({ config: renameFolder(config, folderId, name), base: config });
+    if (!config || !activeWorkspace) return;
+    saveConfig.mutate({ config: renameFolder(config, activeWorkspace.id, folderId, name), base: config });
   }
 
   function handleDeleteFolder(folderId: string) {
-    if (!config) return;
-    saveConfig.mutate({ config: deleteFolder(config, folderId), base: config });
+    if (!config || !activeWorkspace) return;
+    saveConfig.mutate({ config: deleteFolder(config, activeWorkspace.id, folderId), base: config });
   }
 
   function handleMoveFolder(folderId: string, direction: -1 | 1) {
@@ -1085,11 +1042,11 @@ export function WorkspaceNav({
         const fromIdx = folder.projectIds.indexOf(active.id as string);
         const toIdx = folder.projectIds.indexOf(over.id as string);
         if (fromIdx !== -1 && toIdx !== -1) {
-          saveConfig.mutate({ config: reorderProjectInFolder(config, sourceFolderId, fromIdx, toIdx), base: config });
+          saveConfig.mutate({ config: reorderProjectInFolder(config, activeWorkspace.id, sourceFolderId, fromIdx, toIdx), base: config });
         }
       } else {
         // Move to a different folder
-        saveConfig.mutate({ config: moveProjectToFolder(config, active.id as string, destFolderId), base: config });
+        saveConfig.mutate({ config: moveProjectToFolder(config, activeWorkspace.id, active.id as string, destFolderId), base: config });
       }
     }
   }
@@ -1431,9 +1388,15 @@ export function WorkspaceNav({
 
       {/* Project context menu */}
       {ctxMenu && config && (() => {
-        const currentWs = config.workspaces.find((ws) =>
+        // The rail shows the active workspace, so a project row there is in it.
+        // The first workspace holding it is only a fallback (VERM-134: with
+        // shared membership several may).
+        const holding = config.workspaces.filter((ws) =>
           ws.folders.some((f) => f.projectIds.includes(ctxMenu.project.id))
         );
+        const currentWs = holding.find((ws) => ws.id === activeWorkspace?.id) ?? holding[0];
+        // Only workspaces on the same tracker can hold the project.
+        const sameBackend = config.workspaces.filter((ws) => ws.backendKey === currentWs?.backendKey);
         const currentFolder = currentWs?.folders.find((f) =>
           f.projectIds.includes(ctxMenu.project.id)
         );
@@ -1442,13 +1405,17 @@ export function WorkspaceNav({
             x={ctxMenu.x}
             y={ctxMenu.y}
             projectName={ctxMenu.project.name}
-            workspaces={config.workspaces}
+            workspaces={sharedMembership ? sameBackend : config.workspaces}
             currentWorkspaceId={currentWs?.id ?? ''}
             currentFolderId={currentFolder?.id ?? ''}
             workspaceFolders={currentWs?.folders ?? []}
             onMoveToWorkspace={(targetId) => { handleMoveProject(ctxMenu.project.id, targetId); setCtxMenu(null); }}
             onMoveToFolder={(targetFolderId) => { handleMoveProjectToFolder(ctxMenu.project.id, targetFolderId); setCtxMenu(null); }}
             onClose={() => setCtxMenu(null)}
+            shared={sharedMembership ? {
+              holding: new Set(holding.map((ws) => ws.id)),
+              onToggle: (workspaceId, holds) => { handleToggleProjectMembership(ctxMenu.project.id, workspaceId, holds); setCtxMenu(null); },
+            } : undefined}
           />
         );
       })()}
@@ -1481,6 +1448,7 @@ export function WorkspaceNav({
           workspaceId={activeWorkspace.id}
           workspaceName={activeWorkspace.name}
           allProjects={allProjects}
+          shared={sharedMembership}
           onClose={() => setShowAddProjects(false)}
           onSave={async (updated, from) => {
             // Awaited, so the picker stays open with its ticks if this fails (VERM-123).

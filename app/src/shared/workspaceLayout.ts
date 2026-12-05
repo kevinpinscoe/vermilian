@@ -35,6 +35,7 @@ export function planLayoutWrites(
   config: VermilianConfig,
   baseLayout: VermilianConfig,
   existing: ReadonlyMap<string, WorkspaceArticleEntry>,
+  options: { sharedMembership?: boolean } = {},
 ): LayoutWritePlan {
   const inConfig = new Set(config.workspaces.map((w) => w.id));
   const baseById = new Map(baseLayout.workspaces.map((w) => [w.id, w]));
@@ -83,9 +84,11 @@ export function planLayoutWrites(
     writes.push({ base, edited, adds: [...projectsOf(merged.document.folders)].some((id) => !before.has(id)) });
   }
   // A project this edit moves must not end up in two workspaces because another
-  // computer moved it first: that is a conflict the user has to settle.
+  // computer moved it first: that is a conflict the user has to settle. With
+  // shared membership on (VERM-134) a project in two workspaces is the point,
+  // and nothing here applies.
   const editedIds = new Set(writes.map((w) => w.edited.workspaceId));
-  for (const w of writes) {
+  for (const w of options.sharedMembership ? [] : writes) {
     const added = [...projectsOf(w.edited.folders)].filter((id) => !projectsOf(w.base.folders).has(id));
     for (const [id, e] of existing) {
       if (id === w.edited.workspaceId || e.status !== 'ok' || editedIds.has(id)) continue;

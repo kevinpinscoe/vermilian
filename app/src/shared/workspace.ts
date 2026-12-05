@@ -33,6 +33,10 @@ export interface Workspace {
   // for the blocker states (VERM-98). Absent is the tracker's default; []
   // means no link type is a prerequisite.
   prerequisiteLinkTypes?: import('./issueLink').PrerequisiteLinkType[];
+  // Read-only, per-workspace storage only: which tracker the workspace is on
+  // ("youtrack|<server>" or "jira|<site>"), so a project is offered only to
+  // workspaces on its own tracker (VERM-134). Never saved from the rail.
+  backendKey?: string;
 }
 
 export interface VermilianConfig {
@@ -172,8 +176,11 @@ export function allAssignedProjectIds(config: VermilianConfig): Set<string> {
 /**
  * Set the exact set of projects that belong to `workspaceId`.
  *
- * Membership is exclusive — a project lives in one workspace at a time — so
- * every id in `projectIds` is first stripped from all other workspaces. Ids
+ * Without shared membership (the default), membership is exclusive — a
+ * project lives in one workspace at a time — so every id in `projectIds` is
+ * first stripped from all other workspaces. With `shared` (VERM-134: the
+ * storage marker says shared project membership is on) no other workspace is
+ * touched, so a project keeps every membership it already has. Ids
  * currently in the target but absent from `projectIds` are dropped from it and
  * become unassigned (they are never deleted from the config outright).
  *
@@ -186,10 +193,12 @@ export function setWorkspaceProjects(
   workspaceId: string,
   projectIds: readonly string[],
   newFolderId = 'folder-projects',
+  options: { shared?: boolean } = {},
 ): VermilianConfig {
   const desired = new Set(projectIds);
 
   const workspaces = config.workspaces.map((ws) => {
+    if (ws.id !== workspaceId && options.shared) return ws;
     if (ws.id !== workspaceId) {
       // Exclusive membership: give up anything the target now claims.
       return {
@@ -256,4 +265,124 @@ export function pruneStaleProjectIds(
       })),
     })),
   };
+}
+
+// ─── Workspace-scoped project operations (VERM-134) ─────────────────────────
+//
+// Every operation names the workspace it changes and leaves every other
+// workspace exactly as it was. Folder IDs are unique only within a workspace
+// (a default "folder-projects" can exist in several), so a folder is always
+// looked up inside its workspace, never across the whole layout.
+
+function mapWorkspace(config: VermilianConfig, workspaceId: string, edit: (ws: Workspace) => Workspace): VermilianConfig {
+  return { ...config, workspaces: config.workspaces.map((ws) => (ws.id === workspaceId ? edit(ws) : ws)) };
+}
+
+/** Whether `workspaceId` holds `projectId` in any of its folders. */
+export function workspaceHasProject(config: VermilianConfig, workspaceId: string, projectId: string): boolean {
+  return config.workspaces.some((ws) => ws.id === workspaceId && ws.folders.some((f) => f.projectIds.includes(projectId)));
+}
+
+/** The workspaces that hold `projectId`, in rail order. */
+export function workspacesHoldingProject(config: VermilianConfig, projectId: string): Workspace[] {
+  return config.workspaces
+    .filter((ws) => ws.folders.some((f) => f.projectIds.includes(projectId)))
+    .sort((a, b) => a.order - b.order);
+}
+
+/**
+ * Add `projectId` to `workspaceId` (its first folder, or a new "Projects"
+ * folder), keeping it wherever else it already is. Already there: unchanged.
+ */
+export function addProjectToWorkspace(
+  config: VermilianConfig,
+  workspaceId: string,
+  projectId: string,
+  newFolderId = 'folder-projects',
+): VermilianConfig {
+  if (workspaceHasProject(config, workspaceId, projectId)) return config;
+  return mapWorkspace(config, workspaceId, (ws) => {
+    if (ws.folders.length === 0) {
+      return { ...ws, folders: [{ id: newFolderId, name: 'Projects', order: 0, parentId: null, projectIds: [projectId] }] };
+    }
+    const firstId = ws.folders.slice().sort((a, b) => a.order - b.order)[0].id;
+    return { ...ws, folders: ws.folders.map((f) => (f.id === firstId ? { ...f, projectIds: [...f.projectIds, projectId] } : f)) };
+  });
+}
+
+/** Remove `projectId` from `workspaceId` only; every other membership stays. */
+export function removeProjectFromWorkspace(config: VermilianConfig, workspaceId: string, projectId: string): VermilianConfig {
+  return mapWorkspace(config, workspaceId, (ws) => ({
+    ...ws,
+    folders: ws.folders.map((f) => ({ ...f, projectIds: f.projectIds.filter((id) => id !== projectId) })),
+  }));
+}
+
+/**
+ * Move `projectId` into `targetWorkspaceId`, out of every other workspace —
+ * the exclusive behaviour, kept for when shared membership is off.
+ */
+export function moveProjectToWorkspace(
+  config: VermilianConfig,
+  projectId: string,
+  targetWorkspaceId: string,
+  newFolderId = 'folder-projects',
+): VermilianConfig {
+  let next = config;
+  for (const ws of config.workspaces) {
+    if (ws.id !== targetWorkspaceId) next = removeProjectFromWorkspace(next, ws.id, projectId);
+  }
+  return addProjectToWorkspace(next, targetWorkspaceId, projectId, newFolderId);
+}
+
+/** Move `projectId` to another folder of the same workspace. */
+export function moveProjectToFolder(
+  config: VermilianConfig,
+  workspaceId: string,
+  projectId: string,
+  targetFolderId: string,
+): VermilianConfig {
+  return mapWorkspace(config, workspaceId, (ws) => {
+    if (!ws.folders.some((f) => f.id === targetFolderId)) return ws;
+    return {
+      ...ws,
+      folders: ws.folders.map((f) => {
+        const rest = f.projectIds.filter((id) => id !== projectId);
+        return f.id === targetFolderId ? { ...f, projectIds: [...rest, projectId] } : { ...f, projectIds: rest };
+      }),
+    };
+  });
+}
+
+/** Reorder within one folder of one workspace. */
+export function reorderProjectInFolder(
+  config: VermilianConfig,
+  workspaceId: string,
+  folderId: string,
+  fromIndex: number,
+  toIndex: number,
+): VermilianConfig {
+  return mapWorkspace(config, workspaceId, (ws) => ({
+    ...ws,
+    folders: ws.folders.map((f) => {
+      if (f.id !== folderId) return f;
+      const ids = f.projectIds.slice();
+      const [moved] = ids.splice(fromIndex, 1);
+      if (moved === undefined) return f;
+      ids.splice(toIndex, 0, moved);
+      return { ...f, projectIds: ids };
+    }),
+  }));
+}
+
+export function renameFolder(config: VermilianConfig, workspaceId: string, folderId: string, name: string): VermilianConfig {
+  return mapWorkspace(config, workspaceId, (ws) => ({
+    ...ws,
+    folders: ws.folders.map((f) => (f.id === folderId ? { ...f, name } : f)),
+  }));
+}
+
+/** Delete one folder of one workspace; its projects leave that workspace only. */
+export function deleteFolder(config: VermilianConfig, workspaceId: string, folderId: string): VermilianConfig {
+  return mapWorkspace(config, workspaceId, (ws) => ({ ...ws, folders: ws.folders.filter((f) => f.id !== folderId) }));
 }

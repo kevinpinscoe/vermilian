@@ -113,9 +113,9 @@ const api: VermilianAPI = {
     ipcRenderer.removeAllListeners('config:sync-status');
     ipcRenderer.on('config:sync-status', (_e, status: ConfigSyncStatus) => callback(status));
   },
-  getBoardConfig: (projectId: string) => ipcRenderer.invoke(IPC.getBoardConfig, projectId),
-  saveBoardConfig: (config: unknown, base: unknown) => ipcRenderer.invoke(IPC.saveBoardConfig, config, base),
-  resetBoardConfig: (projectId: string) => ipcRenderer.invoke(IPC.resetBoardConfig, projectId),
+  getBoardConfig: (projectId: string, workspaceId?: string) => ipcRenderer.invoke(IPC.getBoardConfig, projectId, workspaceId),
+  saveBoardConfig: (config: unknown, base: unknown, workspaceId?: string) => ipcRenderer.invoke(IPC.saveBoardConfig, config, base, workspaceId),
+  resetBoardConfig: (projectId: string, workspaceId?: string) => ipcRenderer.invoke(IPC.resetBoardConfig, projectId, workspaceId),
   getDismissals: () => ipcRenderer.invoke(IPC.getDismissals),
   saveDismissal: (entry: unknown) => ipcRenderer.invoke(IPC.saveDismissal, entry),
   runwayGet: (args: RunwayGetArgs) => ipcRenderer.invoke(IPC.runwayGet, args),
@@ -211,6 +211,8 @@ const api: VermilianAPI = {
   activateWorkspaceStorage: (args: { confirmed: boolean; jiraWorkspaceName?: string | null }) =>
     ipcRenderer.invoke(IPC.activateWorkspaceStorage, args),
   returnToLegacyStorage: (args: { confirmed: boolean }) => ipcRenderer.invoke(IPC.returnToLegacyStorage, args),
+  enableSharedMembership: (args: { confirmed: boolean }) => ipcRenderer.invoke(IPC.enableSharedMembership, args),
+  disableSharedMembership: (args: { confirmed: boolean }) => ipcRenderer.invoke(IPC.disableSharedMembership, args),
   listCredentialRefs: () => ipcRenderer.invoke(IPC.listCredentialRefs),
   setCredentialRefSources: (credentialRef: string, sources: CredentialSourceConfig) =>
     ipcRenderer.invoke(IPC.setCredentialRefSources, credentialRef, sources),

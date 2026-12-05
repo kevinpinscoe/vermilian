@@ -12,9 +12,14 @@ import {
   type LocalStorageState,
 } from '../../shared/storageActivation';
 import type { WorkspaceCredentialCheck } from '../../shared/ipc';
-import type { WorkspaceArticleRecord } from './workspaceArticles';
+import { listWorkspaceArticles, type WorkspaceArticleRecord } from './workspaceArticles';
+import * as shipped from '../../shared/storageActivation.shipped.fixture';
+import { SHARED_MEMBERSHIP_MARKER_SCHEMA, sharedMembershipOn } from '../../shared/storageActivation';
 import {
   activateWorkspaceStorage,
+  disableSharedMembership,
+  enableSharedMembership,
+  sharedProjects,
   authorizeConfigWrite,
   parseActivationBackup,
   readMarker,
@@ -495,5 +500,136 @@ describe('parsing', () => {
     expect(parseLocalStorageState(null)).toEqual({ state: LEGACY_LOCAL_STATE, corrupt: false });
     expect(parseLocalStorageState('{').corrupt).toBe(true);
     expect(parseLocalStorageState(JSON.stringify({ schema: 1, mode: 'per-workspace' })).corrupt).toBe(true);
+  });
+});
+
+// ─── Shared project membership (VERM-134) ────────────────────────────────────
+
+describe('shared project membership', () => {
+  const enable = (m: Machine) => enableSharedMembership(m.deps(), { confirmed: true });
+  const disable = (m: Machine) => disableSharedMembership(m.deps(), { confirmed: true });
+  const markerJson = () => JSON.parse(yt.byTitle(STORAGE_MARKER_TITLE)[0].content.replace(/^```json\n|\n```$/g, ''));
+  const share = (projectId: string) =>
+    yt.editWorkspace(W2, (d) => ({ ...d, folders: d.folders.map((f, i) => (i === 0 ? { ...f, projectIds: [...f.projectIds, projectId] } : f)) }));
+
+  beforeEach(async () => {
+    expect((await activate(fldw)).ok).toBe(true);
+  });
+
+  it('runs only when confirmed', async () => {
+    const r = await enableSharedMembership(fldw.deps(), {});
+    expect(r).toMatchObject({ ok: false, reason: 'not-confirmed' });
+    expect(markerJson().schema).toBe(1);
+  });
+
+  it('needs per-workspace storage on this computer', async () => {
+    const r = await enable(mac); // mac is still on legacy storage
+    expect(r).toMatchObject({ ok: false, reason: 'not-per-workspace' });
+    expect(markerJson().schema).toBe(1);
+  });
+
+  it('backs up every workspace article and the marker, verified, then raises the marker to schema 2', async () => {
+    const workspacesBefore = yt.byTitle(workspaceArticleTitle(W1)).concat(yt.byTitle(workspaceArticleTitle(W2)));
+    const markerBefore = yt.byTitle(STORAGE_MARKER_TITLE)[0];
+    const r = await enable(fldw);
+    expect(r).toMatchObject({ ok: true, outcome: 'enabled' });
+    if (!r.ok) return;
+    const backup = JSON.parse(fldw.files.get(r.backupFile!)!);
+    expect(backup.kind).toBe('vermilian-shared-membership-backup');
+    expect(backup.marker).toEqual({ articleId: markerBefore.id, updated: markerBefore.updated, content: markerBefore.content });
+    expect(backup.workspaces.map((w: { content: string }) => w.content).sort()).toEqual(workspacesBefore.map((w) => w.content).sort());
+    const m = markerJson();
+    expect(m.schema).toBe(SHARED_MEMBERSHIP_MARKER_SCHEMA);
+    expect(m.sequence).toBe(2);
+    expect(m.state).toBe('active');
+    // Workspace documents are not rewritten.
+    for (const w of workspacesBefore) expect(yt.articles.get(w.id)!.updated).toBe(w.updated);
+    expect(sharedMembershipOn(await readMarker(yt))).toBe(true);
+    expect((await guardOf(fldw)).sharedMembership).toBe(true);
+  });
+
+  it('changes nothing when the backup cannot be written or does not read back', async () => {
+    fldw.failBackupWrite = true;
+    expect(await enable(fldw)).toMatchObject({ ok: false, reason: 'backup-failed' });
+    fldw.failBackupWrite = false;
+    fldw.corruptBackupRead = true;
+    expect(await enable(fldw)).toMatchObject({ ok: false, reason: 'backup-failed' });
+    expect(markerJson().schema).toBe(1);
+  });
+
+  it('is idempotent', async () => {
+    await enable(fldw);
+    const seq = markerJson().sequence;
+    expect(await enable(fldw)).toMatchObject({ ok: true, outcome: 'unchanged' });
+    expect(markerJson().sequence).toBe(seq);
+  });
+
+  it('a newer computer that joined the activation keeps writing; the guard reports shared membership on', async () => {
+    expect((await activate(mac)).ok).toBe(true);
+    await enable(fldw);
+    expect(await guardOf(mac)).toMatchObject({ allowed: true, sharedMembership: true });
+  });
+
+  it('every older client (v1.3.0 to v1.9.0, as shipped) refuses to write under the enabled marker, and reads still work', async () => {
+    // Before: the shipped guard allows this computer to write.
+    const marker = yt.byTitle(STORAGE_MARKER_TITLE)[0];
+    const shippedRead = (content: string) => {
+      const parsed = shipped.parseStorageMarker(content);
+      return parsed.ok
+        ? { status: 'ok' as const, marker: parsed.marker, articleId: marker.id, updated: 0 }
+        : { status: 'invalid' as const, articleId: marker.id, message: parsed.message };
+    };
+    expect(shipped.storageWriteGuard(fldw.state as never, shippedRead(marker.content) as never).allowed).toBe(true);
+
+    await enable(fldw);
+    const enabled = yt.byTitle(STORAGE_MARKER_TITLE)[0].content;
+    for (const local of [fldw.state, mac.state]) {
+      const g = shipped.storageWriteGuard(local as never, shippedRead(enabled) as never);
+      expect(g.allowed).toBe(false);
+      expect(g.reason).toBe('marker-unverified');
+    }
+    // The old code never reaches a write it could strip a membership with; its
+    // reads (workspace articles) do not depend on the marker.
+    expect(yt.workspaceDoc(W1).doc.folders.length).toBeGreaterThan(0);
+  });
+
+  it('lists a project held by two workspaces as shared', async () => {
+    await enable(fldw);
+    share('0-12');
+    const listed = await listWorkspaceArticles(yt);
+    expect(listed.ok && sharedProjects(listed.workspaces)).toEqual([
+      { projectId: '0-12', workspaces: [{ workspaceId: W1, name: 'Workspace A' }, { workspaceId: W2, name: 'Workspace B' }] },
+    ]);
+  });
+
+  it('cannot be turned off while a project is shared; names it; changes nothing', async () => {
+    await enable(fldw);
+    share('0-12');
+    const r = await disable(fldw);
+    expect(r).toMatchObject({ ok: false, reason: 'shared-projects' });
+    if (!r.ok) expect(r.shared?.[0].projectId).toBe('0-12');
+    expect(markerJson().schema).toBe(2);
+  });
+
+  it('turns off when nothing is shared; older clients can write again', async () => {
+    await enable(fldw);
+    expect(await disable(fldw)).toMatchObject({ ok: true, outcome: 'disabled' });
+    expect(markerJson().schema).toBe(1);
+    expect(markerJson().sequence).toBe(3);
+    const parsed = shipped.parseStorageMarker(yt.byTitle(STORAGE_MARKER_TITLE)[0].content);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(shipped.storageWriteGuard(fldw.state as never, { status: 'ok', marker: parsed.marker, articleId: 'x', updated: 0 } as never).allowed).toBe(true);
+  });
+
+  it('return to legacy storage is refused while it is on', async () => {
+    await enable(fldw);
+    expect(await rollback(fldw)).toMatchObject({ ok: false, reason: 'unsafe' });
+    expect(markerJson()).toMatchObject({ state: 'active', schema: 2 });
+  });
+
+  it('a marker with an unknown schema is still refused', () => {
+    const raw = yt.byTitle(STORAGE_MARKER_TITLE)[0].content.replace('"schema": 1', '"schema": 3');
+    expect(parseStorageMarker(raw).ok).toBe(false);
   });
 });
