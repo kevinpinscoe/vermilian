@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Mac local preview** (VERM-210). `pnpm make:preview` now also builds on macOS. VERM-195 Part 1
+  removed the native build and the Node headers extraction from the macOS install, which was
+  the condition for allowing it. `app/scripts/mac-preview.sh` builds `origin/main` on a Mac with
+  an empty pnpm store and the side-effects cache off. It checks that no native build ran, that
+  the package carries no node-tar and that the ZIP matches the app. It then backs up and
+  verifies the local data and installs the preview beside the stable app as
+  `~/Applications/Vermilian Preview.app`. It publishes nothing.
+
 - **Shared project membership** (VERM-134). A project can now be in several workspaces at once,
   each with its own board settings and Runway. Turn it on in **Settings → Workspace storage**
   (per-workspace storage only); it backs up every workspace article and the storage marker first,

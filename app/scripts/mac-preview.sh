@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Build and install a local Vermilian preview on a Mac (VERM-210).
+#
+# The person who owns the Mac runs this, from a clone of the repository: it builds from a commit
+# already merged into origin/main and installs the result for daily use. It publishes nothing,
+# tags nothing and never reads, restores or overwrites the shared YouTrack configuration.
+#
+#   bash app/scripts/mac-preview.sh            build origin/main, check it, back up data, install
+#   bash app/scripts/mac-preview.sh --check    preconditions only; changes nothing
+#
+# Steps, each verified before the next:
+#   0. Preconditions: macOS on Apple silicon, Node 24.15.0 and pnpm 11.5.0, the commit is on
+#      origin/main, Vermilian is not running, disk space.
+#   1. Build in a temporary detached worktree, with an empty private pnpm store and pnpm's
+#      side-effects cache off, so nothing built earlier can hide a native build (VERM-195).
+#      `pnpm make:preview` stamps channel `preview` and the commit into the app.
+#   2. Checks: inspect-package.mjs --require-no-native-build (no node-gyp run, no Node headers
+#      download, no native addon, no node-tar in the package) and inspect-macos-zip.mjs (the ZIP
+#      unpacks to the packaged app exactly); the commit is in the app bundle.
+#   3. Backup of ~/Library/Application Support/Vermilian, verified file by file (type, mode,
+#      SHA-256) with every SQLite database passing PRAGMA integrity_check.
+#   4. Install: ~/Applications/Vermilian-preview-<commit>/Vermilian.app, and the link
+#      ~/Applications/Vermilian Preview.app pointing at it. /Applications/Vermilian.app (the
+#      Homebrew Cask, stable) is left exactly as it is.
+#
+# Both apps use the same data directory. Run one of them at a time. The workspace
+# configuration is edited on one computer at a time (VERM-208): while the preview runs here,
+# make no workspace changes on the other computer.
+#
+# Rollback: quit the preview and start /Applications/Vermilian.app. To put the local data back
+# as it was, quit Vermilian and run:
+#   bash app/scripts/mac-preview.sh --restore-data <backup-dir>
+# The stable build reads a shared-membership configuration but cannot save changes to it.
+
+APP_DATA="$HOME/Library/Application Support/Vermilian"
+STATE="$HOME/Library/Application Support/vermilian-preview"
+APPS="$HOME/Applications"
+LINK="$APPS/Vermilian Preview.app"
+WANT_NODE=v24.15.0
+WANT_PNPM=11.5.0
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)-$$
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+say() { echo "== $*"; }
+
+MODE=install
+RESTORE=""
+case ${1:-} in
+  "") ;;
+  --check) MODE=check;;
+  --restore-data) MODE=restore; RESTORE=${2:?usage: --restore-data <backup-dir>}; RESTORE=${RESTORE%/};;
+  *) die "usage: $0 [--check | --restore-data <backup-dir>]";;
+esac
+
+require_not_running() {
+  if pgrep -x Vermilian >/dev/null 2>&1; then
+    die "Vermilian is running. Quit it from its menu (Vermilian > Quit), wait for it to close, then rerun. Nothing was changed."
+  fi
+}
+
+# One line per entry: type, permission bits, path, and the SHA-256 (files) or target (links).
+manifest() {
+  local root=$1
+  ( cd "$root" && find . | LC_ALL=C sort | while IFS= read -r p; do
+      if [ -L "$p" ]; then printf 'l %s %s -> %s\n' "$(stat -f '%Lp' "$p")" "$p" "$(readlink "$p")"
+      elif [ -d "$p" ]; then printf 'd %s %s\n' "$(stat -f '%Lp' "$p")" "$p"
+      elif [ -f "$p" ]; then printf 'f %s %s %s\n' "$(stat -f '%Lp' "$p")" "$p" "$(shasum -a 256 < "$p" | cut -d' ' -f1)"
+      else printf 'o %s\n' "$p"
+      fi
+    done )
+}
+
+verify_copy() {  # <manifest-file> <dir>
+  local tmp; tmp=$(mktemp)
+  manifest "$2" > "$tmp"
+  if ! cmp -s "$1" "$tmp"; then
+    diff "$1" "$tmp" | head -20 >&2
+    rm -f "$tmp"; return 1
+  fi
+  rm -f "$tmp"
+  local n=0 bad=0 db
+  while IFS= read -r -d '' db; do
+    n=$((n + 1))
+    [ "$(sqlite3 -readonly "$db" 'PRAGMA integrity_check;' 2>&1)" = "ok" ] || { echo "  SQLite check failed: $db" >&2; bad=$((bad + 1)); }
+  done < <(find "$2" -type f \( -name '*.sqlite' -o -name '*.db' \) -print0)
+  echo "  Files match the manifest; SQLite databases checked: $n ok=$((n - bad)) failed=$bad"
+  [ "$bad" -eq 0 ]
+}
+
+# ---- Restore ------------------------------------------------------------------------------------
+if [ "$MODE" = restore ]; then
+  say "Restore local data from $RESTORE"
+  require_not_running
+  [ -f "$RESTORE/COMPLETE" ] && [ -f "$RESTORE/MANIFEST" ] && [ -d "$RESTORE/data" ] || die "$RESTORE is not a complete backup made by this script"
+  verify_copy "$RESTORE/MANIFEST" "$RESTORE/data" || die "the backup no longer matches its manifest; nothing changed"
+  PARENT=$(dirname "$APP_DATA")
+  STAGED="$PARENT/.Vermilian.restore-$STAMP"
+  cp -Rp "$RESTORE/data" "$STAGED"
+  verify_copy "$RESTORE/MANIFEST" "$STAGED" || { rm -rf "$STAGED"; die "the staged copy failed verification; nothing changed"; }
+  require_not_running
+  ASIDE="$PARENT/Vermilian.preview-$STAMP"
+  [ ! -e "$ASIDE" ] || die "$ASIDE already exists"
+  [ ! -e "$APP_DATA" ] || mv "$APP_DATA" "$ASIDE"
+  if ! mv "$STAGED" "$APP_DATA"; then
+    [ ! -e "$ASIDE" ] || mv "$ASIDE" "$APP_DATA"
+    die "could not move the restored data into place; the previous data is back"
+  fi
+  echo "Restored. The data it replaced is kept at: $ASIDE"
+  exit 0
+fi
+
+# ---- 0. Preconditions ---------------------------------------------------------------------------
+say "0. Preconditions"
+[ "$(uname -s)" = Darwin ] || die "this script is for macOS"
+[ "$(uname -m)" = arm64 ] || die "this script builds for Apple silicon (arm64)"
+REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null) || die "run it from a clone of the vermilian repository"
+cd "$REPO"
+RUN() { if command -v mise >/dev/null 2>&1 && [ -f "$REPO/mise.toml" ]; then mise exec -- "$@"; else "$@"; fi; }
+[ "$(RUN node -v)" = "$WANT_NODE" ] || die "Node $WANT_NODE is required (found $(RUN node -v 2>/dev/null || echo none)); mise.toml pins it"
+[ "$(RUN pnpm -v)" = "$WANT_PNPM" ] || die "pnpm $WANT_PNPM is required (found $(RUN pnpm -v 2>/dev/null || echo none)); mise.toml pins it"
+command -v sqlite3 >/dev/null || die "sqlite3 is required (part of macOS)"
+git fetch -q origin main || die "could not fetch origin/main"
+COMMIT=$(git rev-parse origin/main)
+SHORT=${COMMIT:0:7}
+echo "  Building origin/main: $COMMIT"
+require_not_running
+[ -d "$APP_DATA" ] && echo "  Data directory: $APP_DATA ($(du -sh "$APP_DATA" | cut -f1))" || echo "  No data directory yet (first run)"
+[ -e "$APPS/Vermilian-preview-$SHORT" ] && die "$APPS/Vermilian-preview-$SHORT already exists; this commit is installed already (move it aside to reinstall)"
+FREE_KB=$(df -k "$HOME" | awk 'NR==2 {print $4}')
+[ "$FREE_KB" -gt 4000000 ] || die "need about 4 GB free in your home volume (have $((FREE_KB / 1024)) MB)"
+if [ -L "$LINK" ]; then echo "  Current preview link: $(readlink "$LINK")"; fi
+[ ! -e "$LINK" ] || [ -L "$LINK" ] || die "$LINK exists and is not a link; refusing to replace it"
+if [ "$MODE" = check ]; then echo "Preconditions OK. Nothing was changed."; exit 0; fi
+
+mkdir -p "$STATE" && chmod 700 "$STATE"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/vermilian-preview.XXXXXX")
+cleanup() { git -C "$REPO" worktree remove --force "$WORK/src" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+trap cleanup EXIT
+REPORT="$STATE/$SHORT"
+mkdir -p "$REPORT" && chmod 700 "$REPORT"
+
+# ---- 1. Build -----------------------------------------------------------------------------------
+say "1. Build $SHORT (several minutes)"
+git worktree add -q --detach "$WORK/src" "$COMMIT"
+cd "$WORK/src/app"
+RUN pnpm install --frozen-lockfile --config.side-effects-cache=false --store-dir "$WORK/store" 2>&1 | tee "$REPORT/pnpm-install.log" | tail -3
+RUN pnpm make:preview 2>&1 | tee "$REPORT/make.log" | tail -3
+
+# ---- 2. Checks ----------------------------------------------------------------------------------
+say "2. Checks"
+RUN node scripts/inspect-package.mjs --out "$REPORT" --install-log "$REPORT/pnpm-install.log" --require-no-native-build \
+  || die "package inspection failed (see $REPORT/package-inspection.md); nothing installed"
+ZIP=$(ls out/make/zip/darwin/arm64/Vermilian-darwin-arm64-*.zip)
+APPDIR=$(ls -d out/Vermilian-darwin-arm64/Vermilian.app)
+RUN node scripts/inspect-macos-zip.mjs --zip "$ZIP" --app "$APPDIR" --out "$REPORT" \
+  || die "ZIP inspection failed (see $REPORT/macos-zip-inspection.md); nothing installed"
+grep -q "$COMMIT" "$APPDIR/Contents/Resources/app.asar" || die "the app is not stamped with $COMMIT; nothing installed"
+grep -q '"preview"' "$APPDIR/Contents/Resources/app.asar" || die "the app is not stamped channel preview; nothing installed"
+SHA=$(shasum -a 256 < "$ZIP" | cut -d' ' -f1)
+cp "$ZIP" "$REPORT/Vermilian-preview-$SHORT-darwin-arm64.zip"
+chmod 600 "$REPORT"/*
+echo "  No native build, no Node headers download, no node-tar in the package; ZIP matches the app"
+echo "  Stamped: channel preview, commit $COMMIT"
+echo "  ZIP SHA-256: $SHA"
+
+# ---- 3. Backup ----------------------------------------------------------------------------------
+say "3. Backup of local data"
+require_not_running
+BACKUP=""
+if [ -d "$APP_DATA" ]; then
+  mkdir -p "$STATE/backups" && chmod 700 "$STATE/backups"
+  BACKUP="$STATE/backups/userdata-$STAMP"
+  mkdir -m 700 "$BACKUP"
+  manifest "$APP_DATA" > "$BACKUP/MANIFEST"
+  cp -Rp "$APP_DATA" "$BACKUP/data"
+  require_not_running
+  verify_copy "$BACKUP/MANIFEST" "$BACKUP/data" || die "backup verification failed; nothing installed. Backup left at $BACKUP"
+  date '+%Y-%m-%d %H:%M:%S %z' > "$BACKUP/COMPLETE"
+  chmod 600 "$BACKUP/MANIFEST" "$BACKUP/COMPLETE"
+  echo "  Backup verified: $BACKUP"
+else
+  echo "  No local data to back up"
+fi
+
+# ---- 4. Install ---------------------------------------------------------------------------------
+say "4. Install"
+mkdir -p "$APPS"
+DEST="$APPS/Vermilian-preview-$SHORT"
+STAGE=$(mktemp -d "$APPS/.Vermilian-preview-$SHORT.XXXXXX")
+ditto -x -k "$REPORT/Vermilian-preview-$SHORT-darwin-arm64.zip" "$STAGE"
+[ -x "$STAGE/Vermilian.app/Contents/MacOS/Vermilian" ] || { rm -rf "$STAGE"; die "unpacked app is incomplete; nothing installed"; }
+mv "$STAGE" "$DEST"
+ln -sfn "Vermilian-preview-$SHORT/Vermilian.app" "$LINK.tmp-$$"
+mv -f "$LINK.tmp-$$" "$LINK"
+[ "$(readlink "$LINK")" = "Vermilian-preview-$SHORT/Vermilian.app" ] || die "the preview link is wrong: $(readlink "$LINK")"
+echo "  Installed: $DEST/Vermilian.app"
+echo "  Link: $LINK -> Vermilian-preview-$SHORT/Vermilian.app"
+echo "  Stable app untouched: /Applications/Vermilian.app"
+
+echo
+echo "Done. Start the preview with:  open \"$LINK\""
+echo "Vermilian > About shows channel preview and commit $SHORT."
+echo "Run one Vermilian at a time. Edit workspace configuration on one computer at a time."
+echo "Build reports: $REPORT"
+[ -z "$BACKUP" ] || echo "Data backup: $BACKUP   (restore: bash app/scripts/mac-preview.sh --restore-data \"$BACKUP\")"
