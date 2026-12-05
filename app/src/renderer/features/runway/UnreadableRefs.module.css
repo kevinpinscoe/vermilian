@@ -30,3 +30,9 @@
 .ref:hover {
   text-decoration: underline;
 }
+
+/* A reference that is named but never opened (another tracker's ticket). */
+.inert {
+  font: inherit;
+  color: var(--secondary-text-color);
+}

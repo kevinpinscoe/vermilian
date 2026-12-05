@@ -57,16 +57,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tracker again, **Open in YouTrack / Jira** opens the ticket's page, and **Keep** closes the panel
   without changing anything. For a ticket saved on the workspace's Runway, **Remove local
   reference** removes it from the Runway after a confirmation naming this computer's local SQLite
-  database; nothing is sent to the tracker. A Runway row the tracker could not read now opens the
-  panel. Delete is not offered for a ticket that could not be read.
+  database; nothing is sent to the tracker. The confirmation is for that one reference: selecting
+  another ticket, switching workspace or changing a credential while it is open closes it without
+  removing anything. A Runway row the tracker could not read now opens the panel.
+- **A ticket that fails to refresh no longer looks current** (VERM-204). If the tracker cannot be
+  reached (network, timeout, server error, or a local failure), what was read before stays, marked out of date with the
+  time it was read, and is read-only until it is read again. After an authentication or permission
+  failure, or when the ticket is unavailable, it is no longer shown. Delete and Start timer are
+  offered only for a ticket just read successfully, and an open delete confirmation closes when
+  that stops being true or the tracker connection changes.
 - **All tasks no longer shows a project it could not read as empty** (VERM-204). Each failed
-  project is listed with the reason and a Retry. Runway tickets that could not be read are now
-  named, each with its reason, on All tasks and the Jira board, and open the panel.
+  project is listed with the reason and a Retry, also when an earlier list of it is cached: that
+  list is then marked as out of date, or not shown after an authentication or permission failure.
+  Runway tickets that could not be read are now named, each with its reason, on All tasks and the
+  Jira board, and open the panel. A reference to a ticket on the other tracker is named and kept in
+  its place but never opened, so it is never read through the wrong tracker.
 - **Ticket reads are no longer reused across workspaces, connections or credentials** (VERM-204).
   The ticket panels, All tasks' project lists, the Runway's ticket reads and the Jira search are
   keyed by the tracker connection they were read under. A switch of workspace, or a change of
-  tracker, account or credential, starts fresh reads, and an answer that arrives after such a
-  change is discarded. Nothing about this is stored.
+  tracker, account or credential, starts fresh reads, and an answer or error that arrives after
+  such a change is discarded; a read is checked again once its connection is resolved, before it is
+  sent. Saving a credential in Settings, or changing a workspace's tracker connection, also drops
+  the workspace's cached Jira connection, so the replacement credential is used at once, and what
+  was read under the old one is no longer shown. Nothing about this is stored, and no credential
+  or fingerprint of one leaves the main process.
+  **Known limitation (VERM-138):** a Jira credential replaced *outside* Vermilian behind the same
+  reference (a rewritten token file, a rotated vault item) is not noticed until a Jira request
+  fails or Vermilian restarts. **Restart Vermilian after rotating a Jira credential outside it.**
+  YouTrack reads its credential on every request and is not affected.
 
 - **Timer time could be logged twice** (VERM-168). Opening and closing Settings while a timer ran
   (for example during a break) logged the running timer's time as if recovering a crash, and the

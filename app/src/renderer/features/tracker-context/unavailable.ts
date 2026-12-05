@@ -61,3 +61,39 @@ export function savedRunwayItemId(
   const prefix = tracker === 'jira' ? 'jira:' : 'yt:';
   return saved.find((s) => ids.some((id) => id && s === `${prefix}${id}`)) ?? null;
 }
+
+/**
+ * Whether ticket data already loaded may stay on screen, marked as out of
+ * date, after the latest read failed (VERM-204). Only when the tracker could
+ * not be reached or failed itself (network, timeout, server error, a local
+ * failure): nothing then says access changed. After an authentication or
+ * permission failure, a refused or missing ticket, or a credential problem,
+ * what was read before is withheld. A superseded read is another context's,
+ * so never kept either.
+ */
+export function keepsLastRead(failure: TicketReadFailure): boolean {
+  return failure.scope === 'connection' && ['network', 'timeout', 'server', 'local'].includes(failure.cause);
+}
+
+/** "Last read at 07:42", for data kept after a failed refresh. */
+export function lastReadText(updatedAt: number): string {
+  const at = new Date(updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `Could not refresh. Showing what was last read at ${at}; it may be out of date. Editing and deleting are off until it is read again.`;
+}
+
+/**
+ * Exactly one local reference a Remove local reference confirmation is for
+ * (VERM-204): the workspace, its tracker, the saved Runway row and the tracker
+ * context the panel was showing. A confirmation opened for one binding never
+ * removes under another.
+ */
+export interface RemovalBinding {
+  workspaceId: string;
+  tracker: 'youtrack' | 'jira';
+  itemId: string;
+  context: string | null;
+}
+
+export function sameRemovalBinding(a: RemovalBinding | null, b: RemovalBinding | null): boolean {
+  return a !== null && b !== null && a.workspaceId === b.workspaceId && a.tracker === b.tracker && a.itemId === b.itemId && a.context === b.context;
+}

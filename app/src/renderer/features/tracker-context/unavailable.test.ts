@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { classifyTicketReadError } from '../../../shared/ticketAvailability';
-import { removeLocalReferenceText, savedRunwayItemId, unavailableView } from './unavailable';
+import { classifyTicketReadError, type TicketReadFailure } from '../../../shared/ticketAvailability';
+import { keepsLastRead, removeLocalReferenceText, sameRemovalBinding, savedRunwayItemId, unavailableView, type RemovalBinding } from './unavailable';
 
 const of = (e: unknown) => unavailableView(classifyTicketReadError(e));
 
@@ -55,5 +55,30 @@ describe('Remove local reference', () => {
   it('the row the panel was opened from wins, but only while it is still saved', () => {
     expect(savedRunwayItemId(items, 'youtrack', ['x'], 'yt:TEST-2')).toBe('yt:TEST-2');
     expect(savedRunwayItemId(items, 'youtrack', ['TEST-2'], 'yt:GONE-1')).toBeNull();
+  });
+});
+
+describe('keepsLastRead (VERM-204): what was read before a failed refresh', () => {
+  const conn = (cause: string, status: number | null = null) => ({ scope: 'connection', cause, status, message: '' }) as TicketReadFailure;
+  const ticket = (state: string, status: number) => ({ scope: 'ticket', state, status, message: '' }) as TicketReadFailure;
+  it('is kept, marked out of date, only when the tracker could not be reached or failed itself', () => {
+    for (const c of ['network', 'timeout', 'server', 'local']) expect(keepsLastRead(conn(c))).toBe(true);
+  });
+  it('is withheld after authentication, permission, credential, refusal or ticket failures, and when superseded', () => {
+    for (const c of ['unauthorized', 'credential', 'rejected', 'superseded']) expect(keepsLastRead(conn(c, 401))).toBe(false);
+    for (const [s, n] of [['not-readable', 403], ['missing-or-unreadable', 404], ['missing', 410]] as const) expect(keepsLastRead(ticket(s, n))).toBe(false);
+  });
+});
+
+describe('sameRemovalBinding (VERM-204): a confirmation is for exactly one reference', () => {
+  const b: RemovalBinding = { workspaceId: 'ws-a', tracker: 'youtrack', itemId: 'yt:TEST-2', context: '3.1' };
+  it('holds only while workspace, tracker, row and context are all the same', () => {
+    expect(sameRemovalBinding(b, { ...b })).toBe(true);
+    expect(sameRemovalBinding(b, { ...b, workspaceId: 'ws-b' })).toBe(false);
+    expect(sameRemovalBinding(b, { ...b, tracker: 'jira' })).toBe(false);
+    expect(sameRemovalBinding(b, { ...b, itemId: 'yt:TEST-3' })).toBe(false);
+    expect(sameRemovalBinding(b, { ...b, context: '3.2' })).toBe(false);
+    expect(sameRemovalBinding(null, b)).toBe(false);
+    expect(sameRemovalBinding(b, null)).toBe(false);
   });
 });

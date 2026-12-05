@@ -21,7 +21,7 @@ import { BoardSearch } from '../search/BoardSearch';
 import { useTimerStore, fmtMs, getTotalWorkMs } from '../../stores/timer';
 import { RUNWAY_TICKETS_QUERY_KEY, runwayTicketsKey, useRunwayItems, useRunwayTickets } from '../runway/api';
 import { isSuperseded, retryTrackerRead, useTrackerContext } from '../tracker-context/trackerContext';
-import { unavailableView } from '../tracker-context/unavailable';
+import { keepsLastRead, unavailableView } from '../tracker-context/unavailable';
 import { ProjectReadFailures, UnreadableRefs } from '../runway/UnreadableRefs';
 import { allTasksEmptyNotice, savedRunwayTicketIds, withRunwayTickets } from '../runway/allTasks';
 import { useWorkspaceStore } from '../../stores/workspace';
@@ -43,7 +43,7 @@ import {
 } from './allTasksSort';
 import pbStyles from '../project-board/ProjectBoard.module.css';
 import styles from './WorkspaceBoard.module.css';
-import { readTracker, trackerFailureOf } from '../../../shared/ticketAvailability';
+import { classifyTicketReadError, readTracker, trackerFailureOf } from '../../../shared/ticketAvailability';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -241,10 +241,18 @@ export function WorkspaceBoard({
 
   // Keyed by project as well as time (projectIssuesKey): keyed on the times
   // alone, a workspace switch could keep the previous workspace's issues.
+  // A project whose latest read failed keeps its earlier list only when the
+  // tracker could not be reached (marked out of date below); after any other
+  // failure, or a superseded read, it is withheld (VERM-204).
+  const keeps = results.map((r) => {
+    if (!r.isError) return true;
+    if (isSuperseded(r.error)) return false;
+    return keepsLastRead(trackerFailureOf(r.error) ?? classifyTicketReadError(r.error));
+  });
   const projectIssues: BoardIssue[] = useMemo(() =>
-    results.flatMap((r) => r.data ?? []),
+    results.flatMap((r, i) => (keeps[i] ? r.data ?? [] : [])),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectIssuesKey(projectShortNames, showClosed, results.map((r) => r.dataUpdatedAt))],
+    [projectIssuesKey(projectShortNames, showClosed, results.map((r) => r.dataUpdatedAt)), keeps.join(',')],
   );
 
   // Plus the tickets added to this workspace's Runway from outside its
@@ -285,13 +293,16 @@ export function WorkspaceBoard({
     closedWord: 'closed',
   });
   // A project whose read failed is shown as a failure, never as an empty
-  // project (VERM-204). A read superseded by a new context is still loading.
+  // project, and also when an earlier list of it is cached: that list is then
+  // either marked out of date or withheld (VERM-204). A read superseded by a
+  // new context is still loading.
   const projectFailures = projectShortNames.flatMap((sn, i) => {
     const r = results[i];
-    if (!r?.isError || r.data || isSuperseded(r.error)) return [];
+    if (!r?.isError || isSuperseded(r.error)) return [];
     const f = trackerFailureOf(r.error);
     const v = f ? unavailableView(f) : null;
-    return [{ project: sn, message: v ? `${v.title}${v.detail ? ` (${v.detail})` : ''}` : (r.error as Error).message }];
+    const message = v ? `${v.title}${v.detail ? ` (${v.detail})` : ''}` : (r.error as Error).message;
+    return [{ project: sn, message, lastReadAt: keeps[i] && r.data ? r.dataUpdatedAt : null }];
   });
   const isLoading = projectShortNames.length > 0
     ? results.some((r) => r.isLoading || (r.isError && isSuperseded(r.error))) && results.every((r) => !r.data)

@@ -3,7 +3,7 @@
 // Any token is accepted as classic except FAKE_JIRA_BAD_TOKEN, which both
 // routes reject, so a spec can exercise the failure path.
 
-import { delayTicketRead, injectTicketFault } from './fakeTicketFaults';
+import { delayTicketRead, injectTicketFault, checkSyntheticToken } from './fakeTicketFaults';
 export { throwBoardCheckFailure } from './jira';
 import { mapJiraLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import type { JiraProfile } from '../../shared/jiraProfile';
@@ -50,16 +50,6 @@ export type {
 
 export const FAKE_JIRA_CLOUD_ID = 'e2e00000-0000-4000-8000-000000000000';
 export const FAKE_JIRA_BAD_TOKEN = 'e2e-bad-jira-token';
-// e2e (VERM-204): a synthetic token with fewer permissions. Every issue read
-// with it is refused with 403, as a token without Browse permission is.
-export const FAKE_JIRA_LIMITED_TOKEN = 'e2e-limited-jira-token';
-
-// e2e (VERM-204): which kind of synthetic token each issue read used, by
-// label only, so a spec can tell whether a replaced credential is in use.
-const issueTokenReads: Array<'bad' | 'limited' | 'other'> = [];
-export function issueTokenReadsForTests(): Array<'bad' | 'limited' | 'other'> {
-  return [...issueTokenReads];
-}
 
 const ACCOUNT: JiraAccount = {
   accountId: 'e2e-account',
@@ -340,9 +330,7 @@ export async function getIssue(
   logCall('getIssue', { key });
   if (getIssueDelayMs > 0) await new Promise((r) => setTimeout(r, getIssueDelayMs));
   if (getIssueHold) await getIssueHold;
-  issueTokenReads.push(token === FAKE_JIRA_BAD_TOKEN ? 'bad' : token === FAKE_JIRA_LIMITED_TOKEN ? 'limited' : 'other');
-  rejectBadToken(token);
-  if (token === FAKE_JIRA_LIMITED_TOKEN) throw { status: 403, message: 'You do not have permission to view this issue.' };
+  checkSyntheticToken('jira', key, token, [FAKE_JIRA_BAD_TOKEN]);
   injectTicketFault(key);
   await delayTicketRead(key);
   if (!isValidLocalId('jira', key)) throw { message: `Invalid Jira issue key: ${JSON.stringify(key)}` };

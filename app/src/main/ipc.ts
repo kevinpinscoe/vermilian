@@ -3,7 +3,7 @@ import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
 import { classifyTicketReadError, trackerIpcError } from '../shared/ticketAvailability';
 import { createTrackerContext, credentialMaterial } from './services/trackerContext';
-import { setTicketFaultsForTests, type TicketFault } from './api/fakeTicketFaults';
+import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { randomUUID } from 'node:crypto';
@@ -528,7 +528,10 @@ export function registerIpc(): void {
     } = (patch ?? {}) as Partial<AppConfig>;
     void [_ignored, _ignoredBao, _ignoredAssignees, _ignoredSorts, _ignoredKanban];
     const changes = Array.isArray(entries) ? entries : [];
+    const credentialFields = ['youtrackUrl', 'youtrackTokenCommand', 'youtrackTokenFile', 'jiraTokenCommand', 'jiraTokenFile'] as const;
+    const before = await readConfig();
     const saved = await writeConfig((current) => ({ ...rest, ...applyWorkspaceSettings(current, changes) }));
+    if (saved && credentialFields.some((f) => f in rest && before[f] !== saved[f])) credentialsChanged();
     // The configuration article belongs to one server (VERM-167).
     if (saved?.youtrackUrl) articleConfig.bindServer(saved.youtrackUrl);
     return { ok: true };
@@ -614,7 +617,7 @@ export function registerIpc(): void {
   ipcMain.handle(
     IPC.saveYouTrackToken,
     (_e, token: string): Promise<SaveSecretResult> =>
-      saveSecret(FILES.youtrackToken, token),
+      changingCredentials(() => saveSecret(FILES.youtrackToken, token)),
   );
 
   ipcMain.handle(
@@ -730,7 +733,7 @@ export function registerIpc(): void {
 
   ipcMain.handle(
     IPC.saveJiraToken,
-    (_e, token: string): Promise<SaveSecretResult> => saveSecret(FILES.jiraToken, token),
+    (_e, token: string): Promise<SaveSecretResult> => changingCredentials(() => saveSecret(FILES.jiraToken, token)),
   );
 
   ipcMain.handle(
@@ -1205,9 +1208,10 @@ export function registerIpc(): void {
   // A caller that sends the tracker context (All tasks, VERM-204) gets a
   // missing connection as a failure, not an empty project; others keep [].
   ipcMain.handle(IPC.getIssues, (_e, args: GetIssuesArgs) =>
-    trackerContext.guard(args.context, async () => {
+    trackerContext.guard(args.context, async (ensure) => {
       const cfg = await readConfig();
       const yt = await trackerConnection(cfg);
+      ensure();
       if (!yt.ok) {
         if (args.context === undefined) return [];
         throw { reason: 'credential', message: yt.error };
@@ -1272,9 +1276,10 @@ export function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.getIssueDetail, (_e, issueId: string, context?: unknown) =>
-    trackerContext.guard(context, async () => {
+    trackerContext.guard(context, async (ensure) => {
       const cfg = await readConfig();
       const yt = await trackerConnection(cfg);
+      ensure();
       if (!yt.ok) throw { reason: 'credential', message: yt.error };
       return youtrackTracker(yt.url, yt.token).getIssueDetail(issueId);
     }).catch((e: unknown) => {
@@ -1509,7 +1514,9 @@ export function registerIpc(): void {
       ipcMain.handle('e2e:getContowerCalls', () => contowerCalls);
       // VERM-204: how many ticket writes reached the fake YouTrack.
       ipcMain.handle('e2e:getIssueWrites', () => fakeYouTrackForE2E.issueWritesForTests());
-      ipcMain.handle('e2e:getJiraIssueTokenReads', () => fakeJiraForE2E.issueTokenReadsForTests());
+      ipcMain.handle('e2e:getTicketReads', () => ticketReadsForTests());
+      ipcMain.handle('e2e:heldTicketReads', () => heldTicketReadsForTests());
+      ipcMain.handle('e2e:releaseTicketReads', () => releaseTicketReadsForTests());
       ipcMain.handle('e2e:setTicketFaults', (_e, map: unknown) => setTicketFaultsForTests(map as Record<string, TicketFault> | null));
     }
     ipcMain.handle('e2e:renameProject', (_e, shortName: string, name: string): boolean => fakeYouTrackForE2E.renameProjectForTests(shortName, name));
@@ -1622,7 +1629,11 @@ export function registerIpc(): void {
           message: problem,
         };
       }
-      return queued(() => workspaceArticles.updateWorkspaceArticle(client, base, edited));
+      // A changed tracker connection or credential reference is a credential
+      // change (VERM-204): reads in flight under the old one are discarded.
+      const connectionChanged = typeof edited === 'object' && edited !== null && JSON.stringify(base.backend) !== JSON.stringify(edited.backend);
+      const write = () => queued(() => workspaceArticles.updateWorkspaceArticle(client, base, edited));
+      return connectionChanged ? changingCredentials(write) : write();
     },
   );
 
@@ -1633,7 +1644,26 @@ export function registerIpc(): void {
   // probed once rather than on every board refresh, and dropped on any
   // failure so a revoked token or changed source is picked up on the next
   // call. The token never leaves the main process.
-  const jiraProviders = new Map<string, { key: string; provider: Promise<JiraProvider> }>();
+  const jiraProviders = new Map<string, { key: string; provider: Promise<{ provider: JiraProvider; credential: string }> }>();
+
+  // A credential changed in Settings (VERM-204): every cached Jira provider is
+  // dropped, so the next read resolves the credential again, and the tracker
+  // context moves on, so reads in flight under the old credential are
+  // discarded and the renderer stops showing what was cached under it. Called
+  // after the write, whether or not it succeeded. A credential replaced outside
+  // Vermilian (a rewritten file, a rotated vault item) is not seen until a
+  // request fails or Vermilian restarts (VERM-138).
+  function credentialsChanged(): void {
+    jiraProviders.clear();
+    trackerContext.invalidate();
+  }
+  async function changingCredentials<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } finally {
+      credentialsChanged();
+    }
+  }
 
   // `given`: the workspace's document as already read by the caller, so the
   // provider is built from exactly those settings (the import match, VERM-104).
@@ -1658,12 +1688,18 @@ export function registerIpc(): void {
     if (doc.backend.kind !== 'jira') return fail(`"${doc.name}" is not a Jira workspace.`);
     const { siteUrl, email, cloudId, credentialRef } = doc.backend;
     const key = JSON.stringify([siteUrl, email, cloudId, credentialRef, doc.jiraProjects ?? {}]);
-    trackerContext.observe(`jira:${workspaceId}`, [key]);
+    // The context material is the key plus a fingerprint of the token the
+    // provider was built with (a hash, kept in this process only), so a
+    // provider rebuilt with a different credential moves the context on and
+    // what was read under the old one is discarded (VERM-204).
+    const observe = (credential: string) => trackerContext.observe(`jira:${workspaceId}`, [key, credential]);
 
     const cached = jiraProviders.get(workspaceId);
     if (cached?.key === key) {
       try {
-        return { ok: true, provider: await cached.provider, doc };
+        const built = await cached.provider;
+        observe(built.credential);
+        return { ok: true, provider: built.provider, doc };
       } catch {
         jiraProviders.delete(workspaceId);
       }
@@ -1683,11 +1719,13 @@ export function registerIpc(): void {
         throw { message: r.message, reason: 'credential' };
       }
       const base = await jira.jiraApiBase({ siteUrl, email, cloudId }, token);
-      return createJiraProvider(jira, { base, email, token }, doc.jiraProjects ?? {});
+      return { provider: createJiraProvider(jira, { base, email, token }, doc.jiraProjects ?? {}), credential: credentialMaterial(token) };
     })();
     jiraProviders.set(workspaceId, { key, provider });
     try {
-      return { ok: true, provider: await provider, doc };
+      const built = await provider;
+      observe(built.credential);
+      return { ok: true, provider: built.provider, doc };
     } catch (e) {
       jiraProviders.delete(workspaceId);
       return classifyJiraFailure(e, 'Jira could not be reached.', credentialRef);
@@ -1873,16 +1911,17 @@ export function registerIpc(): void {
   // Under the tracker context the renderer keyed it by (VERM-204): a read from
   // an earlier context is refused, and one the context changed under is discarded.
   ipcMain.handle(IPC.getWorkspaceJiraIssueDetail, (_e, args: unknown) =>
-    trackerContext.guard(contextOf(args), () => getWorkspaceJiraIssueDetail(args)).catch((e: unknown) => {
+    trackerContext.guard(contextOf(args), (ensure) => getWorkspaceJiraIssueDetail(args, ensure)).catch((e: unknown) => {
       throw trackerIpcError(e);
     }),
   );
   const getWorkspaceJiraIssueDetail =
-    async (args: unknown): Promise<GetWorkspaceJiraIssueDetailResult> => {
+    async (args: unknown, ensure: () => void = () => {}): Promise<GetWorkspaceJiraIssueDetailResult> => {
       const a = (typeof args === 'object' && args !== null ? args : {}) as Record<string, unknown>;
       const issueKey = typeof a.issueKey === 'string' ? a.issueKey : '';
       if (!isJiraIssueKey(issueKey)) return { ok: false, message: 'That is not a Jira issue key.', reason: 'error', credentialRef: null };
       const p = await workspaceJiraProvider(a.workspaceId);
+      ensure();
       if (!p.ok) return p;
       // Only issues the workspace admits — its projects, its Runway, its
       // boards — rechecked under the key Jira answers with if the issue moved.
@@ -1907,15 +1946,16 @@ export function registerIpc(): void {
   // returned only when the workspace admits it, which includes a ticket on its
   // own Runway (VERM-83). There is no fallback to another credential.
   ipcMain.handle(IPC.searchWorkspaceJiraIssues, (_e, args: unknown) =>
-    trackerContext.guard(contextOf(args), () => searchWorkspaceJiraIssues(args)).catch((e: unknown) => {
+    trackerContext.guard(contextOf(args), (ensure) => searchWorkspaceJiraIssues(args, ensure)).catch((e: unknown) => {
       throw trackerIpcError(e);
     }),
   );
   const searchWorkspaceJiraIssues =
-    async (args: unknown): Promise<SearchWorkspaceJiraIssuesResult> => {
+    async (args: unknown, ensure: () => void = () => {}): Promise<SearchWorkspaceJiraIssuesResult> => {
       const a = (typeof args === 'object' && args !== null ? args : {}) as Record<string, unknown>;
       const query = typeof a.query === 'string' ? a.query.slice(0, 500) : '';
       const p = await workspaceJiraProvider(a.workspaceId);
+      ensure();
       if (!p.ok) return p;
       try {
         const { projectKeys, boardIds, isOnRunway } = workspaceAdmission(p.provider, p.doc);
@@ -2177,12 +2217,12 @@ export function registerIpc(): void {
       const command = typeof s.command === 'string' ? s.command.trim() : '';
       const file = typeof s.file === 'string' ? s.file.trim() : '';
       try {
-        await writeConfig((cfg) => {
+        await changingCredentials(() => writeConfig((cfg) => {
           const next = { ...cfg.credentialSources };
           if (command || file) next[ref] = { command, file };
           else delete next[ref];
           return { credentialSources: next };
-        });
+        }));
         return { ok: true };
       } catch {
         return { ok: false, reason: 'write-failed' };
@@ -2191,10 +2231,10 @@ export function registerIpc(): void {
   );
 
   ipcMain.handle(IPC.saveCredentialRefSecret, (_e, ref: unknown, value: unknown) =>
-    saveCredentialRefSecret(String(ref), typeof value === 'string' ? value : ''),
+    changingCredentials(() => saveCredentialRefSecret(String(ref), typeof value === 'string' ? value : '')),
   );
 
-  ipcMain.handle(IPC.clearCredentialRefSecret, (_e, ref: unknown) => clearCredentialRefSecret(String(ref)));
+  ipcMain.handle(IPC.clearCredentialRefSecret, (_e, ref: unknown) => changingCredentials(() => clearCredentialRefSecret(String(ref))));
 
   ipcMain.handle(IPC.getCredentialRefStatus, async (_e, ref: unknown): Promise<CredentialRefStatusResult> => {
     if (!isCredentialRef(ref)) return { ok: false, message: 'That is not a valid credential reference.' };
@@ -2293,7 +2333,7 @@ export function registerIpc(): void {
     return { scope: kind, available: true, label: target.label, connection, references };
   });
 
-  ipcMain.handle(IPC.openbaoSaveConnection, async (_e, scope: unknown, input: unknown): Promise<OpenBaoWriteResult> => {
+  ipcMain.handle(IPC.openbaoSaveConnection, (_e, scope: unknown, input: unknown): Promise<OpenBaoWriteResult> => changingCredentials(async () => {
     const target = await openBaoTarget(scope);
     if (!target) return NO_OPENBAO_TARGET;
     const parsed = sanitiseOpenBaoScopes({ [target.scopeId]: input })[target.scopeId];
@@ -2318,7 +2358,7 @@ export function registerIpc(): void {
     }
     openBaoClient.forget(target.scopeId);
     return { ok: true, message: 'Connection saved.' };
-  });
+  }));
 
   ipcMain.handle(IPC.openbaoTest, async (_e, scope: unknown): Promise<OpenBaoTestResult> => {
     const target = await openBaoTarget(scope);
@@ -2328,7 +2368,7 @@ export function registerIpc(): void {
     return openBaoClient.test(target.scopeId, stored, bindings);
   });
 
-  ipcMain.handle(IPC.openbaoMigrate, async (_e, scope: unknown, refs: unknown): Promise<OpenBaoMigrationResult> => {
+  ipcMain.handle(IPC.openbaoMigrate, (_e, scope: unknown, refs: unknown): Promise<OpenBaoMigrationResult> => changingCredentials(async () => {
     const refused = (message: string): OpenBaoMigrationResult => ({ ok: false, activated: false, message, references: [] });
     const target = await openBaoTarget(scope);
     if (!target) return refused(NO_OPENBAO_TARGET.message);
@@ -2355,9 +2395,9 @@ export function registerIpc(): void {
         ...Object.fromEntries(verified.map((v) => [v.credentialRef, v.binding])),
       })),
     });
-  });
+  }));
 
-  ipcMain.handle(IPC.openbaoSaveSecret, async (_e, scope: unknown, ref: unknown, value: unknown): Promise<OpenBaoWriteResult> => {
+  ipcMain.handle(IPC.openbaoSaveSecret, (_e, scope: unknown, ref: unknown, value: unknown): Promise<OpenBaoWriteResult> => changingCredentials(async () => {
     const target = await openBaoTarget(scope);
     if (!target) return NO_OPENBAO_TARGET;
     if (!target.refs.includes(ref as CredentialRef)) return { ok: false, message: 'That credential does not belong here.' };
@@ -2373,9 +2413,9 @@ export function registerIpc(): void {
     return saved
       ? { ok: true, message: 'Stored in OpenBao and verified.' }
       : { ok: false, message: 'Stored in OpenBao, but the switch could not be saved.' };
-  });
+  }));
 
-  ipcMain.handle(IPC.openbaoDeleteSecret, async (_e, scope: unknown, ref: unknown, args: unknown): Promise<OpenBaoWriteResult> => {
+  ipcMain.handle(IPC.openbaoDeleteSecret, (_e, scope: unknown, ref: unknown, args: unknown): Promise<OpenBaoWriteResult> => changingCredentials(async () => {
     if ((args as { confirmed?: unknown } | null)?.confirmed !== true) return { ok: false, message: 'Deleting needs confirmation.' };
     const target = await openBaoTarget(scope);
     if (!target) return NO_OPENBAO_TARGET;
@@ -2386,9 +2426,9 @@ export function registerIpc(): void {
     if (stored.credentials[credentialRef]) return { ok: false, message: 'Stop using OpenBao for this credential before deleting it.' };
     const r = await openBaoClient.deleteField(target.scopeId, stored, defaultOpenBaoBinding(credentialRef));
     return r.ok ? { ok: true, message: 'Deleted from OpenBao.' } : { ok: false, message: OPENBAO_REASON_TEXT[r.reason] };
-  });
+  }));
 
-  ipcMain.handle(IPC.openbaoDeactivate, async (_e, scope: unknown, ref: unknown): Promise<OpenBaoWriteResult> => {
+  ipcMain.handle(IPC.openbaoDeactivate, (_e, scope: unknown, ref: unknown): Promise<OpenBaoWriteResult> => changingCredentials(async () => {
     const target = await openBaoTarget(scope);
     if (!target) return NO_OPENBAO_TARGET;
     if (!target.refs.includes(ref as CredentialRef)) return { ok: false, message: 'That credential does not belong here.' };
@@ -2400,9 +2440,9 @@ export function registerIpc(): void {
     return saved
       ? { ok: true, message: 'This credential no longer uses OpenBao. The copy in OpenBao was kept.' }
       : { ok: false, message: 'The change could not be saved.' };
-  });
+  }));
 
-  ipcMain.handle(IPC.openbaoCleanupOriginal, async (_e, scope: unknown, ref: unknown, args: unknown): Promise<OpenBaoWriteResult> => {
+  ipcMain.handle(IPC.openbaoCleanupOriginal, (_e, scope: unknown, ref: unknown, args: unknown): Promise<OpenBaoWriteResult> => changingCredentials(async () => {
     if ((args as { confirmed?: unknown } | null)?.confirmed !== true) return { ok: false, message: 'Removing the local copy needs confirmation.' };
     const target = await openBaoTarget(scope);
     if (!target) return NO_OPENBAO_TARGET;
@@ -2432,7 +2472,7 @@ export function registerIpc(): void {
       ? await clearLegacySecret(blobFilenameFor(credentialRef))
       : (await clearCredentialRefSecret(credentialRef)).ok;
     return removed ? { ok: true, message: 'The saved local copy was removed.' } : { ok: false, message: 'The local copy could not be removed.' };
-  });
+  }));
 
   ipcMain.handle(
     IPC.standupGenerate,
@@ -2731,13 +2771,20 @@ export function registerIpc(): void {
     if (!yt.ok) return { ok: false, code: 'credential', error: yt.error };
     return { ok: true, reader: youtrackRunwayReader(youtrackTracker(yt.url, yt.token)) };
   }
-  const resolveRunwayTickets = createRunwayTicketFetch({
-    workspaces: runwayWorkspaces,
-    items: (workspaceId) => openRunwayItemStore().list(workspaceId),
-    reader: runwayReader,
-  });
+  // The context is checked again once the connection is open, before any
+  // ticket is read (VERM-204).
   ipcMain.handle(IPC.runwayItemsResolve, (_e, args: unknown) =>
-    trackerContext.guard(contextOf(args), () => resolveRunwayTickets(args)).catch((e: unknown) => {
+    trackerContext.guard(contextOf(args), (ensure) =>
+      createRunwayTicketFetch({
+        workspaces: runwayWorkspaces,
+        items: (workspaceId) => openRunwayItemStore().list(workspaceId),
+        reader: async (workspaceId, tracker) => {
+          const opened = await runwayReader(workspaceId, tracker);
+          ensure();
+          return opened;
+        },
+      })(args),
+    ).catch((e: unknown) => {
       throw trackerIpcError(e);
     }),
   );

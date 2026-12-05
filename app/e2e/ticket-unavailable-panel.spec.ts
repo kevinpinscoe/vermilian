@@ -5,8 +5,9 @@
  * connections and credentials.
  *
  * The fakes fail chosen tickets (VERMILIAN_E2E_TICKET_FAULTS,
- * src/main/api/fakeTicketFaults.ts); "slow" delays a read so a workspace or
- * credential can change while it is in flight, and debugSetTicketFaults
+ * src/main/api/fakeTicketFaults.ts); "hold" keeps a read in flight until the
+ * spec releases it, so a workspace or credential can change while it is in
+ * flight without relying on a sleep, and debugSetTicketFaults
  * changes the faults while the app runs (the tracker recovering before Retry).
  * debugGetIssueWrites counts every ticket write that reached the fake YouTrack.
  *
@@ -237,7 +238,7 @@ test.describe('Tracker context isolation (VERM-204)', () => {
   test.beforeEach(async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir(), {
       VERMILIAN_E2E_WORKSPACE_STORAGE: 'per-workspace',
-      VERMILIAN_E2E_TICKET_FAULTS: JSON.stringify({ 'TEST-1': 'slow', 'TEST-2': 404 }),
+      VERMILIAN_E2E_TICKET_FAULTS: JSON.stringify({ 'TEST-1': 'hold', 'TEST-2': 404 }),
     });
     page = await app.firstWindow();
     await page.waitForSelector('[data-testid="topbar-settings-btn"]', { timeout: 15_000 });
@@ -251,6 +252,8 @@ test.describe('Tracker context isolation (VERM-204)', () => {
   test.afterEach(async () => { await app.close(); });
 
   const context = () => page.evaluate(() => window.vermilian.getTrackerContext());
+  const held = () => page.evaluate(() => window.vermilian.debugHeldTicketReads!());
+  const release = () => page.evaluate(() => window.vermilian.debugReleaseTicketReads!());
   const detail = (id: string, ctx: string) =>
     page.evaluate(async ([issueId, c]) => {
       try {
@@ -266,8 +269,9 @@ test.describe('Tracker context isolation (VERM-204)', () => {
     const ctxA = await context();
     expect(await detail('TEST-3', ctxA)).toBe('resolved');
     const late = detail('TEST-1', ctxA);
-    await page.waitForTimeout(300);
+    await expect.poll(held).toBe(1); // the read is at the tracker
     expect((await page.evaluate(() => window.vermilian.setActiveWorkspace('ws-ctx-b'))).ok).toBe(true);
+    await release();
     expect(failureIn(await late)).toMatchObject({ scope: 'connection', cause: 'superseded' });
 
     // The old context is refused before anything is read, and a new one is current.
@@ -292,19 +296,20 @@ test.describe('Tracker context isolation (VERM-204)', () => {
     const ctx0 = await context();
     expect(await detail('TEST-3', ctx0)).toBe('resolved');
     const late = detail('TEST-1', ctx0);
-    await page.waitForTimeout(300);
+    await expect.poll(held).toBe(1); // the read is at the tracker, on the old credential
     const read = await page.evaluate(() => window.vermilian.readWorkspaceArticle('ws-ctx-a'));
     if (!read.ok || read.entry.status !== 'ok') throw new Error('workspace article not readable');
     const base = read.entry.document;
     const edited: WorkspaceDocument = { ...base, backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: 'youtrack-c' } };
     expect((await page.evaluate(([b, e]) => window.vermilian.updateWorkspaceArticle(b, e), [base, edited] as const)).ok).toBe(true);
-    // The read itself resolved the old credential before the change; the next
-    // read resolves the new one, and anything still under ctx0 is discarded.
-    await late;
-    const next = await detail('TEST-3', ctx0);
-    expect(failureIn(next)).toMatchObject({ cause: 'superseded' });
+    // Saving the changed reference moved the context on before the old read answered.
     const ctx1 = await context();
     expect(ctx1).not.toBe(ctx0);
+    await release();
+    // The answer read with the old credential is discarded, not shown.
+    expect(failureIn(await late)).toMatchObject({ scope: 'connection', cause: 'superseded' });
+    // The old context is refused; the new one reads on the new reference.
+    expect(failureIn(await detail('TEST-3', ctx0))).toMatchObject({ cause: 'superseded' });
     expect(await detail('TEST-3', ctx1)).toBe('resolved');
   });
 

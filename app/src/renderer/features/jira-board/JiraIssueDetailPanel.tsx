@@ -11,7 +11,7 @@ import { runwayTicketsKey } from '../runway/api';
 import { readTracker, trackerFailureOf } from '../../../shared/ticketAvailability';
 import { isSuperseded, retryTrackerRead, useTrackerContext } from '../tracker-context/trackerContext';
 import { TicketUnavailable } from '../tracker-context/TicketUnavailable';
-import { savedRunwayItemId } from '../tracker-context/unavailable';
+import { sameRemovalBinding, savedRunwayItemId, type RemovalBinding } from '../tracker-context/unavailable';
 import { useRunwayEdit, useRunwayItems } from '../runway/api';
 import { refreshAll } from '../refresh/manualRefresh';
 import { useManualRefresh } from '../refresh/useManualRefresh';
@@ -111,7 +111,10 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose, runwayIte
   }, [onClose]);
 
   const result = query.data;
-  const loaded = result?.ok ? result : null;
+  // Shown only from a read that succeeded and has not failed since (VERM-204).
+  // A Jira failure replaces what was read; a thrown one (a superseded context)
+  // withholds it, so nothing read under another context or credential stays.
+  const loaded = result?.ok && !query.isError ? result : null;
   // A read discarded because the context changed is read again: loading (VERM-204).
   const superseded = query.isError && isSuperseded(query.error);
   const failure = result && !result.ok ? result.message : query.error && !superseded ? (query.error as Error).message : null;
@@ -120,6 +123,7 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose, runwayIte
   const runwayItems = useRunwayItems(workspaceId);
   const runwayEdit = useRunwayEdit(workspaceId);
   const savedItemId = savedRunwayItemId(runwayItems.data?.ok ? runwayItems.data.items : null, 'jira', [issueKey], runwayItemId);
+  const removalBinding: RemovalBinding | null = savedItemId ? { workspaceId, tracker: 'jira', itemId: savedItemId, context } : null;
   // Work in ConTower (VERM-127): the Jira issue's numeric ID (its native ID)
   // and key; the workspace's cloudId is resolved in the main process.
   const contower = useWorkInContower(
@@ -195,10 +199,16 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose, runwayIte
           onRetry={() => void query.refetch()}
           onOpenInTracker={() => void window.vermilian.openTrackerIssue({ tracker: 'jira', key: issueKey, workspaceId })}
           onKeep={onClose}
-          onRemoveLocalReference={savedItemId ? async () => {
-            const ok = await runwayEdit.run({ op: 'remove', itemId: savedItemId });
-            if (ok) onClose();
-            return ok;
+          removal={removalBinding ? {
+            binding: removalBinding,
+            remove: async (confirmed) => {
+              // Only the reference the confirmation was opened for, and only
+              // while it is still this panel's (VERM-204).
+              if (!sameRemovalBinding(confirmed, removalBinding)) return false;
+              const ok = await runwayEdit.run({ op: 'remove', itemId: confirmed.itemId });
+              if (ok) onClose();
+              return ok;
+            },
           } : null}
         />
       )}

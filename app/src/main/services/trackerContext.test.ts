@@ -85,6 +85,76 @@ describe('tracker context (VERM-204)', () => {
       })).rejects.toMatchObject(SUPERSEDED);
     });
 
+    it('discards a failure when the context changed while the read ran', async () => {
+      const { ctx, switchWorkspace } = setup();
+      await expect(ctx.guard(ctx.current(), async () => {
+        switchWorkspace();
+        throw { status: 403, message: 'old credential refused' };
+      })).rejects.toMatchObject(SUPERSEDED);
+    });
+
+    it('keeps the original failure when the context did not change', async () => {
+      const { ctx } = setup();
+      const failure = { status: 404, message: 'Issue not found' };
+      await expect(ctx.guard(ctx.current(), async () => { throw failure; })).rejects.toBe(failure);
+    });
+
+    it('refuses before dispatch when the context changes during connection resolution', async () => {
+      const { ctx } = setup();
+      ctx.observe('jira:ws-j', ['key', credentialMaterial('old')]);
+      const dispatch = vi.fn(async () => 'answer');
+      await expect(ctx.guard(ctx.current(), async (ensure) => {
+        ctx.observe('jira:ws-j', ['key', credentialMaterial('new')]); // resolution found a new credential
+        ensure();
+        return dispatch();
+      })).rejects.toMatchObject(SUPERSEDED);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it('dispatches when the context held through resolution', async () => {
+      const { ctx } = setup();
+      const dispatch = vi.fn(async () => 'answer');
+      await expect(ctx.guard(ctx.current(), async (ensure) => { ensure(); return dispatch(); })).resolves.toBe('answer');
+      expect(dispatch).toHaveBeenCalledOnce();
+    });
+
+    it('a credential change in Settings (invalidate) discards answers and failures in flight', async () => {
+      const { ctx, changes } = setup();
+      const id = ctx.current();
+      let release!: () => void;
+      const held = new Promise<void>((r) => { release = r; });
+      const ok = ctx.guard(id, async () => { await held; return 'old data'; });
+      const bad = ctx.guard(id, async () => { await held; throw { status: 401, message: 'revoked' }; });
+      ctx.invalidate();
+      release();
+      await expect(ok).rejects.toMatchObject(SUPERSEDED);
+      await expect(bad).rejects.toMatchObject(SUPERSEDED);
+      expect(ctx.current()).not.toBe(id);
+      expect(changes).toEqual([ctx.current()]);
+      await expect(ctx.guard(id, async () => 'x')).rejects.toMatchObject(SUPERSEDED);
+    });
+
+    it('after invalidate, the replacement credential is a first sighting: the context moves once', () => {
+      const { ctx, changes } = setup();
+      ctx.observe('jira:ws-j', ['key', credentialMaterial('old')]);
+      ctx.invalidate();
+      const id = ctx.current();
+      ctx.observe('jira:ws-j', ['key', credentialMaterial('new')]);
+      expect(ctx.current()).toBe(id);
+      expect(changes).toHaveLength(1);
+      // A later change is still a change.
+      ctx.observe('jira:ws-j', ['key', credentialMaterial('newer')]);
+      expect(ctx.current()).not.toBe(id);
+    });
+
+    it('the id never carries a fingerprint or a credential', () => {
+      const { ctx } = setup();
+      ctx.observe('jira:ws-j', ['key', credentialMaterial('secret-token')]);
+      ctx.observe('jira:ws-j', ['key', credentialMaterial('other-token')]);
+      ctx.invalidate();
+      expect(ctx.current()).toMatch(/^\d+\.\d+$/);
+    });
+
     it('an unaffected caller (no id) still has a late response discarded', async () => {
       const { ctx, switchWorkspace } = setup();
       await expect(ctx.guard(undefined, async () => 'x')).resolves.toBe('x');

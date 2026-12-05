@@ -10,12 +10,14 @@
 // fingerprint is a hash kept in this process only; it never crosses IPC.
 //
 // The renderer sees only an opaque id. It changes when the active workspace
-// is written, or when a scope's fingerprint differs from the one last seen.
+// is written, when a scope's fingerprint differs from the one last seen, or
+// when a credential is changed in Settings (invalidate).
 // The renderer puts the id in the query keys of the affected reads and sends
 // it with each read; a read whose id is out of date is refused before
-// anything is sent, and a read during which the id changed is discarded
-// (`superseded`), so a late response from an earlier context never lands in
-// the current one.
+// anything is sent, a read is checked again once its connection is resolved
+// and before it is dispatched (`ensure`), and a read during which the id
+// changed is discarded whether it answered or failed (`superseded`), so a late
+// response or error from an earlier context never lands in the current one.
 //
 // In memory only: nothing about availability or contexts is persisted.
 // No Electron import, so the rules run under vitest.
@@ -30,13 +32,18 @@ export interface TrackerContext {
   current(): string;
   /** Records the connection a read resolved for `scope`; a change moves the id on. */
   observe(scope: string, material: readonly unknown[]): void;
+  /** Moves the id on unconditionally: a credential was changed in Settings. */
+  invalidate(): void;
   /**
    * Runs one read under the context the renderer expected. Throws SUPERSEDED
    * if `expected` is not current (nothing is read), or if the id changed while
-   * the read ran (its answer is discarded). An absent `expected` (an
-   * unaffected caller) only gets the second check.
+   * the read ran, whether it answered or failed (both are discarded). An
+   * unchanged id keeps the read's own failure. `ensure`, given to the read,
+   * throws SUPERSEDED if the id has changed since the read began: call it once
+   * the connection is resolved, before anything is sent. An absent `expected`
+   * (an unaffected caller) gets every check but the first.
    */
-  guard<T>(expected: unknown, read: () => Promise<T>): Promise<T>;
+  guard<T>(expected: unknown, read: (ensure: () => void) => Promise<T>): Promise<T>;
 }
 
 export function fingerprintOf(material: readonly unknown[]): string {
@@ -83,11 +90,28 @@ export function createTrackerContext(opts: {
         publish();
       }
     },
+    invalidate() {
+      current();
+      // Every scope starts afresh: the next connection seen is the new one,
+      // not a second change (so the context moves once per Settings change).
+      seen.clear();
+      epoch += 1;
+      publish();
+    },
     async guard(expected, read) {
       const start = current();
       if (expected !== undefined && expected !== start) throw { ...SUPERSEDED };
-      const value = await read();
-      if (current() !== start) throw { ...SUPERSEDED };
+      const ensure = () => {
+        if (current() !== start) throw { ...SUPERSEDED };
+      };
+      let value: Awaited<ReturnType<typeof read>>;
+      try {
+        value = await read(ensure);
+      } catch (e) {
+        ensure(); // a failure from an earlier context is discarded too
+        throw e;
+      }
+      ensure();
       return value;
     },
   };

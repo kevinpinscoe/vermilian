@@ -190,7 +190,9 @@ const api: VermilianAPI = {
         debugGetRequiredTokenReads: () => ipcRenderer.invoke('e2e:getRequiredTokenReads'),
         debugGetContowerCalls: () => ipcRenderer.invoke('e2e:getContowerCalls'),
         debugGetIssueWrites: () => ipcRenderer.invoke('e2e:getIssueWrites'),
-        debugGetJiraIssueTokenReads: () => ipcRenderer.invoke('e2e:getJiraIssueTokenReads'),
+        debugGetTicketReads: () => ipcRenderer.invoke('e2e:getTicketReads'),
+        debugHeldTicketReads: () => ipcRenderer.invoke('e2e:heldTicketReads'),
+        debugReleaseTicketReads: () => ipcRenderer.invoke('e2e:releaseTicketReads'),
         debugSetTicketFaults: (map: Record<string, number | string> | null) => ipcRenderer.invoke('e2e:setTicketFaults', map),
       }
     : {}),

@@ -3,7 +3,7 @@
 // state is process-local, so each app launch (each test) starts from the same
 // deterministic fixtures and mutations never leave the process.
 
-import { delayTicketRead, hasTicketFault, injectTicketFault } from './fakeTicketFaults';
+import { delayTicketRead, hasTicketFault, injectTicketFault, checkSyntheticToken } from './fakeTicketFaults';
 import { mapYouTrackLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import { refFromE2eFakeYouTrackToken } from '../../shared/e2eFakeCredentials';
 import type { ArticleFetch } from '../services/masterPlan';
@@ -310,7 +310,9 @@ export async function getIssues(
 ): Promise<BoardIssue[]> {
   const proj = projectByShortName(projectShortName);
   if (!proj) return [];
+  checkSyntheticToken('youtrack', `project:${projectShortName}`, _token);
   injectTicketFault(`project:${projectShortName}`);
+  await delayTicketRead(`project:${projectShortName}`);
   return issues
     .filter((i) => i.projectId === proj.id && (includeResolved || i.resolved === null))
     .map(toBoardIssue);
@@ -366,6 +368,7 @@ function checkToken(token: string): void {
 
 export async function getIssuesByIds(_url: string, _token: string, issueIds: readonly string[]): Promise<BoardIssue[]> {
   checkToken(_token);
+  checkSyntheticToken('youtrack', `batch:${issueIds.join(',')}`, _token);
   // An old or unreadable key fails the batch, as an unknown one does; single reads follow.
   if (issueIds.some((id) => unreadable.has(id) || id in MOVED_KEYS || hasTicketFault(id))) throw { status: 400, message: "Can't parse search query, please check and update query syntax" };
   const found = issueIds.map((id) => issues.find((x) => x.idReadable === id || x.id === id));
@@ -375,6 +378,7 @@ export async function getIssuesByIds(_url: string, _token: string, issueIds: rea
 
 export async function getBoardIssue(_url: string, _token: string, issueId: string): Promise<BoardIssue> {
   checkToken(_token);
+  checkSyntheticToken('youtrack', issueId, _token);
   if (unreadable.has(issueId)) throw { status: 404, message: `Entity with id ${issueId} not found` };
   const key = MOVED_KEYS[issueId] ?? issueId;
   const i = issues.find((x) => x.id === key || x.idReadable === key);
@@ -384,6 +388,7 @@ export async function getBoardIssue(_url: string, _token: string, issueId: strin
 }
 
 export async function getIssueDetail(_url: string, _token: string, issueId: string): Promise<IssueDetail> {
+  checkSyntheticToken('youtrack', issueId, _token);
   const i = issues.find((x) => x.id === issueId || x.idReadable === issueId);
   if (!i) throw { status: 404, message: 'Issue not found' };
   injectTicketFault(i.idReadable);
