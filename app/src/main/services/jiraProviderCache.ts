@@ -9,9 +9,15 @@
 //   - observe its credential into the tracker context (no spurious change);
 //   - be put back into the cache;
 //   - remove a newer entry when it fails;
-// and a caller waiting on it is moved on to the current entry instead.
+// and a caller waiting on it joins the current entry only if that is for the
+// same connection key (a same-key credential replacement). A caller never
+// builds again once its build is obsolete: if the cache is empty, or holds a
+// different connection, it ends as SUPERSEDED, so it cannot restore its old
+// connection settings or replace the current provider.
 // A request failure drops the provider only if it is still the cached one.
 // No Electron import, so the rules run under vitest.
+
+import { SUPERSEDED } from './trackerContext';
 
 export interface BuiltProvider<P> {
   provider: P;
@@ -30,7 +36,8 @@ export interface JiraProviderCache<P> {
    * The current provider for `id` under `key`, building one if needed.
    * `observe` is called with the credential fingerprint of the provider
    * returned, and only for a provider that is still current. Throws the
-   * build's failure only when that build is still current.
+   * build's failure only when that build is still current, and SUPERSEDED
+   * when its build became obsolete with no current same-key entry to join.
    */
   acquire(id: string, key: string, build: () => Promise<BuiltProvider<P>>, observe: (credential: string) => void): Promise<P>;
   /** Drops `id`'s provider after a failed request, only if it is still `provider`. */
@@ -43,12 +50,15 @@ export function createJiraProviderCache<P>(): JiraProviderCache<P> {
   const entries = new Map<string, Entry<P>>();
   return {
     async acquire(id, key, build, observe) {
+      let mayBuild = true; // only on the first pass: never after an obsolete build
       for (;;) {
         let entry = entries.get(id);
         if (!entry || entry.key !== key) {
+          if (!mayBuild) throw { ...SUPERSEDED };
           entry = { key, built: build() };
           entries.set(id, entry);
         }
+        mayBuild = false;
         let built: BuiltProvider<P>;
         try {
           built = await entry.built;

@@ -287,6 +287,42 @@ test.describe('Credential changes: no answer or cached data from the old authori
     });
   }
 
+  // The connection itself changes while the old build is held (VERM-204
+  // review of f4de338): the old acquisition must end as superseded, never
+  // rebuild connection A over the cached connection B.
+  for (const outcome of ['succeeds', 'fails'] as const) {
+    test(`Jira: connection A's build that ${outcome} after the workspace moved to connection B is superseded and never rebuilt; B stays cached`, async () => {
+      const setFaults = (m: Record<string, unknown>) => page.evaluate((x) => window.vermilian.debugSetTicketFaults!(x as never), m);
+      const probes = async () => (await page.evaluate(() => window.vermilian.debugGetJiraCalls!())).filter((c) => c.fn === 'jiraApiBase').length;
+      const search = (ctx: string) =>
+        page.evaluate(async (c) => (await window.vermilian.searchWorkspaceJiraIssues({ workspaceId: 'ws-cc-j', query: 'DEMO', context: c })).ok, ctx);
+
+      const ctx0 = await context();
+      await setFaults({ 'probe:jira': outcome === 'succeeds' ? 'hold' : 'hold-fail' });
+      const late = jiraDetail('DEMO-101', ctx0); // 1. connection A begins
+      await expect.poll(held).toBe(1);
+      await setFaults({});
+
+      const read = await page.evaluate(() => window.vermilian.readWorkspaceArticle('ws-cc-j')); // 2. connection key -> B
+      if (!read.ok || read.entry.status !== 'ok') throw new Error('workspace article not readable');
+      const base = read.entry.document;
+      if (base.backend.kind !== 'jira') throw new Error('not a Jira workspace');
+      const edited: WorkspaceDocument = { ...base, backend: { ...base.backend, email: 'other-user@example.com' } };
+      expect((await page.evaluate(([b, e]) => window.vermilian.updateWorkspaceArticle(b, e), [base, edited] as const)).ok).toBe(true);
+      const ctx1 = await context();
+      expect(ctx1).not.toBe(ctx0);
+      expect(await search(ctx1)).toBe(true); // 3. B is built and cached
+      const builds = await probes();
+
+      await release(); // 4. A completes, or fails
+      expect(failureIn((await late as { thrown?: string }).thrown)).toMatchObject({ cause: 'superseded' }); // 5.
+      expect(await probes()).toBe(builds); // A was not rebuilt
+      expect(await context()).toBe(ctx1); // and not observed
+      expect(await search(ctx1)).toBe(true); // 6. B is still cached and usable
+      expect(await probes()).toBe(builds);
+    });
+  }
+
   test('Jira, rotated outside Vermilian (deferred to VERM-138): the old token stays in use until a request fails; the rebuild then moves the context on and the old late answer is discarded', async () => {
     const ctx0 = await context();
     expect(await jiraDetail('DEMO-101', ctx0)).toEqual({ ok: true });

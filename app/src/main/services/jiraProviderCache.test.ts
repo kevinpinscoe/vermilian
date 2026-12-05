@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createJiraProviderCache, type BuiltProvider } from './jiraProviderCache';
+import { SUPERSEDED } from './trackerContext';
 
 /** A build the test settles by hand. */
 function deferred() {
@@ -81,4 +82,51 @@ describe('Jira provider cache: an obsolete build after a credential change (VERM
     await expect(Promise.all([a, b])).resolves.toEqual(['p', 'p']);
     expect(build).toHaveBeenCalledOnce();
   });
+});
+
+describe('Jira provider cache: an obsolete acquisition never rebuilds its old connection (VERM-204)', () => {
+  for (const outcome of ['succeeds', 'fails'] as const) {
+    for (const cleared of [true, false]) {
+      it(`connection A ${outcome} after the key changed to B${cleared ? ' (Settings cleared the cache)' : ''}: A is superseded, B stays cached`, async () => {
+        const cache = createJiraProviderCache<string>();
+        const observe = vi.fn();
+        const a = deferred();
+        const buildA = vi.fn(() => a.promise);
+        const waitingA = cache.acquire('ws', 'key-A', buildA, observe); // 1. A begins
+        if (cleared) cache.clear(); // 2. Settings changes the connection key to B
+        const b = await cache.acquire('ws', 'key-B', async () => ({ provider: 'B', credential: 'fp-B' }), observe); // 3.
+        expect(b).toBe('B');
+
+        if (outcome === 'succeeds') a.resolve({ provider: 'A', credential: 'fp-A' }); // 4.
+        else a.reject({ status: 503, message: 'A failed' });
+        await expect(waitingA).rejects.toMatchObject(SUPERSEDED); // 5. never A, never rebuilt
+        expect(buildA).toHaveBeenCalledOnce();
+        expect(observe.mock.calls).toEqual([['fp-B']]);
+
+        const rebuildB = vi.fn(async () => ({ provider: 'B2', credential: 'fp-B2' }));
+        await expect(cache.acquire('ws', 'key-B', rebuildB, observe)).resolves.toBe('B'); // 6. B still cached
+        expect(rebuildB).not.toHaveBeenCalled();
+      });
+    }
+  }
+
+  for (const outcome of ['succeeds', 'fails'] as const) {
+    it(`invalidation before any replacement exists: a build that then ${outcome} is superseded and nothing is rebuilt from it`, async () => {
+      const cache = createJiraProviderCache<string>();
+      const observe = vi.fn();
+      const a = deferred();
+      const buildA = vi.fn(() => a.promise);
+      const waitingA = cache.acquire('ws', 'key-A', buildA, observe);
+      cache.clear();
+      if (outcome === 'succeeds') a.resolve({ provider: 'A', credential: 'fp-A' });
+      else a.reject({ status: 503, message: 'A failed' });
+      await expect(waitingA).rejects.toMatchObject(SUPERSEDED);
+      expect(buildA).toHaveBeenCalledOnce();
+      expect(observe).not.toHaveBeenCalled();
+      // Nothing obsolete was cached: the next caller builds from its own, current settings.
+      const fresh = vi.fn(async () => ({ provider: 'fresh', credential: 'fp-fresh' }));
+      await expect(cache.acquire('ws', 'key-A', fresh, observe)).resolves.toBe('fresh');
+      expect(fresh).toHaveBeenCalledOnce();
+    });
+  }
 });
