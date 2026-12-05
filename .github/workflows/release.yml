@@ -117,10 +117,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       # macOS builds native arm64 (the macos-15 host arch); Linux x86_64; Windows x86_64.
+      # VERM-197: stamp the stable channel and the tagged commit into the build, so
+      # About shows them. github.sha is the commit the pushed tag points at.
       - name: Make & publish to draft release
         run: pnpm run publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERMILIAN_BUILD_CHANNEL: stable
+          VERMILIAN_BUILD_COMMIT: ${{ github.sha }}
 
   channels:
     name: Publish release & update channels

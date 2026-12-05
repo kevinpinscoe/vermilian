@@ -1050,6 +1050,8 @@ export interface VermilianAPI {
   deleteIssue(issueId: string): Promise<{ ok: boolean; error?: string }>;
   moveIssue(args: MoveIssueArgs): Promise<{ ok: boolean; error?: string }>;
   quitApp(): Promise<void>;
+  /** The running binary's platform and architecture, for the About dialog (VERM-197). Static values, no IPC. */
+  runtimePlatform: import('./buildInfo').RuntimePlatform;
   // Priority Desk "Ask for recommendation" (VERM-8)
   getRecommendation(args: GetRecommendationArgs): Promise<GetRecommendationResult>;
   postRecommendationAudit(args: PostRecommendationAuditArgs): Promise<PostRecommendationAuditResult>;

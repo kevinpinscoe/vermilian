@@ -1,0 +1,24 @@
+/* About Vermilian (VERM-197). Same label/value grid as the Runway import preview. */
+.rows {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 8px 0 16px;
+}
+
+.rows dt {
+  font-weight: 600;
+}
+
+.rows dd {
+  margin: 0;
+  font-family: var(--font-family-monospace, monospace);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}

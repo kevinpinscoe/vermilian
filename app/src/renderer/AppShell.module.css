@@ -41,6 +41,24 @@
   white-space: nowrap;
 }
 
+/* The version label is also the About button (VERM-197): same look, plus a pointer and focus ring. */
+.versionButton {
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.versionButton:hover {
+  text-decoration: underline;
+}
+
+.versionButton:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
 /* Connection banner — shown when the projects query fails, i.e. the app cannot
    talk to YouTrack. Sits directly under the top bar so it is the first thing
    read, and carries its own actions since the left rail may have failed too. */
