@@ -7,7 +7,12 @@ import remarkGfm from 'remark-gfm';
 import { commentTimeLabel, jiraDetailRows } from './jiraDetail';
 import { needsJiraReconnect } from '../../../shared/jiraConnection';
 import { applyJiraDirectRead, boardIssueOf } from './jiraBoardSync';
-import { RUNWAY_TICKETS_QUERY_KEY } from '../runway/api';
+import { runwayTicketsKey } from '../runway/api';
+import { readTracker, trackerFailureOf } from '../../../shared/ticketAvailability';
+import { isSuperseded, retryTrackerRead, useTrackerContext } from '../tracker-context/trackerContext';
+import { TicketUnavailable } from '../tracker-context/TicketUnavailable';
+import { sameRemovalBinding, savedRunwayItemId, type RemovalBinding } from '../tracker-context/unavailable';
+import { useRunwayEdit, useRunwayItems } from '../runway/api';
 import { refreshAll } from '../refresh/manualRefresh';
 import { useManualRefresh } from '../refresh/useManualRefresh';
 import { RefreshErrors } from '../refresh/RefreshErrors';
@@ -20,10 +25,14 @@ interface JiraIssueDetailPanelProps {
   workspaceId: string;
   issueKey: string;
   onClose: () => void;
+  /** The saved Runway row the panel was opened from, if any (VERM-204). */
+  runwayItemId?: string | null;
 }
 
-export const workspaceJiraIssueDetailQueryKey = (workspaceId: string, issueKey: string) =>
-  ['workspace', 'jira-issue-detail', workspaceId, issueKey] as const;
+// Under the tracker context it was read in (VERM-204); last, so the
+// ['workspace', 'jira-issue-detail', workspaceId] prefix still reaches it.
+export const workspaceJiraIssueDetailQueryKey = (workspaceId: string, issueKey: string, context: string | null) =>
+  ['workspace', 'jira-issue-detail', workspaceId, issueKey, context] as const;
 
 // The Markdown is remote content (shared/adf.ts escapes it, but it is still
 // untrusted): raw HTML is skipped, images are never loaded, and a link opens
@@ -62,12 +71,17 @@ function JiraMarkdown({ text, testId }: { text: string; testId: string }) {
  * writes to Jira. The one editable part is the Priority Desk section
  * (VERM-38): Focus, rank and Why now, kept in Vermilian's local store.
  */
-export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIssueDetailPanelProps) {
+export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose, runwayItemId = null }: JiraIssueDetailPanelProps) {
   const queryClient = useQueryClient();
+  const context = useTrackerContext();
+  const detailKey = workspaceJiraIssueDetailQueryKey(workspaceId, issueKey, context);
+  const ticketsKey = runwayTicketsKey(workspaceId, context);
   const query = useQuery({
-    queryKey: workspaceJiraIssueDetailQueryKey(workspaceId, issueKey),
+    queryKey: detailKey,
+    enabled: context !== null,
+    retry: retryTrackerRead,
     queryFn: async ({ signal }) => {
-      const res = await window.vermilian.getWorkspaceJiraIssueDetail({ workspaceId, issueKey });
+      const res = await readTracker(window.vermilian.getWorkspaceJiraIssueDetail({ workspaceId, issueKey, context: context as string }));
       // A direct read is the issue itself, not the search index, so it also
       // freshens the board's card; an older poll result cannot undo it, nor
       // a full read whose index lags it, for a bounded grace period
@@ -84,8 +98,8 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
   const refresh = useManualRefresh(`${workspaceId}|${issueKey}`, () =>
     refreshAll(queryClient, [
       // A failure with nothing loaded is already the panel's own error.
-      { name: issueKey, queryKey: workspaceJiraIssueDetailQueryKey(workspaceId, issueKey), onlyIfRestored: true },
-      { name: 'Runway tickets', queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) },
+      { name: issueKey, queryKey: detailKey, onlyIfRestored: true },
+      { name: 'Runway tickets', queryKey: ticketsKey },
     ]));
 
   useEffect(() => {
@@ -97,8 +111,19 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
   }, [onClose]);
 
   const result = query.data;
-  const loaded = result?.ok ? result : null;
-  const failure = result && !result.ok ? result.message : query.error ? (query.error as Error).message : null;
+  // Shown only from a read that succeeded and has not failed since (VERM-204).
+  // A Jira failure replaces what was read; a thrown one (a superseded context)
+  // withholds it, so nothing read under another context or credential stays.
+  const loaded = result?.ok && !query.isError ? result : null;
+  // A read discarded because the context changed is read again: loading (VERM-204).
+  const superseded = query.isError && isSuperseded(query.error);
+  const failure = result && !result.ok ? result.message : query.error && !superseded ? (query.error as Error).message : null;
+  // The classified failure, when the tracker was asked (VERM-203/204).
+  const classified = result && !result.ok ? result.failure ?? null : query.error && !superseded ? trackerFailureOf(query.error) : null;
+  const runwayItems = useRunwayItems(workspaceId);
+  const runwayEdit = useRunwayEdit(workspaceId);
+  const savedItemId = savedRunwayItemId(runwayItems.data?.ok ? runwayItems.data.items : null, 'jira', [issueKey], runwayItemId);
+  const removalBinding: RemovalBinding | null = savedItemId ? { workspaceId, tracker: 'jira', itemId: savedItemId, context } : null;
   // Work in ConTower (VERM-127): the Jira issue's numeric ID (its native ID)
   // and key; the workspace's cloudId is resolved in the main process.
   const contower = useWorkInContower(
@@ -161,11 +186,34 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose }: JiraIss
       <WorkInContowerResult state={contower} className={styles.contowerResult} />
       <WorkInContowerChoice state={contower} />
 
-      {query.isLoading && (
+      {(query.isLoading || superseded || (context === null && !result)) && (
         <div className={styles.loaderWrap}><Loader size={32} /></div>
       )}
 
-      {failure && (
+      {classified && (
+        <TicketUnavailable
+          failure={classified}
+          ticketKey={issueKey}
+          trackerName="Jira"
+          retrying={query.isFetching}
+          onRetry={() => void query.refetch()}
+          onOpenInTracker={() => void window.vermilian.openTrackerIssue({ tracker: 'jira', key: issueKey, workspaceId })}
+          onKeep={onClose}
+          removal={removalBinding ? {
+            binding: removalBinding,
+            remove: async (confirmed) => {
+              // Only the reference the confirmation was opened for, and only
+              // while it is still this panel's (VERM-204).
+              if (!sameRemovalBinding(confirmed, removalBinding)) return false;
+              const ok = await runwayEdit.run({ op: 'remove', itemId: confirmed.itemId });
+              if (ok) onClose();
+              return ok;
+            },
+          } : null}
+        />
+      )}
+
+      {failure && !classified && (
         <div className={styles.errorWrap}>
           <AttentionBox
             data-testid="jira-detail-error"

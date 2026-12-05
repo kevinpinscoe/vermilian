@@ -44,8 +44,16 @@ export function activeWorkspaceGeneration(): number {
   return activeGeneration;
 }
 
+// Told, synchronously, each time the generation moves (VERM-204: the tracker
+// context is pushed to the renderer at the switch, not at the next read).
+const generationListeners: Array<() => void> = [];
+export function onActiveWorkspaceGeneration(listener: () => void): void {
+  generationListeners.push(listener);
+}
+
 export async function writeStoredActiveWorkspaceId(id: string): Promise<void> {
   activeGeneration += 1;
+  for (const listener of generationListeners) listener();
   await writeFileAtomic(filePath(), JSON.stringify({ activeWorkspaceId: id }, null, 2));
 }
 

@@ -32,6 +32,27 @@ export interface RunwayAllTasks {
   hiddenResolved: number;
   /** Saved Runway tickets omitted because the tracker could not read them. */
   unreadable: number;
+  /** Those tickets, each named, in Runway order (VERM-204). */
+  unreadableRefs: UnreadableRef[];
+}
+
+/** A saved Runway ticket All tasks cannot show, and why (VERM-204). */
+export interface UnreadableRef {
+  itemId: string;
+  ticketId: string;
+  state: Exclude<RunwayTicketRead['state'], 'resolved'>;
+}
+
+const UNREADABLE_WORDS: Record<UnreadableRef['state'], string> = {
+  'missing-or-unreadable': 'Unavailable — deleted, moved, or not visible to this account.',
+  'not-readable': 'Permission denied.',
+  missing: 'The tracker reports that this resource is gone.',
+  'wrong-tracker': "Not a ticket on this workspace's tracker.",
+};
+
+/** "KEY — why", as All tasks lists it. */
+export function unreadableRefLabel(ref: UnreadableRef): string {
+  return `${ref.ticketId} — ${UNREADABLE_WORDS[ref.state]}`;
 }
 
 /** The saved ticket IDs of a Runway, or null while its rows are not known. */
@@ -57,13 +78,13 @@ export function withRunwayTickets(
   }
   const runwayOnlyIds = new Set<string>();
   let hiddenResolved = 0;
-  let unreadable = 0;
+  const unreadableRefs: UnreadableRef[] = [];
   for (const read of reads ?? []) {
     if (savedTicketIds && !savedTicketIds.has(read.itemId)) continue;
     if (read.state !== 'resolved') {
       // Not counted when its ID names a ticket a project already shows.
       const bare = read.itemId.replace(/^(yt|jira):/, '');
-      if (!seen.has(`key:${bare}`) && !seen.has(`id:${bare}`)) unreadable += 1;
+      if (!seen.has(`key:${bare}`) && !seen.has(`id:${bare}`)) unreadableRefs.push({ itemId: read.itemId, ticketId: bare, state: read.state });
       continue;
     }
     const { issue } = read;
@@ -77,7 +98,7 @@ export function withRunwayTickets(
     issues.push(issue);
     runwayOnlyIds.add(issue.id);
   }
-  return { issues, runwayOnlyIds, hiddenResolved, unreadable };
+  return { issues, runwayOnlyIds, hiddenResolved, unreadable: unreadableRefs.length, unreadableRefs };
 }
 
 /** Whether the workspace's Runway holds any ticket (sections and notes do not count). */

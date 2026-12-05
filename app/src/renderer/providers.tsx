@@ -7,6 +7,7 @@ import { applyPalette } from './theme';
 import { ToastStack } from './components/ToastStack';
 import { useToastStore } from './stores/toast';
 import styles from './providers.module.css';
+import { followTrackerContext } from './features/tracker-context/trackerContext';
 
 // No cache persistence in MVP — every launch refetches from YouTrack (ADR-0002).
 const queryClient = new QueryClient({
@@ -28,6 +29,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
     setThemeClass(cls);
     applyPalette(cls);
   }, [setting]);
+
+  // The tracker context the affected reads are keyed by (VERM-204).
+  useEffect(() => followTrackerContext(queryClient), []);
 
   // When the main process finishes loading the _vermilian-config article, invalidate
   // all workspace and board-config queries so the renderer picks up remote changes.

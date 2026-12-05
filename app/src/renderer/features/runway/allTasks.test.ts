@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RunwayTicketRead } from '../../../shared/runwayTicket';
 import type { BoardIssue } from '../../../shared/workspace';
-import { ALL_HIDDEN_BY_FILTER, RUNWAY_LOOKUP_FAILED, allTasksEmptyNotice, runwayHasTickets, savedRunwayTicketIds, withRunwayTickets } from './allTasks';
+import { ALL_HIDDEN_BY_FILTER, RUNWAY_LOOKUP_FAILED, allTasksEmptyNotice, runwayHasTickets, savedRunwayTicketIds, unreadableRefLabel, withRunwayTickets } from './allTasks';
 import { unreadTicket } from './api';
 
 // Synthetic keys and names only.
@@ -99,6 +99,24 @@ describe('withRunwayTickets: only rows still saved (VERM-89 review)', () => {
     ];
     const r = withRunwayTickets([issue('DEMO-101', '10001')], reads, false, new Set(['jira:DEMO-101', 'jira:OPS-7', 'jira:OPS-9']));
     expect(r.unreadable).toBe(2);
+  });
+
+  it('names each unreadable reference, in Runway order, with its state (VERM-204)', () => {
+    const reads: RunwayTicketRead[] = [
+      { itemId: 'jira:OPS-7', state: 'not-readable', reason: 'HTTP 403' },
+      { itemId: 'jira:DEMO-101', state: 'missing-or-unreadable' },
+      { itemId: 'jira:OPS-9', state: 'missing' },
+      { itemId: 'jira:OPS-11', state: 'wrong-tracker', reason: 'a YouTrack ID' },
+    ];
+    const r = withRunwayTickets([issue('DEMO-101', '10001')], reads, false, new Set(['jira:DEMO-101', 'jira:OPS-7', 'jira:OPS-9', 'jira:OPS-11']));
+    expect(r.unreadableRefs).toEqual([
+      { itemId: 'jira:OPS-7', ticketId: 'OPS-7', state: 'not-readable' },
+      { itemId: 'jira:OPS-9', ticketId: 'OPS-9', state: 'missing' },
+      { itemId: 'jira:OPS-11', ticketId: 'OPS-11', state: 'wrong-tracker' },
+    ]);
+    expect(r.unreadable).toBe(r.unreadableRefs.length);
+    expect(unreadableRefLabel(r.unreadableRefs[0])).toBe('OPS-7 — Permission denied.');
+    expect(unreadableRefLabel({ itemId: 'yt:A-1', ticketId: 'A-1', state: 'missing-or-unreadable' })).toBe('A-1 — Unavailable — deleted, moved, or not visible to this account.');
   });
 
   it('savedRunwayTicketIds: ticket rows only, null while unknown', () => {

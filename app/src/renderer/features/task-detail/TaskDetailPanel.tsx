@@ -10,7 +10,12 @@ import { RunwayNumberControl } from '../runway/RunwayNumberControl';
 import { useWorkInContower, WorkInContowerButton, WorkInContowerChoice, WorkInContowerResult } from '../work-in-contower/WorkInContower';
 import { useIssueDetail, usePatchIssue, useDeleteIssue } from './api';
 import { selectEditorState, type SelectEditorState } from '../../../shared/projectFieldValues';
-import { RUNWAY_TICKETS_QUERY_KEY } from '../runway/api';
+import { runwayTicketsKey } from '../runway/api';
+import { isSuperseded, useTrackerContext } from '../tracker-context/trackerContext';
+import { TicketUnavailable } from '../tracker-context/TicketUnavailable';
+import { keepsLastRead, lastReadText, sameRemovalBinding, savedRunwayItemId, type RemovalBinding } from '../tracker-context/unavailable';
+import { classifyTicketReadError, trackerFailureOf } from '../../../shared/ticketAvailability';
+import { useRunwayEdit, useRunwayItems } from '../runway/api';
 import { refreshAll } from '../refresh/manualRefresh';
 import { useManualRefresh } from '../refresh/useManualRefresh';
 import { RefreshErrors } from '../refresh/RefreshErrors';
@@ -434,6 +439,8 @@ interface TaskDetailPanelProps {
    * or absent hides the control (no workspace, or a Jira one).
    */
   runwayWorkspaceId?: string | null;
+  /** The saved Runway row the panel was opened from, if any (VERM-204). */
+  runwayItemId?: string | null;
 }
 
 export function TaskDetailPanel({
@@ -444,8 +451,29 @@ export function TaskDetailPanel({
   onStartTimer,
   onStopAndLog,
   runwayWorkspaceId = null,
+  runwayItemId = null,
 }: TaskDetailPanelProps) {
-  const { data: issue, isLoading, isError, error, refetch } = useIssueDetail(issueId);
+  const { data: lastRead, isError, error, refetch, isFetching, dataUpdatedAt, errorUpdateCount, queryKey: detailKey } = useIssueDetail(issueId);
+  // A read discarded because the workspace, connection or credential changed
+  // is read again under the new context; it shows as loading (VERM-204).
+  const superseded = isError && isSuperseded(error);
+  const failure = isError && !superseded ? trackerFailureOf(error) : null;
+  // What was read before a failed refresh (VERM-204): kept, marked out of date
+  // and read-only, only when the tracker could not be reached; withheld after
+  // an authentication, permission or ticket failure, and never shown from a
+  // superseded context. Any other error withholds it too.
+  // An error with no tracker classification (a local or IPC failure) is
+  // classified as such: it says nothing about access, so it is kept too.
+  const stale = Boolean(lastRead) && isError && !superseded && keepsLastRead(failure ?? classifyTicketReadError(error));
+  const issue = lastRead && (!isError || stale) ? lastRead : undefined;
+  const isLoading = !issue && (!isError || superseded);
+  // Remove local reference (VERM-204): only for a saved row of this
+  // workspace's Runway, which lives in this computer's local SQLite database.
+  const runwayItems = useRunwayItems(runwayWorkspaceId);
+  const runwayEdit = useRunwayEdit(runwayWorkspaceId ?? '');
+  const savedItemId = runwayWorkspaceId
+    ? savedRunwayItemId(runwayItems.data?.ok ? runwayItems.data.items : null, 'youtrack', [issueId], runwayItemId)
+    : null;
   // Work in ConTower (VERM-127): the active YouTrack workspace and the issue's
   // entity ID (its native ID) and readable key.
   const contower = useWorkInContower(
@@ -475,13 +503,26 @@ export function TaskDetailPanel({
   const patchMutation = usePatchIssue(issueId, effectiveProjectShortName, runwayWorkspaceId);
   const deleteMutation = useDeleteIssue(effectiveProjectShortName);
   const queryClient = useQueryClient();
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const trackerContext = useTrackerContext();
+  const removalBinding: RemovalBinding | null = runwayWorkspaceId && savedItemId
+    ? { workspaceId: runwayWorkspaceId, tracker: 'youtrack', itemId: savedItemId, context: trackerContext }
+    : null;
+  // A delete confirmation is for one ticket under one tracker context and one
+  // unbroken run of successful reads: the binding carries the count of failed
+  // reads, so once a read has failed it can never match again, even after the
+  // ticket reads successfully once more. A confirmation that stops matching is
+  // cancelled, not hidden, and deletes nothing; deleting needs a new one
+  // (VERM-204).
+  const deleteBinding = `${issueId}|${trackerContext ?? ''}|${errorUpdateCount}`;
+  const [confirmDeleteFor, setConfirmDeleteFor] = useState<string | null>(null);
+  const canDelete = Boolean(issue) && !isError && trackerContext !== null;
+  const confirmDelete = canDelete && confirmDeleteFor === deleteBinding;
+  if (confirmDeleteFor !== null && !confirmDelete) setConfirmDeleteFor(null);
   const [stoppingTimer, setStoppingTimer] = useState(false);
   // Refresh (VERM-163): the issue, then the lists its row or card comes from,
   // so the board behind the panel shows the same state. A list nothing shows is
   // only marked stale. The issue's own failure is the panel's error below.
   const refresh = useManualRefresh(`${activeWorkspaceId ?? ''}|${issueId}`, async () => {
-    const detailKey = ['youtrack', 'issue', issueId];
     const projects = new Set([effectiveProjectShortName]);
     await queryClient.refetchQueries({ queryKey: detailKey, exact: true });
     // The issue may have moved to another project.
@@ -492,7 +533,7 @@ export function TaskDetailPanel({
       void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
       return queryClient.getQueryCache().findAll({ queryKey, type: 'active' }).map((q) => ({ name: sn, queryKey: q.queryKey }));
     });
-    if (runwayWorkspaceId) reads.push({ name: 'Runway tickets', queryKey: [...RUNWAY_TICKETS_QUERY_KEY(runwayWorkspaceId)] });
+    if (runwayWorkspaceId) reads.push({ name: 'Runway tickets', queryKey: [...runwayTicketsKey(runwayWorkspaceId, trackerContext)] });
     return refreshAll(queryClient, reads);
   });
   const panelRef = useRef<HTMLDivElement>(null);
@@ -520,26 +561,26 @@ export function TaskDetailPanel({
     (field: string, value: string | number | null) => {
       // A refresh still reading the issue would answer with the value from before this edit.
       if (refresh.busy) {
-        void queryClient.cancelQueries({ queryKey: ['youtrack', 'issue', issueId], exact: true }).then(apply);
+        void queryClient.cancelQueries({ queryKey: detailKey, exact: true }).then(apply);
       } else {
         apply();
       }
       function apply() {
-        const snapshot = queryClient.getQueryData<IssueDetail>(['youtrack', 'issue', issueId]);
+        const snapshot = queryClient.getQueryData<IssueDetail>(detailKey);
         if (snapshot) {
           const optimistic: IssueDetail = field === 'summary'
             ? { ...snapshot, summary: (value as string) ?? '' }
             : { ...snapshot, fields: { ...snapshot.fields, [field]: value } };
-          queryClient.setQueryData(['youtrack', 'issue', issueId], optimistic);
+          queryClient.setQueryData(detailKey, optimistic);
         }
         patchMutation.mutate({ field, value }, {
           onError: () => {
-            if (snapshot) queryClient.setQueryData(['youtrack', 'issue', issueId], snapshot);
+            if (snapshot) queryClient.setQueryData(detailKey, snapshot);
           },
         });
       }
     },
-    [patchMutation, queryClient, issueId, refresh.busy],
+    [patchMutation, queryClient, detailKey, refresh.busy],
   );
 
   // Advance focus to the next field when Enter is pressed in a single-line editor.
@@ -552,10 +593,11 @@ export function TaskDetailPanel({
   }, []);
 
   function handleDelete() {
+    if (!confirmDelete) return;
     deleteMutation.mutate(issueId, {
       onSuccess: (result) => {
         if (result.ok) onDeleted();
-        setConfirmDelete(false);
+        setConfirmDeleteFor(null);
       },
     });
   }
@@ -676,8 +718,8 @@ export function TaskDetailPanel({
               size="small"
               kind="secondary"
               leftIcon={Play}
-              onClick={() => issue && onStartTimer(issueId, issue.idReadable, issue.summary)}
-              disabled={!issue}
+              onClick={() => issue && !stale && onStartTimer(issueId, issue.idReadable, issue.summary)}
+              disabled={!issue || stale}
             >
               Start timer
             </Button>
@@ -698,7 +740,11 @@ export function TaskDetailPanel({
             size="small"
             kind="tertiary"
             aria-label="Delete task"
-            onClick={() => setConfirmDelete(true)}
+            // Never offered unless the ticket was just read successfully under
+            // the current tracker context (VERM-204).
+            disabled={!canDelete}
+            data-testid="detail-delete"
+            onClick={() => setConfirmDeleteFor(deleteBinding)}
           />
           <IconButton
             icon={CloseSmall}
@@ -718,7 +764,7 @@ export function TaskDetailPanel({
       {confirmDelete && (
         <DeleteConfirm
           onConfirm={handleDelete}
-          onCancel={() => setConfirmDelete(false)}
+          onCancel={() => setConfirmDeleteFor(null)}
         />
       )}
 
@@ -729,8 +775,38 @@ export function TaskDetailPanel({
         </div>
       )}
 
-      {/* Error */}
-      {isError && (
+      {/* Unavailable (VERM-204): the classified reason and its actions */}
+      {failure && (
+        <TicketUnavailable
+          failure={failure}
+          ticketKey={issueId}
+          trackerName="YouTrack"
+          retrying={isFetching}
+          onRetry={() => void refetch()}
+          onOpenInTracker={() => void window.vermilian.openTrackerIssue({ tracker: 'youtrack', key: issueId })}
+          onKeep={onClose}
+          removal={removalBinding ? {
+            binding: removalBinding,
+            remove: async (confirmed) => {
+              // Only the reference the confirmation was opened for, and only
+              // while it is still this panel's (VERM-204).
+              if (!sameRemovalBinding(confirmed, removalBinding)) return false;
+              const ok = await runwayEdit.run({ op: 'remove', itemId: confirmed.itemId });
+              if (ok) onClose();
+              return ok;
+            },
+          } : null}
+        />
+      )}
+
+      {stale && (
+        <div className={styles.errorWrap} data-testid="ticket-stale">
+          <AttentionBox type="warning" title="Out of date" text={lastReadText(dataUpdatedAt)} />
+        </div>
+      )}
+
+      {/* Error that is not a tracker read failure */}
+      {isError && !superseded && !failure && (
         <div className={styles.errorWrap}>
           <AttentionBox
             type="negative"
@@ -743,7 +819,8 @@ export function TaskDetailPanel({
 
       {/* Content */}
       {issue && !isLoading && (
-        <div className={styles.body}>
+        // Kept after a failed refresh: read-only until it is read again.
+        <div className={styles.body} data-testid="detail-body" data-stale={stale ? 'true' : 'false'} inert={stale}>
           {/* Summary */}
           <div className={styles.summaryWrap} data-field="summary">
             <TextField

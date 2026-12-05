@@ -3,7 +3,7 @@
 // state is process-local, so each app launch (each test) starts from the same
 // deterministic fixtures and mutations never leave the process.
 
-import { injectTicketFault } from './fakeTicketFaults';
+import { delayTicketRead, hasTicketFault, injectTicketFault, checkSyntheticToken } from './fakeTicketFaults';
 import { mapYouTrackLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import { refFromE2eFakeYouTrackToken } from '../../shared/e2eFakeCredentials';
 import type { ArticleFetch } from '../services/masterPlan';
@@ -310,6 +310,9 @@ export async function getIssues(
 ): Promise<BoardIssue[]> {
   const proj = projectByShortName(projectShortName);
   if (!proj) return [];
+  checkSyntheticToken('youtrack', `project:${projectShortName}`, _token);
+  injectTicketFault(`project:${projectShortName}`);
+  await delayTicketRead(`project:${projectShortName}`);
   return issues
     .filter((i) => i.projectId === proj.id && (includeResolved || i.resolved === null))
     .map(toBoardIssue);
@@ -365,8 +368,9 @@ function checkToken(token: string): void {
 
 export async function getIssuesByIds(_url: string, _token: string, issueIds: readonly string[]): Promise<BoardIssue[]> {
   checkToken(_token);
+  checkSyntheticToken('youtrack', `batch:${issueIds.join(',')}`, _token);
   // An old or unreadable key fails the batch, as an unknown one does; single reads follow.
-  if (issueIds.some((id) => unreadable.has(id) || id in MOVED_KEYS)) throw { status: 400, message: "Can't parse search query, please check and update query syntax" };
+  if (issueIds.some((id) => unreadable.has(id) || id in MOVED_KEYS || hasTicketFault(id))) throw { status: 400, message: "Can't parse search query, please check and update query syntax" };
   const found = issueIds.map((id) => issues.find((x) => x.idReadable === id || x.id === id));
   if (found.some((i) => !i)) throw { status: 400, message: "Can't parse search query, please check and update query syntax" };
   return (found as FakeIssue[]).map(toBoardIssue);
@@ -374,24 +378,37 @@ export async function getIssuesByIds(_url: string, _token: string, issueIds: rea
 
 export async function getBoardIssue(_url: string, _token: string, issueId: string): Promise<BoardIssue> {
   checkToken(_token);
+  checkSyntheticToken('youtrack', issueId, _token);
   if (unreadable.has(issueId)) throw { status: 404, message: `Entity with id ${issueId} not found` };
   const key = MOVED_KEYS[issueId] ?? issueId;
   const i = issues.find((x) => x.id === key || x.idReadable === key);
   if (!i) throw { status: 404, message: `Entity with id ${issueId} not found` };
+  injectTicketFault(i.idReadable);
   return toBoardIssue(i);
 }
 
 export async function getIssueDetail(_url: string, _token: string, issueId: string): Promise<IssueDetail> {
+  checkSyntheticToken('youtrack', issueId, _token);
   const i = issues.find((x) => x.id === issueId || x.idReadable === issueId);
   if (!i) throw { status: 404, message: 'Issue not found' };
   injectTicketFault(i.idReadable);
+  await delayTicketRead(i.idReadable);
   const proj = projectById(i.projectId) ?? PROJECTS[0];
   return { ...toBoardIssue(i), project: { id: proj.id, name: proj.name, shortName: proj.shortName } };
+}
+
+// e2e observation (VERM-204): every ticket write that reached the fake —
+// edits, moves, creates, deletes, comments, worklogs — so a spec can prove an
+// action (Remove local reference) sent none.
+let issueWrites = 0;
+export function issueWritesForTests(): number {
+  return issueWrites;
 }
 
 export async function patchIssue(
   _url: string, _token: string, issueId: string, field: string, value: string | number | null,
 ): Promise<void> {
+  issueWrites += 1;
   patchRequests.push({ issueId, field, value });
   const i = issues.find((x) => x.id === issueId || x.idReadable === issueId);
   if (!i) return;
@@ -406,6 +423,7 @@ export async function patchIssue(
 export async function moveIssue(
   _url: string, _token: string, issueId: string, targetProjectId: string,
 ): Promise<void> {
+  issueWrites += 1;
   const i = issues.find((x) => x.id === issueId || x.idReadable === issueId);
   if (i && projectById(targetProjectId)) i.projectId = targetProjectId;
 }
@@ -428,6 +446,7 @@ export const RECORDED_ENTITY_NOT_FOUND = 'An Open-type entity with the specified
 export async function createIssue(
   url: string, token: string, payload: CreateIssuePayload,
 ): Promise<CreateIssueResult> {
+  issueWrites += 1;
   createRequests.push({ ...payload });
   if (nextCreateError) {
     const message = nextCreateError;
@@ -467,6 +486,7 @@ export async function createIssue(
 }
 
 export async function deleteIssue(_url: string, _token: string, issueId: string): Promise<void> {
+  issueWrites += 1;
   issues = issues.filter((x) => x.id !== issueId && x.idReadable !== issueId);
 }
 
@@ -510,6 +530,7 @@ export async function getIssuesForRecommendation(
 let postedComments: Array<{ issueId: string; text: string }> = [];
 
 export async function postComment(_url: string, _token: string, issueId: string, text: string): Promise<void> {
+  issueWrites += 1;
   postedComments.push({ issueId, text });
 }
 
@@ -541,6 +562,7 @@ const postedWorklogs: Array<{ issueId: string; minutes: number; worklogType: str
 export async function postWorklog(
   _url: string, _token: string, issueId: string, minutes: number, worklogType: string,
 ): Promise<void> {
+  issueWrites += 1;
   if (worklogRejectionsLeft > 0) {
     worklogRejectionsLeft -= 1;
     throw { status: 400, message: 'Time tracking is disabled for this project' };

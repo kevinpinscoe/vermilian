@@ -6,12 +6,32 @@
 //   "network"     → no answer at all (fetch's TypeError, ECONNREFUSED)
 //   "timeout"     → a timed-out request
 //   "unknown-key" → Jira JQL rejecting the key (400, "does not exist for field 'key'")
+//   "slow"        → answers normally, but only after E2E_SLOW_MS (VERM-204: a late
+//                   response, to switch workspace or credential while it is in flight)
+//   "hold"        → waits until releaseTicketReadsForTests, then answers normally
+//   "hold-fail"   → waits likewise, then answers HTTP 503 (VERM-204: a late
+//                   success or failure, synchronized by the spec rather than a sleep)
 // A key prefixed "board:" applies to the Jira board-membership check for that
-// key instead of the ticket read. Read on every call, so one launch's map holds.
+// key instead of the ticket read; "project:" to a YouTrack project's list
+// (VERM-204); the key "probe:jira" to the fake Jira's token probe, which every
+// Jira provider build makes (VERM-204: a build in flight during a credential change). Read on every call, so one launch's map holds, unless a spec
+// replaces it while the app runs (setTicketFaultsForTests, VERM-204: Retry
+// after the tracker recovers).
 
-export type TicketFault = number | 'network' | 'timeout' | 'unknown-key';
+export type TicketFault = number | 'network' | 'timeout' | 'unknown-key' | 'slow' | 'hold' | 'hold-fail';
+const DELAYS = new Set<unknown>(['slow', 'hold', 'hold-fail']);
+
+export const E2E_SLOW_MS = 2500;
+
+let override: Record<string, TicketFault> | null = null;
+
+/** e2e (VERM-204): replaces the map until the app quits; null restores the environment's. */
+export function setTicketFaultsForTests(map: Record<string, TicketFault> | null): void {
+  override = map && typeof map === 'object' ? { ...map } : null;
+}
 
 function faults(): Record<string, TicketFault> {
+  if (override) return override;
   const raw = process.env.VERMILIAN_E2E_TICKET_FAULTS;
   if (!raw) return {};
   try {
@@ -21,13 +41,66 @@ function faults(): Record<string, TicketFault> {
   }
 }
 
+/** Whether `key` has a failing fault (not "slow"). */
+export function hasTicketFault(key: string): boolean {
+  const fault = faults()[key];
+  return fault !== undefined && !DELAYS.has(fault);
+}
+
 /** Throws the configured failure for `key`, if any; returns otherwise. */
 export function injectTicketFault(key: string): void {
   const fault = faults()[key];
-  if (fault === undefined) return;
+  if (fault === undefined || DELAYS.has(fault)) return;
   if (typeof fault === 'number') throw { status: fault, message: `Fake tracker answered HTTP ${fault} for ${key}` };
   if (fault === 'network') throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
   if (fault === 'timeout') throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
-  const bare = key.replace(/^board:/, '');
+  const bare = key.replace(/^(board|project):/, '');
   throw { status: 400, message: `An issue with key '${bare}' does not exist for field 'key'.` };
+}
+
+/**
+ * Waits E2E_SLOW_MS for a key configured "slow", or until released for "hold"
+ * and "hold-fail" (which then fails with 503) (VERM-204); returns at once otherwise.
+ */
+export async function delayTicketRead(key: string): Promise<void> {
+  const fault = faults()[key];
+  if (fault === 'slow') await new Promise((r) => setTimeout(r, E2E_SLOW_MS));
+  if (fault === 'hold' || fault === 'hold-fail') {
+    await new Promise<void>((r) => held.push(r));
+    if (fault === 'hold-fail') throw { status: 503, message: `Fake tracker answered HTTP 503 for ${key}` };
+  }
+}
+
+const held: Array<() => void> = [];
+/** e2e (VERM-204): how many reads are waiting on a hold, so a spec knows one is in flight. */
+export function heldTicketReadsForTests(): number {
+  return held.length;
+}
+/** e2e (VERM-204): lets every held read answer. */
+export function releaseTicketReadsForTests(): void {
+  for (const release of held.splice(0)) release();
+}
+
+// e2e (VERM-204): synthetic credentials with less authority, accepted by both
+// fake trackers. A ticket read with the limited one is refused with 403 (a
+// token without permission to browse the ticket); with the revoked one, 401.
+// Fictional values, never real credentials.
+export const E2E_LIMITED_TOKEN = 'e2e-limited-token-fictional';
+export const E2E_REVOKED_TOKEN = 'e2e-revoked-token-fictional';
+export type E2eTokenLabel = 'limited' | 'revoked' | 'other';
+
+// Which kind of synthetic token each ticket read used — a label only, never
+// the token or a fingerprint of it — so a spec can tell whether a replaced
+// credential is in use.
+const ticketReads: Array<{ tracker: 'youtrack' | 'jira'; key: string; token: E2eTokenLabel }> = [];
+export function ticketReadsForTests(): Array<{ tracker: 'youtrack' | 'jira'; key: string; token: E2eTokenLabel }> {
+  return ticketReads.map((r) => ({ ...r }));
+}
+
+/** Records the read and refuses it as its synthetic token requires. */
+export function checkSyntheticToken(tracker: 'youtrack' | 'jira', key: string, token: string, revoked: readonly string[] = []): void {
+  const label: E2eTokenLabel = token === E2E_LIMITED_TOKEN ? 'limited' : token === E2E_REVOKED_TOKEN || revoked.includes(token) ? 'revoked' : 'other';
+  ticketReads.push({ tracker, key, token: label });
+  if (label === 'revoked') throw { status: 401, message: 'Unauthorized: the credential was revoked.' };
+  if (label === 'limited') throw { status: 403, message: 'You do not have permission to view this issue.' };
 }

@@ -3,7 +3,7 @@
 // Any token is accepted as classic except FAKE_JIRA_BAD_TOKEN, which both
 // routes reject, so a spec can exercise the failure path.
 
-import { injectTicketFault } from './fakeTicketFaults';
+import { delayTicketRead, injectTicketFault, checkSyntheticToken } from './fakeTicketFaults';
 export { throwBoardCheckFailure } from './jira';
 import { mapJiraLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import type { JiraProfile } from '../../shared/jiraProfile';
@@ -315,6 +315,8 @@ function rejectBadToken(token: string): void {
 
 export async function jiraApiBase(profile: JiraProfile, token: string): Promise<string> {
   logCall('jiraApiBase');
+  // e2e (VERM-204): "probe:jira" holds or fails a provider build in flight.
+  await delayTicketRead('probe:jira');
   const probe = await probeJiraToken(profile, token);
   if (!probe.ok) throw { status: probe.status, message: probe.message };
   return siteApiBase(profile.siteUrl);
@@ -330,8 +332,9 @@ export async function getIssue(
   logCall('getIssue', { key });
   if (getIssueDelayMs > 0) await new Promise((r) => setTimeout(r, getIssueDelayMs));
   if (getIssueHold) await getIssueHold;
-  rejectBadToken(token);
+  checkSyntheticToken('jira', key, token, [FAKE_JIRA_BAD_TOKEN]);
   injectTicketFault(key);
+  await delayTicketRead(key);
   if (!isValidLocalId('jira', key)) throw { message: `Invalid Jira issue key: ${JSON.stringify(key)}` };
   const issue = issueByKey(key);
   if (!issue) throw { status: 404, message: 'Issue does not exist or you do not have permission to see it.' };

@@ -216,7 +216,9 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   // The Jira issue whose read-only detail panel is open (VERM-35). It shows
   // only while its workspace is the active Jira board and its project is still
   // one of that workspace's, so a switch or a project change closes it.
-  const [selectedJiraIssue, setSelectedJiraIssue] = useState<{ workspaceId: string; issueKey: string } | null>(null);
+  const [selectedJiraIssue, setSelectedJiraIssue] = useState<{ workspaceId: string; issueKey: string; runwayItemId?: string } | null>(null);
+  // The saved Runway row a YouTrack panel was opened from (VERM-204).
+  const [openedFromRunway, setOpenedFromRunway] = useState<{ issueId: string; itemId: string } | null>(null);
   // The active workspace's Runway rows, a local read shared with the Runway
   // view's own query. For Jira they give the Runway keys (VERM-85): a Runway
   // ticket from outside its projects and boards opens too, as the main
@@ -670,6 +672,15 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
                 if (isJiraWorkspace) setSelectedJiraIssue({ workspaceId: ctx.workspaceId, issueKey: issue.idReadable });
                 else setSelectedIssue(issue.id);
               }}
+              onOpenUnreadable={(ticketId, itemId) => {
+                const ctx = activeContext.data!;
+                if (isJiraWorkspace) {
+                  setSelectedJiraIssue({ workspaceId: ctx.workspaceId, issueKey: ticketId, runwayItemId: itemId });
+                } else {
+                  setOpenedFromRunway({ issueId: ticketId, itemId });
+                  setSelectedIssue(ticketId);
+                }
+              }}
             />
           ) : activeContext.data?.backend?.kind === 'jira' && activeContext.data.storage === 'per-workspace' && priorityDeskActive ? (
             // The Jira Priority Desk (VERM-38): ranks from the local Runway store.
@@ -754,6 +765,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
               workspaceId={selectedJiraIssue.workspaceId}
               issueKey={openJiraIssueKey}
               onClose={closeJiraIssue}
+              runwayItemId={selectedJiraIssue.issueKey === openJiraIssueKey ? selectedJiraIssue.runwayItemId ?? null : null}
             />
           )}
 
@@ -766,6 +778,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
               onStartTimer={handleStartTimer}
               onStopAndLog={stopAndLog}
               runwayWorkspaceId={activeContext.data && !isJiraWorkspace ? activeContext.data.workspaceId : null}
+              runwayItemId={openedFromRunway?.issueId === selectedIssueId ? openedFromRunway.itemId : null}
             />
           )}
         </main>

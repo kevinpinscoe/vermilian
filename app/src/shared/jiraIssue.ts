@@ -29,6 +29,11 @@ export interface JiraIssueRow {
   url: string; // the issue in the Jira web UI
 }
 
+/** A YouTrack issue in its web UI, by readable ID or entity ID (VERM-204). */
+export function youtrackIssueUrl(serverUrl: string, issueId: string): string {
+  return `${serverUrl.replace(/\/+$/, '')}/issue/${encodeURIComponent(issueId)}`;
+}
+
 /** The issue in the Jira web UI. */
 export function jiraIssueUrl(siteUrl: string, issueKey: string): string {
   return `${siteUrl.replace(/\/+$/, '')}/browse/${encodeURIComponent(issueKey)}`;

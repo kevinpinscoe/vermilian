@@ -87,6 +87,11 @@ export interface RunwayViewProps {
   searchScope: SearchScope;
   /** Opens a resolved ticket in the active workspace's detail panel. */
   onOpenTicket(issue: BoardIssue): void;
+  /**
+   * Opens a ticket the tracker could not read in the detail panel (VERM-204),
+   * by its stored ID and saved row, where its reason and actions are.
+   */
+  onOpenUnreadable?(ticketId: string, itemId: string): void;
 }
 
 /** Which inline control a row has open; one row at a time. */
@@ -94,7 +99,7 @@ type RowMode = { itemId: string; kind: 'remove' | 'move-to' | 'number' } | null;
 
 const BAD_NUMBER = 'The Runway # must be a whole number of 1 or more.';
 
-export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, onOpenTicket }: RunwayViewProps) {
+export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, onOpenTicket, onOpenUnreadable }: RunwayViewProps) {
   const items = useRunwayItems(workspaceId);
   const tickets = useRunwayTickets(workspaceId);
   const edit = useRunwayEdit(workspaceId);
@@ -302,6 +307,7 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
                 onEdit={(change) => void act(change)}
                 onMoveToTyped={(text) => moveToTyped(row.itemId, text)}
                 onOpenTicket={onOpenTicket}
+                onOpenUnreadable={onOpenUnreadable}
                 blocker={blockers.get(row.itemId) ?? null}
                 deskSlot={runwayRowDeskSlot(deskSlots, tracker, row)}
                 onAddBlocker={(key) => addBlocker(row, key)}
@@ -325,6 +331,7 @@ interface RowProps {
   onEdit(change: RunwayEdit): void;
   onMoveToTyped(text: string): void;
   onOpenTicket(issue: BoardIssue): void;
+  onOpenUnreadable?(ticketId: string, itemId: string): void;
   /** The ticket's blocker report; null for a row the tracker did not read. */
   blocker: BlockerReport | null;
   /** The ticket's Priority Desk slot (VERM-99); null when it has none. */
@@ -333,6 +340,8 @@ interface RowProps {
   onMovePrerequisiteAbove(key: string): void;
 }
 
+const UNREADABLE_OPENS = new Set<string>(['missing-or-unreadable', 'not-readable', 'missing', 'not-refreshed']);
+
 /** Stops a control's click from also opening the row's ticket. */
 const own = (fn: () => void) => (e: React.SyntheticEvent) => {
   e.stopPropagation();
@@ -340,7 +349,7 @@ const own = (fn: () => void) => (e: React.SyntheticEvent) => {
 };
 
 function RunwayRowView({
-  row, first, last, busy, mode, setMode, onEdit, onMoveToTyped, onOpenTicket, blocker, deskSlot, onAddBlocker, onMovePrerequisiteAbove,
+  row, first, last, busy, mode, setMode, onEdit, onMoveToTyped, onOpenTicket, onOpenUnreadable, blocker, deskSlot, onAddBlocker, onMovePrerequisiteAbove,
 }: RowProps) {
   const sortable = useSortable({ id: row.itemId, disabled: busy || mode !== null });
   const style: React.CSSProperties = {
@@ -350,6 +359,12 @@ function RunwayRowView({
   };
   const indent = { paddingLeft: row.depth * 20 };
   const issue = row.kind === 'ticket' ? row.issue : null;
+  // A ticket the tracker could not read opens the panel with its reason and
+  // actions (VERM-204). Not one still loading, nor one on the other tracker.
+  const openUnreadable =
+    row.kind === 'ticket' && !row.issue && onOpenUnreadable && UNREADABLE_OPENS.has(row.state)
+      ? () => onOpenUnreadable(row.ticketId, row.itemId)
+      : null;
 
   const rowAttrs = {
     ref: sortable.setNodeRef,
@@ -491,8 +506,8 @@ function RunwayRowView({
   return (
     <div
       {...rowAttrs}
-      className={`${styles.row} ${styles.ticketRow} ${issue ? styles.ticketOpenable : ''}`}
-      onClick={issue ? () => onOpenTicket(issue) : undefined}
+      className={`${styles.row} ${styles.ticketRow} ${issue || openUnreadable ? styles.ticketOpenable : ''}`}
+      onClick={issue ? () => onOpenTicket(issue) : openUnreadable ?? undefined}
     >
       {handle}
       {number}
@@ -500,6 +515,10 @@ function RunwayRowView({
       <DeskSlotChip slot={deskSlot} />
       {issue ? (
         <button type="button" className={styles.ticket} style={indent} aria-label={`Open ${row.ticketId}`}>
+          {details}
+        </button>
+      ) : openUnreadable ? (
+        <button type="button" className={styles.ticket} style={indent} aria-label={`Open ${row.ticketId}`} data-testid="runway-open-unreadable">
           {details}
         </button>
       ) : (
