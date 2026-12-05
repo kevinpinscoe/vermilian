@@ -151,7 +151,7 @@ describe('Runway admission against a real Runway store', () => {
       };
       return {
         client,
-        search: (query: string) => provider.searchWorkspace({ projectKeys: w.projectKeys, boardIds: w.boardIds, isOnRunway }, query),
+        search: (query: string) => provider.searchWorkspace({ projectKeys: w.projectKeys, boardIds: w.boardIds, isOnRunway }, query).then((r) => r.issues),
         detail: (key: string) => readAdmittedJiraIssue(admission, key, (k) => provider.getIssueDetail(k), (i) => i.idReadable),
       };
     }

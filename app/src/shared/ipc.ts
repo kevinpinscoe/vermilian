@@ -315,7 +315,12 @@ export interface SearchWorkspaceJiraIssuesArgs {
 }
 
 export type SearchWorkspaceJiraIssuesResult =
-  | { ok: true; issues: import('./workspace').BoardIssue[] }
+  | {
+      ok: true;
+      issues: import('./workspace').BoardIssue[];
+      /** The exact-key lookup's classified failure, if it failed (VERM-203); the matches are still returned. */
+      keyLookup?: import('./ticketAvailability').KeyLookupFailure | null;
+    }
   | import('./jiraConnection').WorkspaceJiraFailure;
 
 export type GetWorkspaceJiraMyAccountIdResult =

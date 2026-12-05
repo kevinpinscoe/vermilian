@@ -18,6 +18,12 @@ export interface WorkspaceJiraFailure {
   reason: WorkspaceJiraFailureReason;
   /** The workspace's credential reference, when known; never the credential. */
   credentialRef: string | null;
+  /**
+   * Why Jira's answer failed, by the shared classification (VERM-203): a ticket
+   * state (404, 403, 410) or a connection failure. Absent for Vermilian's own
+   * refusals, which never reached Jira.
+   */
+  failure?: import('./ticketAvailability').TicketReadFailure;
 }
 
 /** Jira answers 401 to a token it does not accept, at any endpoint. */

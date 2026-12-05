@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { BoardIssue } from '../../../shared/workspace';
 import type { CreateIssueArgs } from '../../../shared/ipc';
 import { useToastStore } from '../../stores/toast';
+import { readTracker } from '../../../shared/ticketAvailability';
 
 export function useIssues(projectShortName: string | null, includeResolved = false) {
   // Open issues use key without suffix (shared with nav count badge).
@@ -12,7 +13,7 @@ export function useIssues(projectShortName: string | null, includeResolved = fal
   return useQuery<BoardIssue[]>({
     queryKey: key,
     queryFn: () =>
-      window.vermilian.getIssues({ projectShortName: projectShortName as string, includeResolved }),
+      readTracker(window.vermilian.getIssues({ projectShortName: projectShortName as string, includeResolved })),
     enabled: Boolean(projectShortName),
     staleTime: 60 * 1000,
   });

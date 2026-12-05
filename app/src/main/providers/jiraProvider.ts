@@ -32,6 +32,13 @@ import { mapJiraIssueContent, type JiraIssueContent } from '../../shared/jiraCon
 import { JIRA_POLL_WINDOW_MINUTES } from '../../shared/jiraPoll';
 import type { BoardIssue } from '../../shared/workspace';
 import { jiraWorkspaceAdmits } from './jiraAdmission';
+import { classifyTicketReadError, statusOf, type KeyLookupFailure } from '../../shared/ticketAvailability';
+
+/** A workspace search: its matches, and the exact-key lookup's failure, if any (VERM-203). */
+export interface JiraWorkspaceSearch {
+  issues: BoardIssue[];
+  keyLookup: KeyLookupFailure | null;
+}
 
 // How many of a project's open issues to try for editmeta before giving up.
 // Normally the first answers; a later one helps only when the user cannot
@@ -83,7 +90,7 @@ export interface JiraProvider extends TrackerProvider {
    * boards; a moved issue's new key is admitted again. Text search stays over
    * the projects and boards only.
    */
-  searchWorkspace(scope: JiraSearchScope, query: string): Promise<BoardIssue[]>;
+  searchWorkspace(scope: JiraSearchScope, query: string): Promise<JiraWorkspaceSearch>;
   /** The connection's own accountId: what "Me" means on this workspace's board (VERM-62). */
   getMyAccountId(): Promise<string>;
   /**
@@ -251,7 +258,7 @@ export function createJiraProvider(
         if (!client.isValidBoardId(id)) throw { message: `Invalid Jira board ID: ${JSON.stringify(id)}` };
       }
       const term = query.trim();
-      if (!term) return [];
+      if (!term) return { issues: [], keyLookup: null };
       const admission = {
         projectKeys: scope.projectKeys,
         boardIds: scope.boardIds,
@@ -264,14 +271,22 @@ export function createJiraProvider(
       // back under its new key and project.
       const asKey = term.toUpperCase();
       const keyLike = jiraSearchKey([jiraProjectKeyOf(asKey)], term);
+      // A failed lookup never erases the text matches and never hides the key
+      // silently (VERM-203): its failure is classified and returned with them.
+      // Only a refused connection (401) fails the whole search, as the text
+      // search would fail the same way.
+      let keyLookup: KeyLookupFailure | null = null;
       const lookUpKey = async (key: string) => {
-        if (!(await jiraWorkspaceAdmits(admission, key))) return null;
-        const issue = await client.getIssue(base, email, token, key, anyProjectFields()).catch((e: unknown) => {
-          if ((e as { status?: unknown } | null)?.status === 404) return null;
-          throw e;
-        });
-        if (issue && issue.key !== key && !(await jiraWorkspaceAdmits(admission, issue.key))) return null;
-        return issue;
+        try {
+          if (!(await jiraWorkspaceAdmits(admission, key))) return null;
+          const issue = await client.getIssue(base, email, token, key, anyProjectFields());
+          if (issue.key !== key && !(await jiraWorkspaceAdmits(admission, issue.key))) return null;
+          return issue;
+        } catch (e) {
+          if (statusOf(e) === 401) throw e;
+          keyLookup = { key, failure: classifyTicketReadError(e) };
+          return null;
+        }
       };
       // Text search stays over the projects and boards only.
       const [byKey, byText] = await Promise.all([
@@ -280,7 +295,10 @@ export function createJiraProvider(
       ]);
       const exact: typeof byText = byKey ? [byKey] : [];
       const seen = new Set<string>();
-      return [...exact, ...byText].filter((i) => (seen.has(i.id) ? false : (seen.add(i.id), true))).map(mapIssue);
+      return {
+        issues: [...exact, ...byText].filter((i) => (seen.has(i.id) ? false : (seen.add(i.id), true))).map(mapIssue),
+        keyLookup,
+      };
     },
 
     getPriorityValues(projectKey) {

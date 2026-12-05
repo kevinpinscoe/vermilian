@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import type { BoardIssue } from '../../../shared/workspace';
+import { readTracker } from '../../../shared/ticketAvailability';
 
 // Minimum characters before a search fires — avoids a request per keystroke and
 // keeps single-letter noise out of the results dropdown.
@@ -17,7 +18,7 @@ export function useIssueSearch(projectShortNames: string[], query: string) {
   const terms = query.trim();
   return useQuery<BoardIssue[]>({
     queryKey: issueSearchQueryKey(projectShortNames, terms),
-    queryFn: () => window.vermilian.searchIssues({ projectShortNames, query: terms }),
+    queryFn: () => readTracker(window.vermilian.searchIssues({ projectShortNames, query: terms })),
     enabled: projectShortNames.length > 0 && terms.length >= SEARCH_MIN_CHARS,
     staleTime: 30 * 1000,
   });

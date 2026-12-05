@@ -40,6 +40,7 @@
 import { decodeIssueId, type TrackerKind } from '../../shared/tracker';
 import { runwayWorkspaceTracker, type RunwayItem } from '../../shared/runwayItem';
 import type { RunwayTicketRead, RunwayTicketsErrorCode, RunwayTicketsResult } from '../../shared/runwayTicket';
+import { classifyTicketReadError, messageOf, statusOf, type TicketAvailabilityState } from '../../shared/ticketAvailability';
 import type { BoardIssue } from '../../shared/workspace';
 import type { RunwayWorkspaces } from './runwayItemIpc';
 import type { YouTrackProvider } from '../providers/youtrackProvider';
@@ -88,16 +89,6 @@ class WorkspaceFailure extends Error {
   }
 }
 
-function statusOf(err: unknown): number | undefined {
-  const status = (err as { status?: unknown } | null)?.status;
-  return typeof status === 'number' ? status : undefined;
-}
-
-function messageOf(err: unknown, fallback: string): string {
-  const message = (err as { message?: unknown } | null)?.message;
-  return typeof message === 'string' && message ? message : fallback;
-}
-
 // How the tracker's answer is classified. Only three statuses say something
 // about one ticket; 401 is about the connection; everything else — a fetch
 // that never got an answer (offline, DNS, TLS, a timeout), 408, 429, 5xx, or
@@ -113,20 +104,16 @@ function messageOf(err: unknown, fallback: string): string {
 //   none     refresh error             refresh error
 const BATCH_FALLBACK_STATUSES = new Set([400, 403, 404]);
 
-function isTimeout(err: unknown): boolean {
-  const e = err as { name?: unknown; code?: unknown; cause?: { name?: unknown; code?: unknown } } | null;
-  const names = [e?.name, e?.code, e?.cause?.name, e?.cause?.code].filter((v): v is string => typeof v === 'string');
-  return statusOf(err) === 408 || statusOf(err) === 504 || names.some((n) => n === 'TimeoutError' || n === 'AbortError' || n.includes('TIMEOUT'));
-}
-
 /** The workspace-level failure for an answer that is not about one ticket. */
 function workspaceFailure(err: unknown): WorkspaceFailure {
-  if (statusOf(err) === 401) {
+  const failure = classifyTicketReadError(err);
+  if (failure.scope === 'connection' && failure.cause === 'unauthorized') {
     return new WorkspaceFailure('unauthorized', `The tracker refused this workspace's credential: ${messageOf(err, 'HTTP 401')}`);
   }
-  const why = isTimeout(err)
-    ? 'the tracker did not answer in time'
-    : messageOf(err, statusOf(err) === undefined ? 'the tracker could not be reached' : `HTTP ${statusOf(err)}`);
+  const why =
+    failure.scope === 'connection' && failure.cause === 'timeout'
+      ? 'the tracker did not answer in time'
+      : messageOf(err, statusOf(err) === undefined ? 'the tracker could not be reached' : `HTTP ${statusOf(err)}`);
   return new WorkspaceFailure('refresh-failed', `The Runway could not be refreshed: ${why}`);
 }
 
@@ -144,43 +131,31 @@ function batchFailure(err: unknown): WorkspaceFailure | null {
   return status !== undefined && BATCH_FALLBACK_STATUSES.has(status) ? null : workspaceFailure(err);
 }
 
-/** One ticket's state from its single-read error; throws a workspace failure. */
 /**
- * How one ticket's read failed, by the same rule as the Runway refresh: a
- * ticket state (403, 404, 410), or a failure of the whole connection (401,
- * or anything else — no answer, a timeout, 408, 429, 5xx). The Runway add's
- * exact-key check (VERM-86) uses it too, so the two never disagree.
+ * How one ticket's read failed, in the Runway's terms, from the shared
+ * classification (shared/ticketAvailability.ts): a ticket state (403, 404,
+ * 410), or a failure of the whole connection (401, or anything else — no
+ * answer, a timeout, 408, 429, 5xx). The Runway add's exact-key check
+ * (VERM-86) uses it too, so the two never disagree.
  */
-export type TicketReadFailure =
-  | { scope: 'ticket'; state: 'not-readable' | 'missing-or-unreadable' | 'missing'; reason: string | null }
+export type RunwayReadFailure =
+  | { scope: 'ticket'; state: TicketAvailabilityState; reason: string | null }
   | { scope: 'workspace'; code: 'unauthorized' | 'refresh-failed'; message: string; timeout: boolean };
 
-export function classifyTicketReadError(err: unknown): TicketReadFailure {
-  switch (statusOf(err)) {
-    case 403:
-      return { scope: 'ticket', state: 'not-readable', reason: messageOf(err, 'HTTP 403') };
-    case 404:
-      return { scope: 'ticket', state: 'missing-or-unreadable', reason: null };
-    case 410:
-      return { scope: 'ticket', state: 'missing', reason: null };
-    default: {
-      const failure = workspaceFailure(err);
-      return { scope: 'workspace', code: failure.code as 'unauthorized' | 'refresh-failed', message: failure.message, timeout: isTimeout(err) };
-    }
+export function runwayReadFailureOf(err: unknown): RunwayReadFailure {
+  const failure = classifyTicketReadError(err);
+  if (failure.scope === 'ticket') {
+    return { scope: 'ticket', state: failure.state, reason: failure.state === 'not-readable' ? failure.message : null };
   }
+  const ws = workspaceFailure(err);
+  return { scope: 'workspace', code: ws.code as 'unauthorized' | 'refresh-failed', message: ws.message, timeout: failure.cause === 'timeout' };
 }
 
 function singleReadState(itemId: string, err: unknown): RunwayTicketRead {
-  switch (statusOf(err)) {
-    case 403:
-      return { itemId, state: 'not-readable', reason: messageOf(err, 'HTTP 403') };
-    case 404:
-      return { itemId, state: 'missing-or-unreadable' };
-    case 410:
-      return { itemId, state: 'missing' };
-    default:
-      throw workspaceFailure(err);
-  }
+  const failure = runwayReadFailureOf(err);
+  if (failure.scope === 'workspace') throw workspaceFailure(err);
+  if (failure.state === 'not-readable') return { itemId, state: 'not-readable', reason: failure.reason ?? 'HTTP 403' };
+  return { itemId, state: failure.state };
 }
 
 /**

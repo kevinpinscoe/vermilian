@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A deleted, moved or unreadable ticket no longer shows "[object Object]"** (VERM-203). YouTrack
+  and Jira ticket reads now use one shared classification, generalized from the Runway's: 404
+  (unavailable: deleted, moved, or not visible to this account; never reported as deleted), 403
+  (permission denied), 410 (gone), 401 (authentication required), no answer, a timeout, and a
+  tracker server error are each told apart, and the HTTP status now reaches the window. Only the
+  first three say anything about the ticket. A failed Jira board-membership check is no longer
+  read as "not in this workspace", and a failed exact-key lookup in Jira search no longer erases
+  the text matches or hides the key silently. The Runway's behaviour and ordering are unchanged.
+  The detail panels' own states and actions follow in VERM-204.
+
 - **Timer time could be logged twice** (VERM-168). Opening and closing Settings while a timer ran
   (for example during a break) logged the running timer's time as if recovering a crash, and the
   later Stop logged it again. A failed clean-up after Stop, or a checkpoint save that finished after

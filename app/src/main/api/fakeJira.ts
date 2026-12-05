@@ -3,9 +3,11 @@
 // Any token is accepted as classic except FAKE_JIRA_BAD_TOKEN, which both
 // routes reject, so a spec can exercise the failure path.
 
+import { injectTicketFault } from './fakeTicketFaults';
+export { throwBoardCheckFailure } from './jira';
 import { mapJiraLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import type { JiraProfile } from '../../shared/jiraProfile';
-import { isValidBoardId, isValidProjectKey, JIRA_BOARD_SCOPE, projectRecentlyUpdatedJql, siteApiBase, type JiraBoard, type BoardIssueOptions, type JiraAccount, type JiraComment, type JiraEditMeta, type JiraProbeResult, type JiraProject, type ProjectSearchOptions, type RecentlyUpdatedOptions } from './jira';
+import { isValidBoardId, isValidProjectKey, JIRA_BOARD_SCOPE, throwBoardCheckFailure, projectRecentlyUpdatedJql, siteApiBase, type JiraBoard, type BoardIssueOptions, type JiraAccount, type JiraComment, type JiraEditMeta, type JiraProbeResult, type JiraProject, type ProjectSearchOptions, type RecentlyUpdatedOptions } from './jira';
 import { JIRA_POLL_WINDOW_MINUTES } from '../../shared/jiraPoll';
 import { isValidLocalId } from '../../shared/tracker';
 import type { JiraSearchIssue } from '../../shared/jiraIssue';
@@ -329,6 +331,7 @@ export async function getIssue(
   if (getIssueDelayMs > 0) await new Promise((r) => setTimeout(r, getIssueDelayMs));
   if (getIssueHold) await getIssueHold;
   rejectBadToken(token);
+  injectTicketFault(key);
   if (!isValidLocalId('jira', key)) throw { message: `Invalid Jira issue key: ${JSON.stringify(key)}` };
   const issue = issueByKey(key);
   if (!issue) throw { status: 404, message: 'Issue does not exist or you do not have permission to see it.' };
@@ -661,6 +664,12 @@ export async function searchBoardIssues(
 }
 
 export async function isIssueOnBoard(base: string, email: string, token: string, boardId: number, key: string): Promise<boolean> {
+  // A fault here goes through the real client's board-check rule (VERM-203).
+  try {
+    injectTicketFault(`board:${key}`);
+  } catch (e) {
+    return throwBoardCheckFailure(boardId, key, e);
+  }
   const found = await searchBoardIssues(base, email, token, boardId, { jql: `key = "${key}"`, fields: ['summary'], maxPages: 1 });
   return found.some((i) => i.key === key);
 }

@@ -15,6 +15,7 @@ import {
   missingJiraScopes,
   searchBoardIssues,
 } from './jira';
+import { classifyTicketReadError } from '../../shared/ticketAvailability';
 
 const BASE = 'https://example.atlassian.net';
 const EMAIL = 'user@example.com';
@@ -164,11 +165,39 @@ describe('isIssueOnBoard', () => {
     expect(fetchMock.mock.calls[0][0]).toContain(`jql=${encodeURIComponent('key = "OPS-4"')}`);
   });
 
-  it('is false when the board does not list it, or JQL rejects the key', async () => {
+  it('is false only when the board answered and does not list it', async () => {
     fetchMock.mockResolvedValueOnce(json(200, { total: 0, issues: [] }));
     expect(await isIssueOnBoard(BASE, EMAIL, TOKEN, 12, 'OPS-4')).toBe(false);
-    fetchMock.mockResolvedValueOnce(json(400, { errorMessages: ["An issue with key 'OPS-404' does not exist for field 'key'."] }));
-    expect(await isIssueOnBoard(BASE, EMAIL, TOKEN, 12, 'OPS-404')).toBe(false);
+  });
+
+  // VERM-203: a failed board query is never proof that a ticket is outside the
+  // workspace, or deleted.
+  it('a key Jira does not know is unavailable (deleted, moved or not visible), not "not on the board"', async () => {
+    for (const text of ["An issue with key 'OPS-404' does not exist for field 'key'.", "The value 'OPS-404' does not exist for the field 'key'."]) {
+      fetchMock.mockResolvedValueOnce(json(400, { errorMessages: [text] }));
+      const err = await isIssueOnBoard(BASE, EMAIL, TOKEN, 12, 'OPS-404').catch((e: unknown) => e);
+      expect(classifyTicketReadError(err)).toMatchObject({ scope: 'ticket', state: 'missing-or-unreadable' });
+    }
+  });
+
+  it('any other board failure is a connection failure, never a ticket state or a "no"', async () => {
+    const cases: Array<[() => Promise<Response> | Response, Record<string, unknown>]> = [
+      [() => json(400, { errorMessages: ["Field 'customfield_1' does not exist or you do not have permission to view it."] }), { scope: 'connection', cause: 'rejected', status: 400 }],
+      [() => json(404, { errorMessages: ['Board does not exist or you do not have permission to see it.'] }), { scope: 'connection', cause: 'rejected', status: 404 }],
+      [() => json(500, { message: 'boom' }), { scope: 'connection', cause: 'server', status: 500 }],
+      [() => json(503, {}), { scope: 'connection', cause: 'server', status: 503 }],
+      [() => Promise.reject(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })), { scope: 'connection', cause: 'network' }],
+      [() => Promise.reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' })), { scope: 'connection', cause: 'timeout' }],
+    ];
+    for (const [answer, expected] of cases) {
+      fetchMock.mockImplementationOnce(answer);
+      const err = await isIssueOnBoard(BASE, EMAIL, TOKEN, 12, 'OPS-4').then(
+        (v) => ({ resolved: v }),
+        (e: unknown) => e,
+      );
+      expect(err, JSON.stringify(expected)).not.toHaveProperty('resolved');
+      expect(classifyTicketReadError(err)).toMatchObject(expected);
+    }
   });
 
   it('never splices a malformed key into JQL', async () => {

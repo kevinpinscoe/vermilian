@@ -33,7 +33,7 @@ import { parseRunwayReference, runwayKeyOf } from '../../shared/runwayReference'
 import { RUNWAY_ADD_MISSING_MESSAGE, type RunwayAddResult } from '../../shared/runwayAdd';
 import type { RunwayItemsResult } from '../../shared/ipc';
 import type { RunwayItemsAddOnceArgs, RunwayWorkspaces } from './runwayItemIpc';
-import { classifyTicketReadError, type RunwayReaderResult } from './runwayTicketFetch';
+import { runwayReadFailureOf, type RunwayReaderResult } from './runwayTicketFetch';
 
 /** How long the exact-key check waits for the tracker. */
 export const RUNWAY_ADD_CHECK_TIMEOUT_MS = 15_000;
@@ -117,7 +117,7 @@ export function createRunwayAddByReference(deps: RunwayAddByReferenceDeps) {
         // A YouTrack row may be stored under the entity ID (2-45) rather than the key.
         if (tracker === 'youtrack' && isValidLocalId('youtrack', issue.id)) entityId = issue.id;
       } catch (err) {
-        const failure = classifyTicketReadError(err);
+        const failure = runwayReadFailureOf(err);
         if (failure.scope === 'workspace') {
           if (failure.code === 'unauthorized') return fail('unauthorized', failure.message);
           const error = failure.timeout
