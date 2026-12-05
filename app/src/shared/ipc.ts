@@ -1128,6 +1128,8 @@ export interface VermilianAPI {
   debugGetContowerCalls?(): Promise<number>;
   /** e2e build only (VERM-204): ticket writes that reached the fake YouTrack. */
   debugGetIssueWrites?(): Promise<number>;
+  /** e2e build only (VERM-204): the kind of synthetic token each fake Jira issue read used. */
+  debugGetJiraIssueTokenReads?(): Promise<Array<'bad' | 'limited' | 'other'>>;
   /** e2e build only (VERM-204): replace the fake trackers' ticket faults while the app runs. */
   debugSetTicketFaults?(map: Record<string, number | string> | null): Promise<void>;
   // e2e-only (VERM-120): rename a fake YouTrack project while the app runs.

@@ -1509,6 +1509,7 @@ export function registerIpc(): void {
       ipcMain.handle('e2e:getContowerCalls', () => contowerCalls);
       // VERM-204: how many ticket writes reached the fake YouTrack.
       ipcMain.handle('e2e:getIssueWrites', () => fakeYouTrackForE2E.issueWritesForTests());
+      ipcMain.handle('e2e:getJiraIssueTokenReads', () => fakeJiraForE2E.issueTokenReadsForTests());
       ipcMain.handle('e2e:setTicketFaults', (_e, map: unknown) => setTicketFaultsForTests(map as Record<string, TicketFault> | null));
     }
     ipcMain.handle('e2e:renameProject', (_e, shortName: string, name: string): boolean => fakeYouTrackForE2E.renameProjectForTests(shortName, name));
