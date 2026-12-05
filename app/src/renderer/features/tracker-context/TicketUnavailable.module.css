@@ -1,0 +1,40 @@
+.box {
+  margin: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--negative-color);
+  border-radius: 8px;
+  background: var(--negative-color-selected);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.title {
+  color: var(--primary-text-color);
+}
+
+.key,
+.detail {
+  color: var(--secondary-text-color);
+  word-break: break-word;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.confirm {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ui-border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.error {
+  color: var(--negative-color);
+}

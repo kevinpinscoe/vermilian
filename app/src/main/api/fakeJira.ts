@@ -3,7 +3,7 @@
 // Any token is accepted as classic except FAKE_JIRA_BAD_TOKEN, which both
 // routes reject, so a spec can exercise the failure path.
 
-import { injectTicketFault } from './fakeTicketFaults';
+import { delayTicketRead, injectTicketFault } from './fakeTicketFaults';
 export { throwBoardCheckFailure } from './jira';
 import { mapJiraLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import type { JiraProfile } from '../../shared/jiraProfile';
@@ -332,6 +332,7 @@ export async function getIssue(
   if (getIssueHold) await getIssueHold;
   rejectBadToken(token);
   injectTicketFault(key);
+  await delayTicketRead(key);
   if (!isValidLocalId('jira', key)) throw { message: `Invalid Jira issue key: ${JSON.stringify(key)}` };
   const issue = issueByKey(key);
   if (!issue) throw { status: 404, message: 'Issue does not exist or you do not have permission to see it.' };

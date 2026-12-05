@@ -6,6 +6,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { RunwayItemsResult } from '../../../shared/ipc';
 import type { RunwayItem } from '../../../shared/runwayItem';
+import { readTracker } from '../../../shared/ticketAvailability';
+import { retryTrackerRead, useTrackerContext } from '../tracker-context/trackerContext';
 
 /** The stored Runway rows of one workspace (runwayItemsList). */
 export const RUNWAY_ITEMS_QUERY_KEY = (workspaceId: string) => ['runway-items', workspaceId] as const;
@@ -13,6 +15,8 @@ export const RUNWAY_ITEMS_QUERY_KEY = (workspaceId: string) => ['runway-items', 
 export const IMPORT_IDENTITY_QUERY_KEY = ['runway-import-identity'] as const;
 /** The tracker reads of one workspace's Runway tickets (runwayItemsResolve). */
 export const RUNWAY_TICKETS_QUERY_KEY = (workspaceId: string) => ['runway-tickets', workspaceId] as const;
+/** The Runway tickets read itself: under the tracker context (VERM-204), so RUNWAY_TICKETS_QUERY_KEY stays its prefix. */
+export const runwayTicketsKey = (workspaceId: string, context: string | null) => [...RUNWAY_TICKETS_QUERY_KEY(workspaceId), context] as const;
 
 /** `workspaceId` null or '' disables the query. */
 export function useRunwayItems(workspaceId: string | null) {
@@ -32,10 +36,12 @@ export function useRunwayItems(workspaceId: string | null) {
  */
 export function useRunwayTickets(workspaceId: string | null) {
   const items = useRunwayItems(workspaceId);
+  const context = useTrackerContext();
   const tickets = useQuery({
-    queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId ?? ''),
-    queryFn: () => window.vermilian.runwayItemsResolve({ workspaceId: workspaceId as string }),
-    enabled: Boolean(workspaceId),
+    queryKey: runwayTicketsKey(workspaceId ?? '', context),
+    queryFn: () => readTracker(window.vermilian.runwayItemsResolve({ workspaceId: workspaceId as string, context: context as string })),
+    enabled: Boolean(workspaceId) && context !== null,
+    retry: retryTrackerRead,
     staleTime: 60_000,
   });
   const stale =

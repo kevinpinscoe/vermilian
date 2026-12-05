@@ -20,6 +20,10 @@
 //   other 5xx         connection  server
 //   any other         connection  rejected               (400, 409, 429, …)
 //   (no credential)   connection  credential             (never reached the tracker)
+//   (context changed) connection  superseded             (the workspace, connection or
+//                                                         credential changed during the
+//                                                         read; its answer was discarded,
+//                                                         VERM-204)
 //   anything else     connection  local                  (Vermilian's own error; never
 //                                                         sent, so nothing about the ticket)
 //
@@ -29,7 +33,7 @@
 
 export type TicketAvailabilityState = 'missing-or-unreadable' | 'not-readable' | 'missing';
 
-export type ConnectionFailureCause = 'unauthorized' | 'credential' | 'timeout' | 'network' | 'server' | 'rejected' | 'local';
+export type ConnectionFailureCause = 'unauthorized' | 'credential' | 'timeout' | 'network' | 'server' | 'rejected' | 'local' | 'superseded';
 
 export type TicketReadFailure =
   | { scope: 'ticket'; state: TicketAvailabilityState; status: number; message: string }
@@ -85,9 +89,9 @@ export function classifyTicketReadError(err: unknown): TicketReadFailure {
     case 401:
       return { scope: 'connection', cause: 'unauthorized', status, message };
   }
-  if ((err as { reason?: unknown } | null)?.reason === 'credential') {
-    return { scope: 'connection', cause: 'credential', status: null, message };
-  }
+  const reason = (err as { reason?: unknown } | null)?.reason;
+  if (reason === 'credential') return { scope: 'connection', cause: 'credential', status: null, message };
+  if (reason === 'superseded') return { scope: 'connection', cause: 'superseded', status: null, message };
   if (isTimeout(err)) return { scope: 'connection', cause: 'timeout', status: status ?? null, message };
   if (status === undefined) return { scope: 'connection', cause: isNetworkError(err) ? 'network' : 'local', status: null, message };
   if (status >= 500) return { scope: 'connection', cause: 'server', status, message };
@@ -126,6 +130,8 @@ export function describeTicketReadFailure(f: TicketReadFailure): string {
       return `The tracker rejected the request (HTTP ${f.status}): ${f.message}`;
     case 'local':
       return `The request could not be made: ${f.message}`;
+    case 'superseded':
+      return 'The tracker connection changed; reading again.';
   }
 }
 
@@ -162,7 +168,7 @@ function isFailure(v: unknown): v is TicketReadFailure {
   const f = v as Partial<Record<string, unknown>> | null;
   if (!f || typeof f !== 'object' || !SCOPES.has(f.scope as string) || typeof f.message !== 'string') return false;
   if (f.scope === 'ticket') return ['missing-or-unreadable', 'not-readable', 'missing'].includes(f.state as string) && typeof f.status === 'number';
-  return ['unauthorized', 'credential', 'timeout', 'network', 'server', 'rejected', 'local'].includes(f.cause as string) && (f.status === null || typeof f.status === 'number');
+  return ['unauthorized', 'credential', 'timeout', 'network', 'server', 'rejected', 'local', 'superseded'].includes(f.cause as string) && (f.status === null || typeof f.status === 'number');
 }
 
 /** The classified failure in an error, its message, or null. */

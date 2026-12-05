@@ -2,6 +2,8 @@ import { ipcMain, dialog, shell, app, BrowserWindow } from 'electron';
 import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
 import { classifyTicketReadError, trackerIpcError } from '../shared/ticketAvailability';
+import { createTrackerContext, credentialMaterial } from './services/trackerContext';
+import { setTicketFaultsForTests, type TicketFault } from './api/fakeTicketFaults';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { randomUUID } from 'node:crypto';
@@ -111,6 +113,7 @@ import {
   readStoredActiveWorkspaceId,
   writeStoredActiveWorkspaceId,
   activeWorkspaceGeneration,
+  onActiveWorkspaceGeneration,
   workspaceStorageMode,
   readLocalStorageState,
   writeLocalStorageState,
@@ -206,7 +209,7 @@ import { FAKE_JIRA_BAD_TOKEN } from './api/fakeJira';
 import * as fakeJiraForE2E from './api/fakeJira';
 import * as fakeClaudeForE2E from './api/fakeClaude';
 import { normaliseJiraProfile, type JiraProfile } from '../shared/jiraProfile';
-import { jiraIssueUrl, toJiraIssueRow } from '../shared/jiraIssue';
+import { jiraIssueUrl, toJiraIssueRow, youtrackIssueUrl } from '../shared/jiraIssue';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openRunwayDb, RUNWAY_DB_FILENAME } from './services/runwayDb';
@@ -348,7 +351,29 @@ let activeWorkspaceTrackerConnection: (cfg: AppConfig) => Promise<TrackerConnect
 async function trackerConnection(cfg: AppConfig): Promise<TrackerConnection> {
   if (workspaceStorageMode() === 'per-workspace') return activeWorkspaceTrackerConnection(cfg);
   const token = await loadYtToken(cfg);
-  return cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.' };
+  const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.' };
+  trackerContext.observe('youtrack:legacy', ['legacy', ...connectionMaterial(yt)]);
+  return yt;
+}
+
+// The tracker context of the affected reads (VERM-204, services/trackerContext.ts):
+// every connection resolved for them is observed, and a change is pushed to
+// the renderer, which keys those reads by the context id.
+const trackerContext = createTrackerContext({
+  generation: activeWorkspaceGeneration,
+  onChange: (id) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send('tracker:context-changed', id);
+    }
+  },
+});
+/** The tracker context id a renderer read sent in its arguments, if any. */
+function contextOf(args: unknown): unknown {
+  return typeof args === 'object' && args !== null ? (args as { context?: unknown }).context : undefined;
+}
+onActiveWorkspaceGeneration(() => trackerContext.current());
+function connectionMaterial(yt: TrackerConnection): unknown[] {
+  return yt.ok ? [yt.url, credentialMaterial(yt.token)] : ['unavailable', yt.error];
 }
 async function loadJiraToken(cfg?: AppConfig): Promise<string | null> {
   if (IS_E2E) return 'e2e-jira-token';
@@ -480,13 +505,13 @@ export function registerIpc(): void {
 
   // Issue operations under per-workspace storage use the active workspace's
   // own YouTrack connection, resolved with no fallback (VERM-53).
-  activeWorkspaceTrackerConnection = async (cfg) =>
-    resolveWorkspaceYouTrackConnection(
-      await perWorkspaceDocument((await activeWorkspaceContext()).workspaceId),
-      cfg,
-      credentialSourceIO,
-      IS_E2E,
-    );
+  activeWorkspaceTrackerConnection = async (cfg) => {
+    const workspaceId = (await activeWorkspaceContext()).workspaceId;
+    const yt = await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E);
+    // Scoped by workspace: a switch is a new generation, not a changed connection.
+    trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)]);
+    return yt;
+  };
 
   ipcMain.handle(IPC.getConfig, (): Promise<AppConfig> => readConfig());
 
@@ -1177,16 +1202,23 @@ export function registerIpc(): void {
     },
   );
 
-  ipcMain.handle(IPC.getIssues, async (_e, args: GetIssuesArgs) => {
-    const cfg = await readConfig();
-    const yt = await trackerConnection(cfg);
-    if (!yt.ok) return [];
-    // The client throws a plain { status, message }, which Electron would turn
-    // into "[object Object]": classify it and carry it across (VERM-203).
-    return youtrackTracker(yt.url, yt.token).getIssues(args.projectShortName, args.includeResolved).catch((e: unknown) => {
+  // A caller that sends the tracker context (All tasks, VERM-204) gets a
+  // missing connection as a failure, not an empty project; others keep [].
+  ipcMain.handle(IPC.getIssues, (_e, args: GetIssuesArgs) =>
+    trackerContext.guard(args.context, async () => {
+      const cfg = await readConfig();
+      const yt = await trackerConnection(cfg);
+      if (!yt.ok) {
+        if (args.context === undefined) return [];
+        throw { reason: 'credential', message: yt.error };
+      }
+      return youtrackTracker(yt.url, yt.token).getIssues(args.projectShortName, args.includeResolved);
+    }).catch((e: unknown) => {
+      // The client throws a plain { status, message }, which Electron would turn
+      // into "[object Object]": classify it and carry it across (VERM-203).
       throw trackerIpcError(e);
-    });
-  });
+    }),
+  );
 
   ipcMain.handle(IPC.searchIssues, async (_e, args: SearchIssuesArgs) => {
     const cfg = await readConfig();
@@ -1239,13 +1271,40 @@ export function registerIpc(): void {
     app.quit();
   });
 
-  ipcMain.handle(IPC.getIssueDetail, async (_e, issueId: string) => {
-    const cfg = await readConfig();
-    const yt = await trackerConnection(cfg);
-    if (!yt.ok) throw trackerIpcError({ reason: 'credential', message: yt.error });
-    return youtrackTracker(yt.url, yt.token).getIssueDetail(issueId).catch((e: unknown) => {
+  ipcMain.handle(IPC.getIssueDetail, (_e, issueId: string, context?: unknown) =>
+    trackerContext.guard(context, async () => {
+      const cfg = await readConfig();
+      const yt = await trackerConnection(cfg);
+      if (!yt.ok) throw { reason: 'credential', message: yt.error };
+      return youtrackTracker(yt.url, yt.token).getIssueDetail(issueId);
+    }).catch((e: unknown) => {
       throw trackerIpcError(e);
-    });
+    }),
+  );
+
+  ipcMain.handle(IPC.getTrackerContext, (): string => trackerContext.current());
+
+  // Open in tracker (VERM-204): the ticket's page on the connection it is read
+  // with, opened in the system browser. Nothing is read from or sent to the
+  // tracker here.
+  ipcMain.handle(IPC.openTrackerIssue, async (_e, args: unknown): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const a = (typeof args === 'object' && args !== null ? args : {}) as Record<string, unknown>;
+    const key = typeof a.key === 'string' ? a.key : '';
+    let url: string;
+    if (a.tracker === 'jira') {
+      if (!isJiraIssueKey(key)) return { ok: false, error: 'That is not a Jira issue key.' };
+      const p = await workspaceJiraProvider(a.workspaceId);
+      if (!p.ok) return { ok: false, error: p.message };
+      url = jiraIssueUrl(p.doc.backend.kind === 'jira' ? p.doc.backend.siteUrl : '', key);
+    } else {
+      if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(key)) return { ok: false, error: 'That is not a YouTrack issue ID.' };
+      const yt = await trackerConnection(await readConfig());
+      if (!yt.ok) return { ok: false, error: yt.error };
+      url = youtrackIssueUrl(yt.url, key);
+    }
+    if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'The tracker has no web address.' };
+    await shell.openExternal(url);
+    return { ok: true };
   });
 
   ipcMain.handle(
@@ -1448,6 +1507,9 @@ export function registerIpc(): void {
       ipcMain.handle('e2e:getProcessLaunches', () => e2eProcessLaunches());
       ipcMain.handle('e2e:getRequiredTokenReads', () => fakeYouTrackForE2E.requiredTokenReadsForTests());
       ipcMain.handle('e2e:getContowerCalls', () => contowerCalls);
+      // VERM-204: how many ticket writes reached the fake YouTrack.
+      ipcMain.handle('e2e:getIssueWrites', () => fakeYouTrackForE2E.issueWritesForTests());
+      ipcMain.handle('e2e:setTicketFaults', (_e, map: unknown) => setTicketFaultsForTests(map as Record<string, TicketFault> | null));
     }
     ipcMain.handle('e2e:renameProject', (_e, shortName: string, name: string): boolean => fakeYouTrackForE2E.renameProjectForTests(shortName, name));
     ipcMain.handle('e2e:setUnreadableIssues', (_e, keys: string[]) => fakeYouTrackForE2E.setUnreadableIssuesForTests(Array.isArray(keys) ? keys : []));
@@ -1595,6 +1657,7 @@ export function registerIpc(): void {
     if (doc.backend.kind !== 'jira') return fail(`"${doc.name}" is not a Jira workspace.`);
     const { siteUrl, email, cloudId, credentialRef } = doc.backend;
     const key = JSON.stringify([siteUrl, email, cloudId, credentialRef, doc.jiraProjects ?? {}]);
+    trackerContext.observe(`jira:${workspaceId}`, [key]);
 
     const cached = jiraProviders.get(workspaceId);
     if (cached?.key === key) {
@@ -1806,9 +1869,15 @@ export function registerIpc(): void {
     },
   );
 
-  ipcMain.handle(
-    IPC.getWorkspaceJiraIssueDetail,
-    async (_e, args: unknown): Promise<GetWorkspaceJiraIssueDetailResult> => {
+  // Under the tracker context the renderer keyed it by (VERM-204): a read from
+  // an earlier context is refused, and one the context changed under is discarded.
+  ipcMain.handle(IPC.getWorkspaceJiraIssueDetail, (_e, args: unknown) =>
+    trackerContext.guard(contextOf(args), () => getWorkspaceJiraIssueDetail(args)).catch((e: unknown) => {
+      throw trackerIpcError(e);
+    }),
+  );
+  const getWorkspaceJiraIssueDetail =
+    async (args: unknown): Promise<GetWorkspaceJiraIssueDetailResult> => {
       const a = (typeof args === 'object' && args !== null ? args : {}) as Record<string, unknown>;
       const issueKey = typeof a.issueKey === 'string' ? a.issueKey : '';
       if (!isJiraIssueKey(issueKey)) return { ok: false, message: 'That is not a Jira issue key.', reason: 'error', credentialRef: null };
@@ -1830,16 +1899,19 @@ export function registerIpc(): void {
       } catch (e) {
         return jiraFailure(a.workspaceId, p.doc, e, `${issueKey} could not be loaded.`);
       }
-    },
-  );
+    };
 
   // Board search (VERM-61): read-only, through the workspace's own provider.
   // Text search covers the workspace's projects and boards; an exact key is
   // returned only when the workspace admits it, which includes a ticket on its
   // own Runway (VERM-83). There is no fallback to another credential.
-  ipcMain.handle(
-    IPC.searchWorkspaceJiraIssues,
-    async (_e, args: unknown): Promise<SearchWorkspaceJiraIssuesResult> => {
+  ipcMain.handle(IPC.searchWorkspaceJiraIssues, (_e, args: unknown) =>
+    trackerContext.guard(contextOf(args), () => searchWorkspaceJiraIssues(args)).catch((e: unknown) => {
+      throw trackerIpcError(e);
+    }),
+  );
+  const searchWorkspaceJiraIssues =
+    async (args: unknown): Promise<SearchWorkspaceJiraIssuesResult> => {
       const a = (typeof args === 'object' && args !== null ? args : {}) as Record<string, unknown>;
       const query = typeof a.query === 'string' ? a.query.slice(0, 500) : '';
       const p = await workspaceJiraProvider(a.workspaceId);
@@ -1852,8 +1924,7 @@ export function registerIpc(): void {
       } catch (e) {
         return jiraFailure(a.workspaceId, p.doc, e, 'The Jira search failed.');
       }
-    },
-  );
+    };
 
   ipcMain.handle(
     IPC.getWorkspaceJiraMyAccountId,
@@ -2645,6 +2716,7 @@ export function registerIpc(): void {
   // tried. The rules live in services/runwayTicketFetch.ts (unit-tested).
   async function runwayReader(workspaceId: string, tracker: TrackerKind): Promise<RunwayReaderResult> {
     if (tracker === 'jira') {
+      // workspaceJiraProvider observes the workspace's Jira connection.
       const r = await workspaceJiraProvider(workspaceId);
       if (!r.ok) return { ok: false, code: r.reason === 'error' ? 'refresh-failed' : r.reason, error: r.message };
       return { ok: true, reader: jiraRunwayReader(r.provider, workspaceAdmission(r.provider, r.doc)) };
@@ -2654,6 +2726,7 @@ export function registerIpc(): void {
       workspaceStorageMode() === 'per-workspace'
         ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
         : await trackerConnection(cfg);
+    if (workspaceStorageMode() === 'per-workspace') trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)]);
     if (!yt.ok) return { ok: false, code: 'credential', error: yt.error };
     return { ok: true, reader: youtrackRunwayReader(youtrackTracker(yt.url, yt.token)) };
   }
@@ -2662,7 +2735,11 @@ export function registerIpc(): void {
     items: (workspaceId) => openRunwayItemStore().list(workspaceId),
     reader: runwayReader,
   });
-  ipcMain.handle(IPC.runwayItemsResolve, (_e, args) => resolveRunwayTickets(args));
+  ipcMain.handle(IPC.runwayItemsResolve, (_e, args: unknown) =>
+    trackerContext.guard(contextOf(args), () => resolveRunwayTickets(args)).catch((e: unknown) => {
+      throw trackerIpcError(e);
+    }),
+  );
 
   // Each YouTrack project's Priority bundle order (VERM-92), for the All tasks
   // Tracker priority sort: read-only, on the workspace's own YouTrack

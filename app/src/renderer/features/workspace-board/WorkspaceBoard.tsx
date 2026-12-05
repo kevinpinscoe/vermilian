@@ -19,7 +19,10 @@ import { DefaultAssigneeBar, useDefaultAssignee } from '../project-board/Default
 import { defaultAssigneeFilter } from '../project-board/defaultAssignee';
 import { BoardSearch } from '../search/BoardSearch';
 import { useTimerStore, fmtMs, getTotalWorkMs } from '../../stores/timer';
-import { RUNWAY_TICKETS_QUERY_KEY, useRunwayItems, useRunwayTickets } from '../runway/api';
+import { RUNWAY_TICKETS_QUERY_KEY, runwayTicketsKey, useRunwayItems, useRunwayTickets } from '../runway/api';
+import { isSuperseded, retryTrackerRead, useTrackerContext } from '../tracker-context/trackerContext';
+import { unavailableView } from '../tracker-context/unavailable';
+import { ProjectReadFailures, UnreadableRefs } from '../runway/UnreadableRefs';
 import { allTasksEmptyNotice, savedRunwayTicketIds, withRunwayTickets } from '../runway/allTasks';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { refreshAll, projectIssuesQueryKey } from '../refresh/manualRefresh';
@@ -40,7 +43,7 @@ import {
 } from './allTasksSort';
 import pbStyles from '../project-board/ProjectBoard.module.css';
 import styles from './WorkspaceBoard.module.css';
-import { readTracker } from '../../../shared/ticketAvailability';
+import { readTracker, trackerFailureOf } from '../../../shared/ticketAvailability';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -223,10 +226,15 @@ export function WorkspaceBoard({
 
   const [showClosed, setShowClosed] = useState(false);
 
+  // Under the tracker context (VERM-204): a failed read is the failure, never
+  // an empty project, and a list is never another context's.
+  const trackerContext = useTrackerContext();
   const results = useQueries({
     queries: projectShortNames.map((sn) => ({
-      queryKey: projectIssuesQueryKey(sn, showClosed),
-      queryFn: () => readTracker(window.vermilian.getIssues({ projectShortName: sn, includeResolved: showClosed })),
+      queryKey: projectIssuesQueryKey(sn, showClosed, trackerContext),
+      queryFn: () => readTracker(window.vermilian.getIssues({ projectShortName: sn, includeResolved: showClosed, context: trackerContext as string })),
+      enabled: trackerContext !== null,
+      retry: retryTrackerRead,
       staleTime: 60_000,
     })),
   });
@@ -253,7 +261,7 @@ export function WorkspaceBoard({
     () => savedRunwayTicketIds(runwayItems.data?.ok ? runwayItems.data.items : null),
     [runwayItems.data],
   );
-  const { issues: allIssues, runwayOnlyIds, hiddenResolved, unreadable } = useMemo(
+  const { issues: allIssues, runwayOnlyIds, hiddenResolved, unreadable, unreadableRefs } = useMemo(
     () => withRunwayTickets(projectIssues, runwayReads, showClosed, savedIds),
     [projectIssues, runwayReads, showClosed, savedIds],
   );
@@ -262,11 +270,11 @@ export function WorkspaceBoard({
   // stale, so switching to it reads it again.
   const refresh = useManualRefresh(`${workspaceId ?? ''}|${projectShortNames.join(',')}|${showClosed}`, () => {
     for (const sn of projectShortNames) {
-      void queryClient.invalidateQueries({ queryKey: projectIssuesQueryKey(sn, !showClosed), exact: true, refetchType: 'none' });
+      void queryClient.invalidateQueries({ queryKey: projectIssuesQueryKey(sn, !showClosed, trackerContext), exact: true, refetchType: 'none' });
     }
     return refreshAll(queryClient, [
-      ...projectShortNames.map((sn) => ({ name: sn, queryKey: projectIssuesQueryKey(sn, showClosed) })),
-      ...(workspaceId ? [{ name: 'Runway tickets', queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) }] : []),
+      ...projectShortNames.map((sn) => ({ name: sn, queryKey: projectIssuesQueryKey(sn, showClosed, trackerContext) })),
+      ...(workspaceId ? [{ name: 'Runway tickets', queryKey: runwayTicketsKey(workspaceId, trackerContext) }] : []),
     ]);
   });
   const openRunway = useWorkspaceStore((s) => s.openRunway);
@@ -276,8 +284,17 @@ export function WorkspaceBoard({
     lookupFailed: Boolean(savedIds && savedIds.size > 0) && runwayTickets.data?.ok === false,
     closedWord: 'closed',
   });
+  // A project whose read failed is shown as a failure, never as an empty
+  // project (VERM-204). A read superseded by a new context is still loading.
+  const projectFailures = projectShortNames.flatMap((sn, i) => {
+    const r = results[i];
+    if (!r?.isError || r.data || isSuperseded(r.error)) return [];
+    const f = trackerFailureOf(r.error);
+    const v = f ? unavailableView(f) : null;
+    return [{ project: sn, message: v ? `${v.title}${v.detail ? ` (${v.detail})` : ''}` : (r.error as Error).message }];
+  });
   const isLoading = projectShortNames.length > 0
-    ? results.some((r) => r.isLoading) && results.every((r) => !r.data)
+    ? results.some((r) => r.isLoading || (r.isError && isSuperseded(r.error))) && results.every((r) => !r.data)
     : Boolean(workspaceId) && runwayTickets.isPending;
 
   // The server already applied #Unresolved when showClosed=false.
@@ -458,6 +475,13 @@ export function WorkspaceBoard({
         </Button>
       </div>
       <RefreshErrors errors={refresh.errors} testId="ws-refresh-error" />
+      <ProjectReadFailures
+        failures={projectFailures}
+        testId="ws-project-failures"
+        onRetry={() => { for (const sn of projectShortNames) void queryClient.refetchQueries({ queryKey: projectIssuesQueryKey(sn, showClosed, trackerContext), exact: true }); }}
+      />
+      {/* Saved Runway tickets that could not be read, each named (VERM-204). */}
+      <UnreadableRefs refs={unreadableRefs} onOpen={(ref) => onSelectIssue(ref.ticketId)} testId="ws-unreadable-refs" />
 
       {/* Board search (VERM-61) */}
       <div className={styles.searchRow}>
@@ -531,7 +555,7 @@ export function WorkspaceBoard({
                   </div>
                 </div>
               ) : (
-                <Text>{allIssues.length > 0 ? 'No tasks match your filters.' : projectShortNames.length === 0 ? 'No projects in this workspace.' : 'No open tasks.'}</Text>
+                <Text>{allIssues.length > 0 ? 'No tasks match your filters.' : projectShortNames.length === 0 ? 'No projects in this workspace.' : projectFailures.length > 0 ? 'No tasks could be read.' : 'No open tasks.'}</Text>
               )}
             </div>
           ) : (

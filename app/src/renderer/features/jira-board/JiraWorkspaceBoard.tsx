@@ -10,7 +10,9 @@ import { JiraReconnect } from './JiraReconnect';
 import { JIRA_POLL_INTERVAL_MS } from '../../../shared/jiraPoll';
 import { pollJiraProject, workspaceJiraIssuesPrefix, workspaceJiraIssuesQueryKey, workspaceJiraPollQueryKey } from './jiraBoardSync';
 import { useJiraWorkspaceIssues } from './useJiraWorkspaceIssues';
-import { RUNWAY_TICKETS_QUERY_KEY, useRunwayItems, useRunwayTickets } from '../runway/api';
+import { runwayTicketsKey, useRunwayItems, useRunwayTickets } from '../runway/api';
+import { UnreadableRefs } from '../runway/UnreadableRefs';
+import { useTrackerContext } from '../tracker-context/trackerContext';
 import { refreshAll } from '../refresh/manualRefresh';
 import { useManualRefresh } from '../refresh/useManualRefresh';
 import { RefreshErrors } from '../refresh/RefreshErrors';
@@ -81,6 +83,7 @@ export function JiraWorkspaceBoard({
   const [filter, setFilter] = useState<FilterState>(EMPTY_FILTER);
 
   const queryClient = useQueryClient();
+  const trackerContext = useTrackerContext();
   // Every source of the board's issues: the projects, then the boards.
   const sources = useMemo(() => jiraSourceIds(projectKeys, boards.map((b) => b.id)), [projectKeys, boards]);
   const sourceNames = useMemo(() => Object.fromEntries(boards.map((b) => [boardSourceId(b.id), `Board "${b.name}"`])), [boards]);
@@ -101,7 +104,7 @@ export function JiraWorkspaceBoard({
     () => savedRunwayTicketIds(runwayItems.data?.ok ? runwayItems.data.items : null),
     [runwayItems.data],
   );
-  const { issues, hiddenResolved, unreadable } = useMemo(
+  const { issues, hiddenResolved, unreadable, unreadableRefs } = useMemo(
     () => withRunwayTickets(sourceIssues, runwayReads, showDone, savedIds),
     [sourceIssues, runwayReads, showDone, savedIds],
   );
@@ -152,7 +155,7 @@ export function JiraWorkspaceBoard({
         queryKey: workspaceJiraIssuesQueryKey(workspaceId, source, showDone),
         onlyIfRestored: true,
       })),
-      { name: 'Runway tickets', queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) },
+      { name: 'Runway tickets', queryKey: runwayTicketsKey(workspaceId, trackerContext) },
     ]);
   });
 
@@ -272,6 +275,8 @@ export function JiraWorkspaceBoard({
         </Button>
       </div>
       <RefreshErrors errors={refresh.errors} testId="jira-refresh-error" />
+      {/* Saved Runway tickets that could not be read, each named (VERM-204). */}
+      <UnreadableRefs refs={unreadableRefs} onOpen={(ref) => onSelectIssue(ref.ticketId)} testId="jira-unreadable-refs" />
 
       {reconnect ? (
         <JiraReconnect workspaceName={workspaceName} failure={reconnect} onRetry={retry} onOpenSettings={onOpenSettings} />

@@ -28,6 +28,8 @@ import {
   type RunwayItemsAddStructuralArgs,
   type RunwayItemsItemArgs,
   type RunwayItemsListArgs,
+  RunwayItemsResolveArgs,
+  OpenTrackerIssueArgs,
   type YouTrackPriorityOrdersArgs,
   type JiraPriorityOrdersArgs,
   type RunwayItemsMoveArgs,
@@ -136,7 +138,7 @@ const api: VermilianAPI = {
   runwayItemsMoveToNumber: (args: RunwayItemsMoveToNumberArgs) => ipcRenderer.invoke(IPC.runwayItemsMoveToNumber, args),
   runwayItemsMoveUp: (args: RunwayItemsItemArgs) => ipcRenderer.invoke(IPC.runwayItemsMoveUp, args),
   runwayItemsMoveDown: (args: RunwayItemsItemArgs) => ipcRenderer.invoke(IPC.runwayItemsMoveDown, args),
-  runwayItemsResolve: (args: RunwayItemsListArgs) => ipcRenderer.invoke(IPC.runwayItemsResolve, args),
+  runwayItemsResolve: (args: RunwayItemsResolveArgs) => ipcRenderer.invoke(IPC.runwayItemsResolve, args),
   youtrackPriorityOrders: (args: YouTrackPriorityOrdersArgs) => ipcRenderer.invoke(IPC.youtrackPriorityOrders, args),
   workspaceLinkTypes: (workspaceId: string) => ipcRenderer.invoke(IPC.workspaceLinkTypes, workspaceId),
   jiraPriorityOrders: (args: JiraPriorityOrdersArgs) => ipcRenderer.invoke(IPC.jiraPriorityOrders, args),
@@ -160,7 +162,13 @@ const api: VermilianAPI = {
   searchIssues: (args: SearchIssuesArgs) => ipcRenderer.invoke(IPC.searchIssues, args),
   getMasterPlan: (workspaceId?: string) => ipcRenderer.invoke(IPC.getMasterPlan, workspaceId),
   openExternalUrl: (url: string) => ipcRenderer.invoke(IPC.openExternalUrl, url),
-  getIssueDetail: (issueId: string) => ipcRenderer.invoke(IPC.getIssueDetail, issueId),
+  getIssueDetail: (issueId: string, context?: string) => ipcRenderer.invoke(IPC.getIssueDetail, issueId, context),
+  getTrackerContext: () => ipcRenderer.invoke(IPC.getTrackerContext),
+  openTrackerIssue: (args: OpenTrackerIssueArgs) => ipcRenderer.invoke(IPC.openTrackerIssue, args),
+  onTrackerContextChanged: (callback: (id: string) => void) => {
+    ipcRenderer.removeAllListeners('tracker:context-changed');
+    ipcRenderer.on('tracker:context-changed', (_e, id: string) => callback(id));
+  },
   patchIssue: (args: PatchIssueArgs) => ipcRenderer.invoke(IPC.patchIssue, args),
   createIssue: (args: CreateIssueArgs) => ipcRenderer.invoke(IPC.createIssue, args),
   getCreateFieldOptions: (args: CreateFieldOptionsArgs) => ipcRenderer.invoke(IPC.getCreateFieldOptions, args),
@@ -181,6 +189,8 @@ const api: VermilianAPI = {
         debugGetProcessLaunches: () => ipcRenderer.invoke('e2e:getProcessLaunches'),
         debugGetRequiredTokenReads: () => ipcRenderer.invoke('e2e:getRequiredTokenReads'),
         debugGetContowerCalls: () => ipcRenderer.invoke('e2e:getContowerCalls'),
+        debugGetIssueWrites: () => ipcRenderer.invoke('e2e:getIssueWrites'),
+        debugSetTicketFaults: (map: Record<string, number | string> | null) => ipcRenderer.invoke('e2e:setTicketFaults', map),
       }
     : {}),
   debugRenameProject: (shortName: string, name: string) => ipcRenderer.invoke('e2e:renameProject', shortName, name),

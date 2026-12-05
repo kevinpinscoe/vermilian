@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { jiraIssueUrl, toJiraIssueRow, type JiraSearchIssue } from './jiraIssue';
+import { jiraIssueUrl, toJiraIssueRow, youtrackIssueUrl, type JiraSearchIssue } from './jiraIssue';
 
 const SITE = 'https://example.atlassian.net';
 
@@ -63,5 +63,13 @@ describe('toJiraIssueRow', () => {
       updated: '',
       url: `${SITE}/browse/X-1`,
     });
+  });
+});
+
+describe('youtrackIssueUrl (VERM-204)', () => {
+  it('builds the issue page on the server, by readable or entity ID', () => {
+    expect(youtrackIssueUrl('https://yt.example.com/', 'TEST-2')).toBe('https://yt.example.com/issue/TEST-2');
+    expect(youtrackIssueUrl('https://yt.example.com/youtrack', '2-17')).toBe('https://yt.example.com/youtrack/issue/2-17');
+    expect(youtrackIssueUrl('https://yt.example.com', 'a/../b')).toBe('https://yt.example.com/issue/a%2F..%2Fb');
   });
 });

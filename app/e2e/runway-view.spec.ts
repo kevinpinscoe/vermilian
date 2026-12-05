@@ -139,8 +139,11 @@ test.describe('Runway view', () => {
       await expect(tid(page, 'task-detail-panel')).toContainText('TEST-4');
     });
 
-    // An unresolved ticket does not open a panel.
+    // An unresolved ticket opens the panel in its unavailable state, with
+    // its actions (VERM-204); Keep closes it and the row keeps its place.
     await row(page, 'yt:GONE-1').click();
+    await expect(tid(page, 'ticket-unavailable')).toHaveAttribute('data-state', 'missing-or-unreadable');
+    await tid(page, 'ticket-unavailable-keep').click();
     await expect(tid(page, 'task-detail-panel')).toHaveCount(0);
 
     await app.close();

@@ -162,6 +162,8 @@ export const IPC = {
   quitApp: 'app:quit',
   // Issue CRUD
   getIssueDetail: 'youtrack:getIssueDetail',
+  getTrackerContext: 'tracker:getContext',
+  openTrackerIssue: 'tracker:openIssue',
   patchIssue: 'youtrack:patchIssue',
   createIssue: 'youtrack:createIssue',
   // The selected project's own Status/Priority/Category values and defaults
@@ -296,6 +298,8 @@ export type GetWorkspaceJiraRecentlyUpdatedResult =
 export interface GetWorkspaceJiraIssueDetailArgs {
   workspaceId: string;
   issueKey: string;
+  /** The tracker context id the caller keys this read by (VERM-204); an out-of-date one is refused. */
+  context?: string;
 }
 
 export type GetWorkspaceJiraIssueDetailResult =
@@ -312,6 +316,8 @@ export type GetWorkspaceJiraIssueDetailResult =
 export interface SearchWorkspaceJiraIssuesArgs {
   workspaceId: string;
   query: string;
+  /** The tracker context id the caller keys this read by (VERM-204); an out-of-date one is refused. */
+  context?: string;
 }
 
 export type SearchWorkspaceJiraIssuesResult =
@@ -397,6 +403,8 @@ export type TestJiraResult =
 export interface GetIssuesArgs {
   projectShortName: string;
   includeResolved?: boolean; // default false — server filters to #Unresolved
+  /** The tracker context id the caller keys this read by (VERM-204); an out-of-date one is refused. */
+  context?: string;
 }
 
 export interface SearchIssuesArgs {
@@ -435,6 +443,18 @@ export type RunwayListResult =
 // import. Each successful call returns the workspace's whole order.
 export interface RunwayItemsListArgs {
   workspaceId: string;
+}
+
+export interface OpenTrackerIssueArgs {
+  tracker: 'youtrack' | 'jira';
+  key: string;
+  /** The Jira workspace; unused for YouTrack (the active connection). */
+  workspaceId?: string;
+}
+
+export interface RunwayItemsResolveArgs extends RunwayItemsListArgs {
+  /** The tracker context id the caller keys this read by (VERM-204); an out-of-date one is refused. */
+  context?: string;
 }
 
 export interface RunwayItemsAddIssueArgs {
@@ -1016,7 +1036,7 @@ export interface VermilianAPI {
   // Each Runway ticket's tracker data, read on the workspace's own connection
   // only (VERM-84). Read-only: any configured workspace. See
   // shared/runwayTicket.ts for the states and errors.
-  runwayItemsResolve(args: RunwayItemsListArgs): Promise<import('./runwayTicket').RunwayTicketsResult>;
+  runwayItemsResolve(args: RunwayItemsResolveArgs): Promise<import('./runwayTicket').RunwayTicketsResult>;
   youtrackPriorityOrders(args: YouTrackPriorityOrdersArgs): Promise<YouTrackPriorityOrdersResult>;
   jiraPriorityOrders(args: JiraPriorityOrdersArgs): Promise<PriorityOrdersResult>;
   // The workspace's tracker's issue link types, read on the workspace's own
@@ -1069,7 +1089,15 @@ export interface VermilianAPI {
   // (the active one when omitted); legacy storage ignores it.
   getMasterPlan(workspaceId?: string): Promise<MasterPlanState>;
   // Issue CRUD
-  getIssueDetail(issueId: string): Promise<import('./workspace').IssueDetail>;
+  getIssueDetail(issueId: string, context?: string): Promise<import('./workspace').IssueDetail>;
+  /** The current tracker context id (VERM-204): opaque; changes with the workspace, connection or credential. */
+  getTrackerContext(): Promise<string>;
+  /**
+   * Opens a ticket in its tracker's web UI (VERM-204): YouTrack on the active
+   * connection's server, Jira on the named workspace's site. Read-only.
+   */
+  openTrackerIssue(args: OpenTrackerIssueArgs): Promise<{ ok: true } | { ok: false; error: string }>;
+  onTrackerContextChanged(callback: (id: string) => void): void;
   patchIssue(args: PatchIssueArgs): Promise<{ ok: boolean; error?: string }>;
   createIssue(args: CreateIssueArgs): Promise<CreateIssueResult>;
   getCreateFieldOptions(args: CreateFieldOptionsArgs): Promise<CreateFieldOptionsResult>;
@@ -1098,6 +1126,10 @@ export interface VermilianAPI {
   debugGetRequiredTokenReads?(): Promise<number>;
   /** VERM-126 (e2e build only): how many ConTower client calls the main process received. */
   debugGetContowerCalls?(): Promise<number>;
+  /** e2e build only (VERM-204): ticket writes that reached the fake YouTrack. */
+  debugGetIssueWrites?(): Promise<number>;
+  /** e2e build only (VERM-204): replace the fake trackers' ticket faults while the app runs. */
+  debugSetTicketFaults?(map: Record<string, number | string> | null): Promise<void>;
   // e2e-only (VERM-120): rename a fake YouTrack project while the app runs.
   debugRenameProject?(shortName: string, name: string): Promise<boolean>;
   // e2e-only (VERM-105): the fake YouTrack's keys whose reads fail with 404.

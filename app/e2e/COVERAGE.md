@@ -280,3 +280,14 @@ until the fake harness grows fault-injection.
 | Failed Jira board-membership check never reads as "not in this workspace" | ✅ E2E | `ticket-availability.spec.ts`; 🧪 `jiraBoards.test.ts` |
 | Failed Jira exact-key lookup keeps the text matches and reports the key | ✅ E2E | `ticket-availability.spec.ts`; 🧪 `jiraProvider.test.ts` |
 | Runway behaviour unchanged on the shared rule | 🧪 Unit | `runwayTicketFetch.test.ts`, `runwayAddByReference.test.ts` (unchanged) |
+
+## Ticket unavailable states, actions and isolation (VERM-204)
+| Section | Status | Where |
+|---|---|---|
+| YouTrack panel: 404, 403, 410, 401, 5xx each with its own state and wording; Retry, Open in YouTrack, Keep; no Delete | ✅ E2E | `ticket-unavailable-panel.spec.ts`; wording 🧪 `unavailable.test.ts` (network and timeout wording unit only) |
+| Retry is a fresh request and recovers | ✅ E2E | `ticket-unavailable-panel.spec.ts` "Retry is a fresh request…" (faults changed at run time, `debugSetTicketFaults`) |
+| Remove local reference: saved Runway rows only, confirmation names local SQLite, Cancel and Keep change nothing, no tracker write | ✅ E2E | `ticket-unavailable-panel.spec.ts` (YouTrack and Jira; `debugGetIssueWrites` counts fake YouTrack ticket writes; the Jira client has no write methods); 🧪 `unavailable.test.ts` |
+| Unreadable Runway rows open the panel; order and references survive a read failure, a retry and a restart | ✅ E2E | `ticket-unavailable-panel.spec.ts`, `runway-view.spec.ts` |
+| All tasks: a failed project read is a failure with Retry; unreadable Runway references named (YouTrack and Jira) | ✅ E2E | `ticket-unavailable-panel.spec.ts`; 🧪 `allTasks.test.ts` |
+| Tracker context: a workspace switch or credential change moves it on; a late response is discarded; an old context is refused; no error reused across contexts; the panel re-reads after a switch | ✅ E2E | `ticket-unavailable-panel.spec.ts` "Tracker context isolation"; 🧪 `trackerContext.test.ts` |
+| Tracker instance or storage-mode change moves the context on | 🧪 Unit | `trackerContext.test.ts` (no e2e fixture has a second YouTrack server) |

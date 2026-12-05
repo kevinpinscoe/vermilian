@@ -10,7 +10,12 @@ import { RunwayNumberControl } from '../runway/RunwayNumberControl';
 import { useWorkInContower, WorkInContowerButton, WorkInContowerChoice, WorkInContowerResult } from '../work-in-contower/WorkInContower';
 import { useIssueDetail, usePatchIssue, useDeleteIssue } from './api';
 import { selectEditorState, type SelectEditorState } from '../../../shared/projectFieldValues';
-import { RUNWAY_TICKETS_QUERY_KEY } from '../runway/api';
+import { runwayTicketsKey } from '../runway/api';
+import { isSuperseded, useTrackerContext } from '../tracker-context/trackerContext';
+import { TicketUnavailable } from '../tracker-context/TicketUnavailable';
+import { savedRunwayItemId } from '../tracker-context/unavailable';
+import { trackerFailureOf } from '../../../shared/ticketAvailability';
+import { useRunwayEdit, useRunwayItems } from '../runway/api';
 import { refreshAll } from '../refresh/manualRefresh';
 import { useManualRefresh } from '../refresh/useManualRefresh';
 import { RefreshErrors } from '../refresh/RefreshErrors';
@@ -434,6 +439,8 @@ interface TaskDetailPanelProps {
    * or absent hides the control (no workspace, or a Jira one).
    */
   runwayWorkspaceId?: string | null;
+  /** The saved Runway row the panel was opened from, if any (VERM-204). */
+  runwayItemId?: string | null;
 }
 
 export function TaskDetailPanel({
@@ -444,8 +451,21 @@ export function TaskDetailPanel({
   onStartTimer,
   onStopAndLog,
   runwayWorkspaceId = null,
+  runwayItemId = null,
 }: TaskDetailPanelProps) {
-  const { data: issue, isLoading, isError, error, refetch } = useIssueDetail(issueId);
+  const { data: issue, isError, error, refetch, isFetching, queryKey: detailKey } = useIssueDetail(issueId);
+  // A read discarded because the workspace, connection or credential changed
+  // is read again under the new context; it shows as loading (VERM-204).
+  const superseded = isError && isSuperseded(error);
+  const isLoading = !issue && (!isError || superseded);
+  const failure = isError && !superseded ? trackerFailureOf(error) : null;
+  // Remove local reference (VERM-204): only for a saved row of this
+  // workspace's Runway, which lives in this computer's local SQLite database.
+  const runwayItems = useRunwayItems(runwayWorkspaceId);
+  const runwayEdit = useRunwayEdit(runwayWorkspaceId ?? '');
+  const savedItemId = runwayWorkspaceId
+    ? savedRunwayItemId(runwayItems.data?.ok ? runwayItems.data.items : null, 'youtrack', [issueId], runwayItemId)
+    : null;
   // Work in ConTower (VERM-127): the active YouTrack workspace and the issue's
   // entity ID (its native ID) and readable key.
   const contower = useWorkInContower(
@@ -475,13 +495,13 @@ export function TaskDetailPanel({
   const patchMutation = usePatchIssue(issueId, effectiveProjectShortName, runwayWorkspaceId);
   const deleteMutation = useDeleteIssue(effectiveProjectShortName);
   const queryClient = useQueryClient();
+  const trackerContext = useTrackerContext();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [stoppingTimer, setStoppingTimer] = useState(false);
   // Refresh (VERM-163): the issue, then the lists its row or card comes from,
   // so the board behind the panel shows the same state. A list nothing shows is
   // only marked stale. The issue's own failure is the panel's error below.
   const refresh = useManualRefresh(`${activeWorkspaceId ?? ''}|${issueId}`, async () => {
-    const detailKey = ['youtrack', 'issue', issueId];
     const projects = new Set([effectiveProjectShortName]);
     await queryClient.refetchQueries({ queryKey: detailKey, exact: true });
     // The issue may have moved to another project.
@@ -492,7 +512,7 @@ export function TaskDetailPanel({
       void queryClient.invalidateQueries({ queryKey, refetchType: 'none' });
       return queryClient.getQueryCache().findAll({ queryKey, type: 'active' }).map((q) => ({ name: sn, queryKey: q.queryKey }));
     });
-    if (runwayWorkspaceId) reads.push({ name: 'Runway tickets', queryKey: [...RUNWAY_TICKETS_QUERY_KEY(runwayWorkspaceId)] });
+    if (runwayWorkspaceId) reads.push({ name: 'Runway tickets', queryKey: [...runwayTicketsKey(runwayWorkspaceId, trackerContext)] });
     return refreshAll(queryClient, reads);
   });
   const panelRef = useRef<HTMLDivElement>(null);
@@ -520,26 +540,26 @@ export function TaskDetailPanel({
     (field: string, value: string | number | null) => {
       // A refresh still reading the issue would answer with the value from before this edit.
       if (refresh.busy) {
-        void queryClient.cancelQueries({ queryKey: ['youtrack', 'issue', issueId], exact: true }).then(apply);
+        void queryClient.cancelQueries({ queryKey: detailKey, exact: true }).then(apply);
       } else {
         apply();
       }
       function apply() {
-        const snapshot = queryClient.getQueryData<IssueDetail>(['youtrack', 'issue', issueId]);
+        const snapshot = queryClient.getQueryData<IssueDetail>(detailKey);
         if (snapshot) {
           const optimistic: IssueDetail = field === 'summary'
             ? { ...snapshot, summary: (value as string) ?? '' }
             : { ...snapshot, fields: { ...snapshot.fields, [field]: value } };
-          queryClient.setQueryData(['youtrack', 'issue', issueId], optimistic);
+          queryClient.setQueryData(detailKey, optimistic);
         }
         patchMutation.mutate({ field, value }, {
           onError: () => {
-            if (snapshot) queryClient.setQueryData(['youtrack', 'issue', issueId], snapshot);
+            if (snapshot) queryClient.setQueryData(detailKey, snapshot);
           },
         });
       }
     },
-    [patchMutation, queryClient, issueId, refresh.busy],
+    [patchMutation, queryClient, detailKey, refresh.busy],
   );
 
   // Advance focus to the next field when Enter is pressed in a single-line editor.
@@ -698,6 +718,8 @@ export function TaskDetailPanel({
             size="small"
             kind="tertiary"
             aria-label="Delete task"
+            // Never offered for a ticket that could not be read (VERM-204).
+            disabled={!issue}
             onClick={() => setConfirmDelete(true)}
           />
           <IconButton
@@ -729,8 +751,26 @@ export function TaskDetailPanel({
         </div>
       )}
 
-      {/* Error */}
-      {isError && (
+      {/* Unavailable (VERM-204): the classified reason and its actions */}
+      {failure && (
+        <TicketUnavailable
+          failure={failure}
+          ticketKey={issueId}
+          trackerName="YouTrack"
+          retrying={isFetching}
+          onRetry={() => void refetch()}
+          onOpenInTracker={() => void window.vermilian.openTrackerIssue({ tracker: 'youtrack', key: issueId })}
+          onKeep={onClose}
+          onRemoveLocalReference={savedItemId ? async () => {
+            const ok = await runwayEdit.run({ op: 'remove', itemId: savedItemId });
+            if (ok) onClose();
+            return ok;
+          } : null}
+        />
+      )}
+
+      {/* Error that is not a tracker read failure */}
+      {isError && !superseded && !failure && (
         <div className={styles.errorWrap}>
           <AttentionBox
             type="negative"

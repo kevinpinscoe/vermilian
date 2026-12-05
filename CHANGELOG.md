@@ -50,6 +50,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read as "not in this workspace", and a failed exact-key lookup in Jira search no longer erases
   the text matches or hides the key silently. The Runway's behaviour and ordering are unchanged.
   The detail panels' own states and actions follow in VERM-204.
+- **A ticket that cannot be read now says why, in both ticket panels** (VERM-204). The YouTrack
+  and Jira panels show the reason in plain words: unavailable (deleted, moved, or not visible to
+  this account; never "deleted"), permission denied, gone, authentication required, unable to
+  connect, a server error, or no answer in time, with what the tracker said. **Retry** asks the
+  tracker again, **Open in YouTrack / Jira** opens the ticket's page, and **Keep** closes the panel
+  without changing anything. For a ticket saved on the workspace's Runway, **Remove local
+  reference** removes it from the Runway after a confirmation naming this computer's local SQLite
+  database; nothing is sent to the tracker. A Runway row the tracker could not read now opens the
+  panel. Delete is not offered for a ticket that could not be read.
+- **All tasks no longer shows a project it could not read as empty** (VERM-204). Each failed
+  project is listed with the reason and a Retry. Runway tickets that could not be read are now
+  named, each with its reason, on All tasks and the Jira board, and open the panel.
+- **Ticket reads are no longer reused across workspaces, connections or credentials** (VERM-204).
+  The ticket panels, All tasks' project lists, the Runway's ticket reads and the Jira search are
+  keyed by the tracker connection they were read under. A switch of workspace, or a change of
+  tracker, account or credential, starts fresh reads, and an answer that arrives after such a
+  change is discarded. Nothing about this is stored.
 
 - **Timer time could be logged twice** (VERM-168). Opening and closing Settings while a timer ran
   (for example during a break) logged the running timer's time as if recovering a crash, and the

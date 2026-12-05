@@ -54,6 +54,10 @@ export async function refreshAll(
   );
 }
 
-/** The key All tasks reads a project's issues under. */
-export const projectIssuesQueryKey = (shortName: string, showClosed: boolean): QueryKey =>
-  showClosed ? ['youtrack', 'issues', shortName, 'all'] : ['youtrack', 'issues', shortName];
+/**
+ * The key All tasks reads a project's issues under, with the tracker context
+ * last (VERM-204): ['youtrack', 'issues', shortName] stays its prefix, so the
+ * views' invalidations still reach it, but it is never another context's list.
+ */
+export const projectIssuesQueryKey = (shortName: string, showClosed: boolean, context: string | null): QueryKey =>
+  showClosed ? ['youtrack', 'issues', shortName, 'all', context] : ['youtrack', 'issues', shortName, context];

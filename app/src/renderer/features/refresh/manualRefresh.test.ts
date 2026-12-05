@@ -69,7 +69,10 @@ describe('refreshAll', () => {
   });
 });
 
-it('keys the two All tasks lists as the project board does', () => {
-  expect(projectIssuesQueryKey('TEST', false)).toEqual(['youtrack', 'issues', 'TEST']);
-  expect(projectIssuesQueryKey('TEST', true)).toEqual(['youtrack', 'issues', 'TEST', 'all']);
+it('keys the two All tasks lists under the project board prefix, with the tracker context last (VERM-204)', () => {
+  expect(projectIssuesQueryKey('TEST', false, '0.0')).toEqual(['youtrack', 'issues', 'TEST', '0.0']);
+  expect(projectIssuesQueryKey('TEST', true, '0.0')).toEqual(['youtrack', 'issues', 'TEST', 'all', '0.0']);
+  // Another context is another entry, but the board's invalidation prefix still matches both.
+  expect(projectIssuesQueryKey('TEST', false, '1.0')).not.toEqual(projectIssuesQueryKey('TEST', false, '0.0'));
+  expect(projectIssuesQueryKey('TEST', true, '1.0').slice(0, 3)).toEqual(['youtrack', 'issues', 'TEST']);
 });

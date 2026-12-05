@@ -1,0 +1,32 @@
+.box {
+  margin: 8px 16px;
+  padding: 8px 12px;
+  border: 1px solid var(--warning-color, #fdab3d);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.failure {
+  border-color: var(--negative-color, #d83a52);
+}
+
+.list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.ref {
+  background: none;
+  border: none;
+  padding: 2px 0;
+  color: var(--link-color, var(--primary-color));
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+
+.ref:hover {
+  text-decoration: underline;
+}

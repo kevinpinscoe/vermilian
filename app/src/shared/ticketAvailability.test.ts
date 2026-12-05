@@ -76,6 +76,12 @@ describe('classifyTicketReadError — every class, both trackers', () => {
   it('an unresolved credential → credential, never a ticket state', () => {
     expect(classifyTicketReadError({ reason: 'credential', message: 'op not signed in' })).toMatchObject({ scope: 'connection', cause: 'credential' });
   });
+  it('a read discarded because the context changed → superseded, never a ticket state (VERM-204)', () => {
+    const f = classifyTicketReadError({ reason: 'superseded', message: 'changed' });
+    expect(f).toMatchObject({ scope: 'connection', cause: 'superseded', status: null });
+    expect(isTicketUnavailable(f)).toBe(false);
+    expect(trackerFailureOf(new Error(`x: ${trackerIpcError({ reason: 'superseded', message: 'c' }).message}`))).toMatchObject({ cause: 'superseded' });
+  });
   it("Vermilian's own error (no status, not a fetch failure) → local, never network or a ticket state", () => {
     expect(classifyTicketReadError({ message: 'Invalid Jira project key: "../x"' })).toEqual({ scope: 'connection', cause: 'local', status: null, message: 'Invalid Jira project key: "../x"' });
     expect(classifyTicketReadError(undefined)).toMatchObject({ scope: 'connection', cause: 'local', status: null });

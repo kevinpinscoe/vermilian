@@ -1,15 +1,24 @@
+import { useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { IssueDetail } from '../../../shared/workspace';
 import { useToastStore } from '../../stores/toast';
 import { RUNWAY_TICKETS_QUERY_KEY } from '../runway/api';
 import { readTracker } from '../../../shared/ticketAvailability';
+import { retryTrackerRead, useTrackerContext } from '../tracker-context/trackerContext';
+
+/** The detail read's key: the issue, under the tracker context it was read in (VERM-204). */
+export const youtrackIssueKey = (issueId: string | null, context: string | null) => ['youtrack', 'issue', issueId, context] as const;
 
 export function useIssueDetail(issueId: string | null) {
-  return useQuery<IssueDetail>({
-    queryKey: ['youtrack', 'issue', issueId],
-    queryFn: () => readTracker(window.vermilian.getIssueDetail(issueId as string)),
-    enabled: Boolean(issueId),
+  const context = useTrackerContext();
+  const queryKey = useMemo(() => youtrackIssueKey(issueId, context), [issueId, context]);
+  const query = useQuery<IssueDetail>({
+    queryKey,
+    queryFn: () => readTracker(window.vermilian.getIssueDetail(issueId as string, context as string)),
+    enabled: Boolean(issueId) && context !== null,
+    retry: retryTrackerRead,
   });
+  return { ...query, queryKey };
 }
 
 /**
