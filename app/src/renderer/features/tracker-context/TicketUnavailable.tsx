@@ -41,6 +41,10 @@ export function TicketUnavailable(props: TicketUnavailableProps) {
   // still the panel's reference; a change closes it without removing anything.
   const [confirmingFor, setConfirmingFor] = useState<RemovalBinding | null>(null);
   const confirming = removal !== null && sameRemovalBinding(confirmingFor, removal.binding);
+  // A confirmation whose reference changed is cancelled, not hidden: if the
+  // workspace, tracker, saved row or context later returns to what it was,
+  // the old confirmation does not come back, and removing needs a new one.
+  if (confirmingFor !== null && !confirming) setConfirmingFor(null);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
 

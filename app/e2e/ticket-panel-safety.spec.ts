@@ -134,6 +134,149 @@ test.describe('Remove local reference is bound to one reference (VERM-204)', () 
   });
 });
 
+test.describe('Cancelled confirmations stay cancelled (VERM-204)', () => {
+  test('a delete confirmation cancelled by a failed read does not come back when reads recover; deleting needs a new confirmation', async () => {
+    const app = await launchAppWithEnv({});
+    try {
+      const page = await app.firstWindow();
+      await waitForWorkspaceReady(page);
+      const writesBefore = await writes(page);
+      await page.locator('[data-testid="nav-project"]').first().click();
+      await page.locator('[data-task-id="0-e1-2"] [data-testid="issue-id"]').click();
+      await expect(tid(page, 'detail-body')).toHaveAttribute('data-stale', 'false');
+      const key = (await tid(page, 'detail-issue-id').textContent()) ?? '';
+
+      // 1–3. Open the confirmation; a failed refresh closes it.
+      await tid(page, 'detail-delete').click();
+      await expect(tid(page, 'delete-confirm')).toBeVisible();
+      await setFaults(page, { [key]: 'network' });
+      await tid(page, 'detail-refresh').click();
+      await expect(tid(page, 'delete-confirm')).toHaveCount(0, { timeout: 10_000 });
+
+      // 4–5. Reads recover; the old confirmation does not reappear.
+      await setFaults(page, {});
+      await tid(page, 'ticket-unavailable-retry').click();
+      await expect(tid(page, 'detail-body')).toHaveAttribute('data-stale', 'false', { timeout: 10_000 });
+      await expect(tid(page, 'detail-delete')).toBeEnabled();
+      await expect(tid(page, 'delete-confirm')).toHaveCount(0);
+      expect(await writes(page)).toBe(writesBefore);
+
+      // 6. Deleting needs a new, explicit confirmation.
+      await tid(page, 'detail-delete').click();
+      await expect(tid(page, 'delete-confirm')).toBeVisible();
+      expect(await writes(page)).toBe(writesBefore);
+      await tid(page, 'delete-confirm-btn').click();
+      await expect.poll(() => writes(page)).toBe(writesBefore + 1);
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('a removal confirmation cancelled by a ticket or saved-reference change does not come back when they return', async () => {
+    const app = await launchAppWithEnv({ VERMILIAN_E2E_TICKET_FAULTS: JSON.stringify({ 'TEST-2': 404, 'TEST-3': 403 }) });
+    try {
+      const page = await app.firstWindow();
+      await waitForWorkspaceReady(page);
+      const ws = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
+      await seed(page, ws, ['yt:TEST-1', 'yt:TEST-2', 'yt:TEST-3', 'yt:TEST-4']);
+      const writesBefore = await writes(page);
+      await tid(page, 'nav-runway').click();
+      const row = (id: string) => page.locator(`[data-testid="runway-row"][data-item-id="${id}"]`);
+      const prompt = tid(page, 'ticket-unavailable-remove-prompt');
+
+      // The ticket changes, then returns.
+      await row('yt:TEST-2').locator('[data-testid="runway-open-unreadable"]').click();
+      await tid(page, 'ticket-unavailable-remove').click();
+      await expect(prompt).toHaveAttribute('data-item-id', 'yt:TEST-2');
+      await row('yt:TEST-3').locator('[data-testid="runway-open-unreadable"]').click();
+      await expect(tid(page, 'ticket-unavailable')).toHaveAttribute('data-state', 'not-readable');
+      await expect(prompt).toHaveCount(0);
+      await row('yt:TEST-2').locator('[data-testid="runway-open-unreadable"]').click();
+      await expect(tid(page, 'ticket-unavailable')).toHaveAttribute('data-state', 'missing-or-unreadable');
+      await expect(tid(page, 'ticket-unavailable-remove')).toBeVisible();
+      await expect(prompt).toHaveCount(0);
+      expect(await storedOrder(page, ws)).toEqual(['yt:TEST-1', 'yt:TEST-2', 'yt:TEST-3', 'yt:TEST-4']);
+
+      // The saved reference goes (removed from the Runway row itself), then returns.
+      await tid(page, 'ticket-unavailable-remove').click();
+      await expect(prompt).toHaveAttribute('data-item-id', 'yt:TEST-2');
+      // The row's own controls sit under the open panel, which is the point:
+      // the reference changes while the confirmation is open. Clicked directly.
+      await row('yt:TEST-2').locator('[data-testid="runway-remove"]').dispatchEvent('click');
+      await row('yt:TEST-2').locator('[data-testid="runway-remove-confirm"]').dispatchEvent('click');
+      await expect.poll(() => storedOrder(page, ws)).toEqual(['yt:TEST-1', 'yt:TEST-3', 'yt:TEST-4']);
+      await expect(tid(page, 'ticket-unavailable-remove')).toHaveCount(0); // no saved row: no removal offered
+      await expect(prompt).toHaveCount(0);
+      await seed(page, ws, ['yt:TEST-2']);
+      await row('yt:TEST-1').locator('[data-testid="runway-move-down"]').dispatchEvent('click'); // a Runway edit re-reads the saved rows
+      await expect.poll(() => storedOrder(page, ws)).toEqual(['yt:TEST-3', 'yt:TEST-1', 'yt:TEST-4', 'yt:TEST-2']);
+      await expect(tid(page, 'ticket-unavailable-remove')).toBeVisible({ timeout: 10_000 });
+      await expect(prompt).toHaveCount(0);
+
+      // Removing needs a new confirmation; nothing was removed or written meanwhile.
+      expect(await storedOrder(page, ws)).toEqual(['yt:TEST-3', 'yt:TEST-1', 'yt:TEST-4', 'yt:TEST-2']);
+      expect(await writes(page)).toBe(writesBefore);
+      await tid(page, 'ticket-unavailable-remove').click();
+      await expect(prompt).toHaveAttribute('data-item-id', 'yt:TEST-2');
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('a removal confirmation cancelled by a workspace switch does not come back on switching back', async () => {
+    const ytWs = (workspaceId: string, order: number): WorkspaceDocument => ({
+      schema: WORKSPACE_SCHEMA_VERSION,
+      workspaceId,
+      name: `Return ${workspaceId}`,
+      order,
+      backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: `youtrack-${order + 1}r` },
+      ai: { credentialRef: null },
+      folders: [{ id: `folder-${workspaceId}`, name: 'Projects', order: 0, parentId: null, projectIds: ['0-e1'] }],
+      boards: {},
+      dismissals: {},
+    });
+    const app = await launchAppWithUserDataDir(freshUserDataDir(), {
+      VERMILIAN_E2E_WORKSPACE_STORAGE: 'per-workspace',
+      VERMILIAN_E2E_TICKET_FAULTS: JSON.stringify({ 'TEST-2': 404 }),
+    });
+    try {
+      const page = await app.firstWindow();
+      await page.waitForSelector('[data-testid="topbar-settings-btn"]', { timeout: 15_000 });
+      for (const d of [ytWs('ws-rt-a', 0), ytWs('ws-rt-b', 1)]) {
+        expect((await page.evaluate((doc) => window.vermilian.createWorkspaceArticle(doc), d)).ok).toBe(true);
+      }
+      await page.reload();
+      await expect(tid(page, 'workspace-switcher')).toBeVisible({ timeout: 15_000 });
+      for (const ws of ['ws-rt-b', 'ws-rt-a']) {
+        expect((await page.evaluate((id) => window.vermilian.setActiveWorkspace(id), ws)).ok).toBe(true);
+        await seed(page, ws, ['yt:TEST-2', 'yt:TEST-1']);
+      }
+      await page.reload();
+      await expect(tid(page, 'workspace-switcher')).toBeVisible({ timeout: 15_000 });
+      const writesBefore = await writes(page);
+      await tid(page, 'nav-runway').click();
+      const open = () => page.locator('[data-testid="runway-row"][data-item-id="yt:TEST-2"] [data-testid="runway-open-unreadable"]').click();
+      await open();
+      await tid(page, 'ticket-unavailable-remove').click();
+      await expect(tid(page, 'ticket-unavailable-remove-prompt')).toHaveAttribute('data-workspace-id', 'ws-rt-a');
+
+      expect((await page.evaluate(() => window.vermilian.setActiveWorkspace('ws-rt-b'))).ok).toBe(true);
+      await expect(tid(page, 'ticket-unavailable-remove-prompt')).toHaveCount(0);
+      expect((await page.evaluate(() => window.vermilian.setActiveWorkspace('ws-rt-a'))).ok).toBe(true);
+      await tid(page, 'nav-runway').click();
+      await open();
+      await expect(tid(page, 'ticket-unavailable')).toHaveAttribute('data-state', 'missing-or-unreadable');
+      await expect(tid(page, 'ticket-unavailable-remove')).toBeVisible();
+      await expect(tid(page, 'ticket-unavailable-remove-prompt')).toHaveCount(0);
+      expect(await storedOrder(page, 'ws-rt-a')).toEqual(['yt:TEST-2', 'yt:TEST-1']);
+      expect(await storedOrder(page, 'ws-rt-b')).toEqual(['yt:TEST-2', 'yt:TEST-1']);
+      expect(await writes(page)).toBe(writesBefore);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 test.describe('A failed refresh after a successful read (VERM-204)', () => {
   test('detail panel: kept and marked out of date only when unreachable; withheld after a permission failure; delete off and its confirmation closed', async () => {
     const app = await launchAppWithEnv({});

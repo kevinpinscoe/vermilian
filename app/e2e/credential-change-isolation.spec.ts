@@ -245,6 +245,48 @@ test.describe('Credential changes: no answer or cached data from the old authori
     expect(await lastRead()).toMatchObject({ tracker: 'jira', key: 'DEMO-101', token: 'limited' });
   });
 
+  // A provider build in flight when the credential changes (VERM-204 review):
+  // the token probe every build makes is held at the fake ("probe:jira"), the
+  // credential is saved, a replacement is built and cached, and only then is
+  // the old build released — to succeed, or to fail.
+  for (const outcome of ['succeeds', 'fails'] as const) {
+    test(`Jira: an obsolete provider build that ${outcome} is never used, observed or cached, and never removes the replacement`, async () => {
+      const setFaults = (m: Record<string, unknown>) => page.evaluate((x) => window.vermilian.debugSetTicketFaults!(x as never), m);
+      const probes = async () => (await page.evaluate(() => window.vermilian.debugGetJiraCalls!())).filter((c) => c.fn === 'jiraApiBase').length;
+      const search = (ctx: string) =>
+        page.evaluate(async (c) => {
+          try {
+            return (await window.vermilian.searchWorkspaceJiraIssues({ workspaceId: 'ws-cc-j', query: 'DEMO', context: c })).ok;
+          } catch (e) {
+            return String((e as Error).message);
+          }
+        }, ctx);
+
+      const ctx0 = await context();
+      await setFaults({ 'probe:jira': outcome === 'succeeds' ? 'hold' : 'hold-fail' });
+      const late = jiraDetail('DEMO-101', ctx0); // 1. a build with the original credential
+      await expect.poll(held).toBe(1);
+      await setFaults({});
+
+      fs.writeFileSync(jFile, E2E_LIMITED_TOKEN);
+      await setSource(J_REF, jFile); // 2. the credential changes in Settings
+      const ctx1 = await context();
+      expect(ctx1).not.toBe(ctx0);
+      expect(await search(ctx1)).toBe(true); // 3. a replacement is built and cached (search is not refused to the limited token)
+      const builds = await probes();
+
+      await release(); // 4. the obsolete build completes, or fails
+      expect(failureIn((await late as { thrown?: string }).thrown)).toMatchObject({ cause: 'superseded' });
+      expect(await context()).toBe(ctx1); // no change from an obsolete credential observation
+      expect(await search(ctx1)).toBe(true);
+      expect(await probes()).toBe(builds); // the replacement is still the cached provider
+      // The current provider is the replacement, and nothing was sent with the old credential.
+      expect(await jiraDetail('DEMO-101', ctx1)).toMatchObject({ ok: false, failure: { status: 403 } });
+      expect(await lastRead()).toMatchObject({ key: 'DEMO-101', token: 'limited' });
+      expect((await reads()).filter((r) => r.tracker === 'jira' && r.token === 'other')).toEqual([]);
+    });
+  }
+
   test('Jira, rotated outside Vermilian (deferred to VERM-138): the old token stays in use until a request fails; the rebuild then moves the context on and the old late answer is discarded', async () => {
     const ctx0 = await context();
     expect(await jiraDetail('DEMO-101', ctx0)).toEqual({ ok: true });

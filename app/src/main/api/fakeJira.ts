@@ -315,6 +315,8 @@ function rejectBadToken(token: string): void {
 
 export async function jiraApiBase(profile: JiraProfile, token: string): Promise<string> {
   logCall('jiraApiBase');
+  // e2e (VERM-204): "probe:jira" holds or fails a provider build in flight.
+  await delayTicketRead('probe:jira');
   const probe = await probeJiraToken(profile, token);
   if (!probe.ok) throw { status: probe.status, message: probe.message };
   return siteApiBase(profile.siteUrl);

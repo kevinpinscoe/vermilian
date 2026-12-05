@@ -453,7 +453,7 @@ export function TaskDetailPanel({
   runwayWorkspaceId = null,
   runwayItemId = null,
 }: TaskDetailPanelProps) {
-  const { data: lastRead, isError, error, refetch, isFetching, dataUpdatedAt, queryKey: detailKey } = useIssueDetail(issueId);
+  const { data: lastRead, isError, error, refetch, isFetching, dataUpdatedAt, errorUpdateCount, queryKey: detailKey } = useIssueDetail(issueId);
   // A read discarded because the workspace, connection or credential changed
   // is read again under the new context; it shows as loading (VERM-204).
   const superseded = isError && isSuperseded(error);
@@ -507,13 +507,17 @@ export function TaskDetailPanel({
   const removalBinding: RemovalBinding | null = runwayWorkspaceId && savedItemId
     ? { workspaceId: runwayWorkspaceId, tracker: 'youtrack', itemId: savedItemId, context: trackerContext }
     : null;
-  // A delete confirmation is for one ticket under one tracker context: if
-  // either changes, or the ticket's availability can no longer be established,
-  // it closes and deletes nothing (VERM-204).
-  const deleteBinding = `${issueId}|${trackerContext ?? ''}`;
+  // A delete confirmation is for one ticket under one tracker context and one
+  // unbroken run of successful reads: the binding carries the count of failed
+  // reads, so once a read has failed it can never match again, even after the
+  // ticket reads successfully once more. A confirmation that stops matching is
+  // cancelled, not hidden, and deletes nothing; deleting needs a new one
+  // (VERM-204).
+  const deleteBinding = `${issueId}|${trackerContext ?? ''}|${errorUpdateCount}`;
   const [confirmDeleteFor, setConfirmDeleteFor] = useState<string | null>(null);
   const canDelete = Boolean(issue) && !isError && trackerContext !== null;
   const confirmDelete = canDelete && confirmDeleteFor === deleteBinding;
+  if (confirmDeleteFor !== null && !confirmDelete) setConfirmDeleteFor(null);
   const [stoppingTimer, setStoppingTimer] = useState(false);
   // Refresh (VERM-163): the issue, then the lists its row or card comes from,
   // so the board behind the panel shows the same state. A list nothing shows is

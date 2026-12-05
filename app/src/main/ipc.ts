@@ -2,6 +2,7 @@ import { ipcMain, dialog, shell, app, BrowserWindow } from 'electron';
 import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
 import { classifyTicketReadError, trackerIpcError } from '../shared/ticketAvailability';
+import { createJiraProviderCache } from './services/jiraProviderCache';
 import { createTrackerContext, credentialMaterial } from './services/trackerContext';
 import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
@@ -1644,7 +1645,7 @@ export function registerIpc(): void {
   // probed once rather than on every board refresh, and dropped on any
   // failure so a revoked token or changed source is picked up on the next
   // call. The token never leaves the main process.
-  const jiraProviders = new Map<string, { key: string; provider: Promise<{ provider: JiraProvider; credential: string }> }>();
+  const jiraProviders = createJiraProviderCache<JiraProvider>();
 
   // A credential changed in Settings (VERM-204): every cached Jira provider is
   // dropped, so the next read resolves the credential again, and the tracker
@@ -1694,17 +1695,7 @@ export function registerIpc(): void {
     // what was read under the old one is discarded (VERM-204).
     const observe = (credential: string) => trackerContext.observe(`jira:${workspaceId}`, [key, credential]);
 
-    const cached = jiraProviders.get(workspaceId);
-    if (cached?.key === key) {
-      try {
-        const built = await cached.provider;
-        observe(built.credential);
-        return { ok: true, provider: built.provider, doc };
-      } catch {
-        jiraProviders.delete(workspaceId);
-      }
-    }
-    const provider = (async () => {
+    const build = async () => {
       const r = await resolveWorkspaceCredential({ workspaceId, credentialRef }, await readConfig(), credentialSourceIO);
       let token: string;
       if (r.ok) {
@@ -1720,14 +1711,12 @@ export function registerIpc(): void {
       }
       const base = await jira.jiraApiBase({ siteUrl, email, cloudId }, token);
       return { provider: createJiraProvider(jira, { base, email, token }, doc.jiraProjects ?? {}), credential: credentialMaterial(token) };
-    })();
-    jiraProviders.set(workspaceId, { key, provider });
+    };
     try {
-      const built = await provider;
-      observe(built.credential);
-      return { ok: true, provider: built.provider, doc };
+      // Race-safe (services/jiraProviderCache.ts): a build overtaken by a
+      // credential change is never used, observed or re-cached (VERM-204).
+      return { ok: true, provider: await jiraProviders.acquire(workspaceId, key, build, observe), doc };
     } catch (e) {
-      jiraProviders.delete(workspaceId);
       return classifyJiraFailure(e, 'Jira could not be reached.', credentialRef);
     }
   }
@@ -1738,9 +1727,12 @@ export function registerIpc(): void {
     return { ok: false, message, reason, credentialRef, failure: classifyTicketReadError(e) };
   }
 
-  function jiraFailure(workspaceId: unknown, doc: WorkspaceDocument, e: unknown, fallback: string): WorkspaceJiraFailure {
-    if (typeof workspaceId === 'string') jiraProviders.delete(workspaceId);
-    return classifyJiraFailure(e, fallback, doc.backend.credentialRef ?? null);
+  // A failed request drops the provider it was made on, only while that is
+  // still the cached one: a request on an obsolete provider never removes a
+  // newer one (VERM-204).
+  function jiraFailure(workspaceId: unknown, p: { doc: WorkspaceDocument; provider: JiraProvider }, e: unknown, fallback: string): WorkspaceJiraFailure {
+    if (typeof workspaceId === 'string') jiraProviders.dropIfCurrent(workspaceId, p.provider);
+    return classifyJiraFailure(e, fallback, p.doc.backend.credentialRef ?? null);
   }
 
   // A refusal by Vermilian itself, not by Jira.
@@ -1817,7 +1809,7 @@ export function registerIpc(): void {
       try {
         return { ok: true, projects: await p.provider.getProjects() };
       } catch (e) {
-        return jiraFailure(workspaceId, p.doc, e, 'The Jira projects could not be listed.');
+        return jiraFailure(workspaceId, p, e, 'The Jira projects could not be listed.');
       }
     },
   );
@@ -1845,7 +1837,7 @@ export function registerIpc(): void {
       try {
         return { ok: true, boards: await p.provider.getBoards() };
       } catch (e) {
-        return jiraFailure(workspaceId, p.doc, e, 'The Jira boards could not be listed. A scoped token needs read:board-scope:jira-software.');
+        return jiraFailure(workspaceId, p, e, 'The Jira boards could not be listed. A scoped token needs read:board-scope:jira-software.');
       }
     },
   );
@@ -1871,7 +1863,7 @@ export function registerIpc(): void {
             prioritiesByProject: Object.fromEntries(projects.map((k, i) => [k, orders[i]])),
           };
         } catch (e) {
-          return jiraFailure(a.workspaceId, p.doc, e, `The issues of board "${source.label}" could not be loaded.`);
+          return jiraFailure(a.workspaceId, p, e, `The issues of board "${source.label}" could not be loaded.`);
         }
       }
       const projectKey = source.projectKey;
@@ -1882,7 +1874,7 @@ export function registerIpc(): void {
         ]);
         return { ok: true, issues, priorities };
       } catch (e) {
-        return jiraFailure(a.workspaceId, p.doc, e, `The issues of ${projectKey} could not be loaded.`);
+        return jiraFailure(a.workspaceId, p, e, `The issues of ${projectKey} could not be loaded.`);
       }
     },
   );
@@ -1903,7 +1895,7 @@ export function registerIpc(): void {
           : await p.provider.getRecentlyUpdatedIssues(source.projectKey);
         return { ok: true, issues };
       } catch (e) {
-        return jiraFailure(a.workspaceId, p.doc, e, `The recent changes in ${source.label} could not be loaded.`);
+        return jiraFailure(a.workspaceId, p, e, `The recent changes in ${source.label} could not be loaded.`);
       }
     },
   );
@@ -1937,7 +1929,7 @@ export function registerIpc(): void {
         const siteUrl = p.doc.backend.kind === 'jira' ? p.doc.backend.siteUrl : '';
         return { ok: true, issue, issueUrl: jiraIssueUrl(siteUrl, issue.idReadable), content };
       } catch (e) {
-        return jiraFailure(a.workspaceId, p.doc, e, `${issueKey} could not be loaded.`);
+        return jiraFailure(a.workspaceId, p, e, `${issueKey} could not be loaded.`);
       }
     };
 
@@ -1963,7 +1955,7 @@ export function registerIpc(): void {
         const found = await p.provider.searchWorkspace(scope, query);
         return { ok: true, issues: found.issues, keyLookup: found.keyLookup };
       } catch (e) {
-        return jiraFailure(a.workspaceId, p.doc, e, 'The Jira search failed.');
+        return jiraFailure(a.workspaceId, p, e, 'The Jira search failed.');
       }
     };
 
@@ -1975,7 +1967,7 @@ export function registerIpc(): void {
       try {
         return { ok: true, accountId: await p.provider.getMyAccountId() };
       } catch (e) {
-        return jiraFailure(workspaceId, p.doc, e, 'The Jira account could not be read.');
+        return jiraFailure(workspaceId, p, e, 'The Jira account could not be read.');
       }
     },
   );

@@ -13,7 +13,8 @@
 //                   success or failure, synchronized by the spec rather than a sleep)
 // A key prefixed "board:" applies to the Jira board-membership check for that
 // key instead of the ticket read; "project:" to a YouTrack project's list
-// (VERM-204). Read on every call, so one launch's map holds, unless a spec
+// (VERM-204); the key "probe:jira" to the fake Jira's token probe, which every
+// Jira provider build makes (VERM-204: a build in flight during a credential change). Read on every call, so one launch's map holds, unless a spec
 // replaces it while the app runs (setTicketFaultsForTests, VERM-204: Retry
 // after the tracker recovers).
 
