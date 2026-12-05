@@ -167,6 +167,7 @@ const api: VermilianAPI = {
   deleteIssue: (issueId: string) => ipcRenderer.invoke(IPC.deleteIssue, issueId),
   moveIssue: (args: MoveIssueArgs) => ipcRenderer.invoke(IPC.moveIssue, args),
   quitApp: () => ipcRenderer.invoke(IPC.quitApp),
+  runtimePlatform: { os: process.platform, arch: process.arch },
   getRecommendation: (args: GetRecommendationArgs) => ipcRenderer.invoke(IPC.getRecommendation, args),
   postRecommendationAudit: (args: PostRecommendationAuditArgs) =>
     ipcRenderer.invoke(IPC.postRecommendationAudit, args),

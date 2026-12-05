@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dialog lists each one with its times, host, directory and branch, with **Resume** on each and
   **Start fresh** beside them. When a session cannot be resumed, a dialog says what is missing and
   offers **Start fresh**. Cancel and Escape send nothing.
+- **About Vermilian** (VERM-197). Click the version in the top bar, or in the Settings footer, to
+  see the version, build channel (`stable`, `preview` or `development`), commit, build date and
+  platform. **Copy build information** copies the same values as plain text, for coding-agent
+  sessions and defect reports. The values are stamped in when the app is built and hold no
+  usernames, hostnames or paths. Release builds say `stable` with the tagged commit; local
+  preview builds (`pnpm make:preview`) say `preview`; any other build says `development` with
+  commit `unknown`. On macOS the app menu's About shows the same channel, commit and date.
 
 ### Changed
 

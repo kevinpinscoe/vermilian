@@ -1,4 +1,6 @@
 import { defineConfig } from 'vite';
+import { version } from './package.json';
+import { buildStampFromEnv } from './src/shared/buildInfo';
 
 // https://vitejs.dev/config
 //
@@ -9,5 +11,7 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   define: {
     __VERMILIAN_E2E_BUILD__: JSON.stringify(process.env.VERMILIAN_E2E_BUILD === '1'),
+    // VERM-197: the same build stamp as the renderer, for the native About panel.
+    __BUILD_STAMP__: JSON.stringify(buildStampFromEnv(process.env, version, new Date())),
   },
 });

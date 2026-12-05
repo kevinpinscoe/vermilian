@@ -78,6 +78,24 @@
   user-select: text;
 }
 
+/* The version label opens About (VERM-197). */
+.versionButton {
+  background: none;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.versionButton:hover {
+  text-decoration: underline;
+}
+
+.versionButton:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
 .grow {
   flex: 1;
 }

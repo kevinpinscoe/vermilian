@@ -10,6 +10,7 @@ import { windowCloseQuits } from './main/windowClose';
 import { ensureSettingsBackup } from './main/services/config';
 import { encryptPlaintextSecrets } from './main/services/credentials';
 import { runSqliteSelfTest } from './main/services/sqliteSelfTest';
+import { sanitizeStamp } from './shared/buildInfo';
 
 // CI-only SQLite compatibility check (ADR-0011): when this variable names an
 // absolute file path, run the self-test in this packaged main process, write
@@ -32,6 +33,14 @@ if (started) {
   );
 } else {
   app.on('ready', () => {
+    // The native About panel (macOS app menu) carries the same build stamp as
+    // the in-app About dialog (VERM-197).
+    const stamp = sanitizeStamp(__BUILD_STAMP__);
+    app.setAboutPanelOptions({
+      applicationName: 'Vermilian',
+      applicationVersion: stamp.version,
+      version: `${stamp.channel}, ${stamp.commit === 'unknown' ? 'commit unknown' : stamp.commit.slice(0, 12)}, built ${stamp.buildDate}`,
+    });
     registerIpc();
     // Plain-text credentials left by versions before VERM-57 are encrypted
     // as soon as safeStorage can; Settings reports any that remain.

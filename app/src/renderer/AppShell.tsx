@@ -14,6 +14,7 @@ import { CreateTaskModal } from './features/create-task/CreateTaskModal';
 import { AiCreateModal } from './features/create-task/AiCreateModal';
 import { StandupModal } from './features/standup/StandupModal';
 import { DailyReviewModal } from './features/daily-review/DailyReviewModal';
+import { AboutDialog } from './features/about/AboutDialog';
 import { JiraListModal } from './features/jira-list/JiraListModal';
 import { FocusOverlay } from './features/timer/FocusOverlay';
 import { BreakBanner } from './features/timer/BreakBanner';
@@ -207,6 +208,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   const [showAiCreate, setShowAiCreate] = useState(false);
   const [showStandup, setShowStandup] = useState(false);
   const [showDailyReview, setShowDailyReview] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const [showJiraList, setShowJiraList] = useState(false);
   const [showJiraProjects, setShowJiraProjects] = useState(false);
   // The Jira issue whose read-only detail panel is open (VERM-35). It shows
@@ -525,9 +527,16 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
             {backendLabel(activeContext.data.backend)}
           </span>
         )}
-        <span className={styles.version} title="Vermilian version">
+        {/* The version opens About (VERM-197); like Settings, it depends on no remote data. */}
+        <button
+          type="button"
+          className={`${styles.version} ${styles.versionButton}`}
+          data-testid="topbar-about-btn"
+          title="About Vermilian: version, channel, commit and build information"
+          onClick={() => setShowAbout(true)}
+        >
           v{__APP_VERSION__}
-        </span>
+        </button>
         {/* Settings must be reachable from the top bar, not only from the left
             rail. The rail renders workspace/project data fetched from YouTrack,
             so when the connection is broken the rail is exactly what fails —
@@ -782,6 +791,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
           onWindowChange={handleWindowChange}
         />
       )}
+      {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
       {showDailyReview && (
         <DailyReviewModal
           onClose={() => setShowDailyReview(false)}

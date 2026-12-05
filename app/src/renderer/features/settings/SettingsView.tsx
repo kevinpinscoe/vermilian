@@ -25,6 +25,7 @@ import { ContowerSection } from './sections/ContowerSection';
 import { DefaultAssigneeSection } from './sections/DefaultAssigneeSection';
 import { AppearanceSection } from './sections/AppearanceSection';
 import { AdvancedSection } from './sections/AdvancedSection';
+import { AboutDialog } from '../about/AboutDialog';
 import { WorkspaceStorageSection } from './sections/WorkspaceStorageSection';
 import { OpenBaoSection } from './sections/OpenBaoSection';
 import { ACTIVE_WORKSPACE_QUERY_KEY, useActiveWorkspace } from '../workspace-nav/api';
@@ -124,6 +125,7 @@ export function SettingsView({ canCancel, settingsUnreadable = false, onClose }:
   const [jiraLoaded, setJiraLoaded] = useState(false);
   const [jiraSaveError, setJiraSaveError] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const activeWorkspace = useActiveWorkspace();
   // null until edited, so a late-arriving workspace shows its saved value (VERM-68).
   const [assigneeDraft, setAssigneeDraft] = useState<string | null>(null);
@@ -424,7 +426,15 @@ export function SettingsView({ canCancel, settingsUnreadable = false, onClose }:
         <Button kind="tertiary" color="negative" onClick={() => window.vermilian.quitApp()} disabled={saving}>
           {canCancel ? 'Exit' : 'Quit Vermilian'}
         </Button>
-        <span className={styles.version}>v{__APP_VERSION__}</span>
+        <button
+          type="button"
+          className={`${styles.version} ${styles.versionButton}`}
+          data-testid="settings-about-btn"
+          title="About Vermilian: version, channel, commit and build information"
+          onClick={() => setShowAbout(true)}
+        >
+          v{__APP_VERSION__}
+        </button>
         <div className={styles.footerActions}>
           {canCancel && (
             <Button
@@ -451,6 +461,7 @@ export function SettingsView({ canCancel, settingsUnreadable = false, onClose }:
         </Toast>
       )}
 
+      {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
       {confirmCancel && (
         <Modal id="discard-credentials-modal" show onClose={() => setConfirmCancel(false)} size="small">
           <ModalBasicLayout className={modalLayout.layout}>

@@ -103,6 +103,24 @@ Output artifacts land in `app/out/make/`. On Fedora the maker produces an `.AppI
 produces a `.zip` holding `Vermilian.app` (VERM-195 replaced the `.dmg`); on Windows, a
 Squirrel `Setup.exe` plus a portable `.zip`.
 
+**Build identification (VERM-197).** About (click the version in the top bar or in the
+Settings footer) shows the version, channel, commit, build date and platform, and **Copy build
+information** copies them as plain text for agent sessions and defect reports. Channel, commit
+and date are stamped at build time from `VERMILIAN_BUILD_CHANNEL`, `VERMILIAN_BUILD_COMMIT` and
+the optional `VERMILIAN_BUILD_DATE`; platform is read from the running app. Each value is
+validated, so none can carry a path, username, hostname or credential.
+
+| Build | Command | About shows |
+| --- | --- | --- |
+| Stable | `release.yml` on a pushed tag | `stable`, the tagged commit |
+| Preview (FLDW only) | `pnpm make:preview` | `preview`, HEAD |
+| Development | `pnpm make`, `pnpm package`, e2e builds | `development`, `unknown` |
+
+`pnpm make:preview` refuses to build when the working tree has uncommitted or untracked
+changes, when HEAD is not merged into `origin/main` (run `git fetch` first), or on any OS other
+than Linux (no macOS preview until VERM-195 is verified). Extra arguments go to
+`electron-forge make`.
+
 ---
 
 ### Step 3 — Verify TypeScript compiles cleanly
