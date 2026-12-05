@@ -52,6 +52,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Vermilian ends when the system asks it to** (VERM-204). SIGTERM, SIGINT and SIGHUP (logout,
+  `kill`, a closed terminal) were treated as an ordinary quit, which asks about a running timer or
+  unsaved changes and waits for an answer, so a Vermilian whose window was out of sight could only
+  be killed. A signal now ends it without asking, after a short wait (at most 5 s) for pending
+  saves. A running timer's time is kept and logged once at the next start, as after a crash;
+  unsaved editor input is lost.
+
 - **A deleted, moved or unreadable ticket no longer shows "[object Object]"** (VERM-203). YouTrack
   and Jira ticket reads now use one shared classification, generalized from the Runway's: 404
   (unavailable: deleted, moved, or not visible to this account; never reported as deleted), 403

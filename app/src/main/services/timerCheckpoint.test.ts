@@ -404,3 +404,13 @@ describe('classifyWorklogError', () => {
     expect(classifyWorklogError(undefined).kind).toBe('unknown');
   });
 });
+
+describe('idle (VERM-204: exit on a signal)', () => {
+  it('resolves only after a checkpoint write queued before it is on disk', async () => {
+    const s = run();
+    void s.write(timer(185_000));
+    await s.idle();
+    expect(liveRecord().checkpointWorkMs).toBe(185_000);
+    s.end();
+  });
+});
