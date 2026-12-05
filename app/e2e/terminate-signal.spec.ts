@@ -12,6 +12,7 @@
  * sent at exit, and the next start logs it exactly once, as after a crash.
  */
 
+import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test, expect, type Page, type ElectronApplication } from '@playwright/test';
@@ -20,27 +21,35 @@ import { waitForWorkspaceReady } from './helpers/workspaceReady';
 
 type Worklog = { issueId: string; minutes: number; worklogType: string };
 
+// The process handle is kept from launch: Playwright's app.process() throws once
+// the app has gone, which is exactly when cleanup runs (VERM-211).
+const processes = new WeakMap<ElectronApplication, ChildProcess>();
+
 async function open(dir: string): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await launchAppWithUserDataDir(dir);
+  processes.set(app, app.process());
   const page = await app.firstWindow();
   await waitForWorkspaceReady(page);
   return { app, page };
 }
+
+const proc = (app: ElectronApplication): ChildProcess => processes.get(app)!;
 
 const worklogs = (page: Page): Promise<Worklog[]> => page.evaluate(() => window.vermilian.debugGetPostedWorklogs!());
 const checkpointFile = (dir: string) => path.join(dir, 'timer-state.json');
 
 /** Send `signal` to the main process; resolve with whether it exited within `ms`. */
 async function signalAndWait(app: ElectronApplication, signal: NodeJS.Signals, ms = 15_000): Promise<boolean> {
-  const proc = app.process();
-  if (proc.exitCode !== null) return true;
-  const exited = new Promise<boolean>((r) => proc.once('exit', () => r(true)));
-  proc.kill(signal);
+  const p = proc(app);
+  if (p.exitCode !== null || p.signalCode !== null) return true;
+  const exited = new Promise<boolean>((r) => p.once('exit', () => r(true)));
+  p.kill(signal);
   return Promise.race([exited, new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
 }
 
 async function cleanup(app: ElectronApplication) {
-  if (app.process().exitCode === null && app.process().signalCode === null) app.process().kill('SIGKILL');
+  const p = proc(app);
+  if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL');
 }
 
 test.describe('Termination signals (VERM-204)', () => {
@@ -82,6 +91,11 @@ test.describe('Termination signals (VERM-204)', () => {
     try {
       await page.locator('[data-testid="topbar-settings-btn"]').click();
       await page.getByPlaceholder('your.login').fill('typed-not-saved');
+      // The renderer reports the edit to the main process from an effect, over
+      // IPC; a quit that arrives first finds nothing unsaved and just quits
+      // (VERM-211). Report the same state from the page and wait for the round
+      // trip, so the quit below is certain to ask.
+      await page.evaluate(() => window.vermilian.quitSetUnsavedState({ drafts: ['Settings'], saving: 0 }));
       // An ordinary quit asks, and waits.
       void app.evaluate(({ app: a }) => { setTimeout(() => a.quit(), 0); }).catch(() => undefined);
       await expect(page.locator('[data-testid="unsaved-quit-dialog"]')).toBeVisible();
