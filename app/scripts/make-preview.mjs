@@ -13,8 +13,11 @@
 //     describe what was built);
 //   - HEAD is not already merged into origin/main (run `git fetch` first; a
 //     branch build is a development build: use `pnpm make`);
-//   - the host is not Linux (Fedora only; no macOS preview until VERM-195 is
-//     verified).
+//   - the host is not Linux or macOS. macOS previews are allowed since VERM-195
+//     Part 1 was verified on 2026-12-05 (no native build, no Node headers
+//     extraction on install). VERM-210: a macOS preview is built by Kevin on
+//     his Mac, from an install with pnpm's side-effects cache off, and checked
+//     with `inspect-package.mjs --require-no-native-build` before it is used.
 // Plain `pnpm make` / `pnpm package` stay development builds.
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -27,7 +30,9 @@ function git(...args) {
   return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-if (process.platform !== 'linux') fail('preview builds are Linux only (VERM-195: no macOS preview).');
+if (process.platform !== 'linux' && process.platform !== 'darwin') {
+  fail('preview builds are made on Linux (Fedora) or macOS only.');
+}
 
 let commit;
 try {
