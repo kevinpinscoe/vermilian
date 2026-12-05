@@ -7,6 +7,7 @@
 import { useQueries } from '@tanstack/react-query';
 import type { BoardIssue } from '../../../shared/workspace';
 import { isCompletedIssue, isFocusRank, useActiveWorkspaceProjectShortNames } from '../project-board/focus';
+import { readTracker } from '../../../shared/ticketAvailability';
 
 // Completed issues are excluded from both sections (K6, see isCompletedIssue):
 // the live getIssues returns them even with includeResolved: false.
@@ -44,7 +45,7 @@ export function useActiveWorkspaceIssues(): {
   const results = useQueries({
     queries: projectShortNames.map((sn) => ({
       queryKey: ['youtrack', 'issues', sn],
-      queryFn: () => window.vermilian.getIssues({ projectShortName: sn, includeResolved: false }),
+      queryFn: () => readTracker(window.vermilian.getIssues({ projectShortName: sn, includeResolved: false })),
       staleTime: 60_000,
     })),
   });

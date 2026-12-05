@@ -40,6 +40,7 @@ import {
 } from './allTasksSort';
 import pbStyles from '../project-board/ProjectBoard.module.css';
 import styles from './WorkspaceBoard.module.css';
+import { readTracker } from '../../../shared/ticketAvailability';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -225,7 +226,7 @@ export function WorkspaceBoard({
   const results = useQueries({
     queries: projectShortNames.map((sn) => ({
       queryKey: projectIssuesQueryKey(sn, showClosed),
-      queryFn: () => window.vermilian.getIssues({ projectShortName: sn, includeResolved: showClosed }),
+      queryFn: () => readTracker(window.vermilian.getIssues({ projectShortName: sn, includeResolved: showClosed })),
       staleTime: 60_000,
     })),
   });

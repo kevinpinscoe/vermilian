@@ -1,6 +1,7 @@
 import { ipcMain, dialog, shell, app, BrowserWindow } from 'electron';
 import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
+import { classifyTicketReadError, trackerIpcError } from '../shared/ticketAvailability';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { randomUUID } from 'node:crypto';
@@ -1180,14 +1181,20 @@ export function registerIpc(): void {
     const cfg = await readConfig();
     const yt = await trackerConnection(cfg);
     if (!yt.ok) return [];
-    return youtrackTracker(yt.url, yt.token).getIssues(args.projectShortName, args.includeResolved);
+    // The client throws a plain { status, message }, which Electron would turn
+    // into "[object Object]": classify it and carry it across (VERM-203).
+    return youtrackTracker(yt.url, yt.token).getIssues(args.projectShortName, args.includeResolved).catch((e: unknown) => {
+      throw trackerIpcError(e);
+    });
   });
 
   ipcMain.handle(IPC.searchIssues, async (_e, args: SearchIssuesArgs) => {
     const cfg = await readConfig();
     const yt = await trackerConnection(cfg);
     if (!yt.ok) return [];
-    return youtrackTracker(yt.url, yt.token).searchIssues(args.projectShortNames, args.query);
+    return youtrackTracker(yt.url, yt.token).searchIssues(args.projectShortNames, args.query).catch((e: unknown) => {
+      throw trackerIpcError(e);
+    });
   });
 
   // Re-fetches and re-parses _vermilian-master-plan on every call — see
@@ -1235,8 +1242,10 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.getIssueDetail, async (_e, issueId: string) => {
     const cfg = await readConfig();
     const yt = await trackerConnection(cfg);
-    if (!yt.ok) throw new Error(yt.error);
-    return youtrackTracker(yt.url, yt.token).getIssueDetail(issueId);
+    if (!yt.ok) throw trackerIpcError({ reason: 'credential', message: yt.error });
+    return youtrackTracker(yt.url, yt.token).getIssueDetail(issueId).catch((e: unknown) => {
+      throw trackerIpcError(e);
+    });
   });
 
   ipcMain.handle(
@@ -1624,7 +1633,7 @@ export function registerIpc(): void {
   function classifyJiraFailure(e: unknown, fallback: string, credentialRef: string | null): WorkspaceJiraFailure {
     const message = (e as { message?: string } | null)?.message ?? fallback;
     const reason = (e as { reason?: unknown } | null)?.reason === 'credential' ? 'credential' : isJiraUnauthorized(e) ? 'unauthorized' : 'error';
-    return { ok: false, message, reason, credentialRef };
+    return { ok: false, message, reason, credentialRef, failure: classifyTicketReadError(e) };
   }
 
   function jiraFailure(workspaceId: unknown, doc: WorkspaceDocument, e: unknown, fallback: string): WorkspaceJiraFailure {
@@ -1838,7 +1847,8 @@ export function registerIpc(): void {
       try {
         const { projectKeys, boardIds, isOnRunway } = workspaceAdmission(p.provider, p.doc);
         const scope = { projectKeys, boardIds, isOnRunway };
-        return { ok: true, issues: await p.provider.searchWorkspace(scope, query) };
+        const found = await p.provider.searchWorkspace(scope, query);
+        return { ok: true, issues: found.issues, keyLookup: found.keyLookup };
       } catch (e) {
         return jiraFailure(a.workspaceId, p.doc, e, 'The Jira search failed.');
       }

@@ -2,11 +2,12 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { IssueDetail } from '../../../shared/workspace';
 import { useToastStore } from '../../stores/toast';
 import { RUNWAY_TICKETS_QUERY_KEY } from '../runway/api';
+import { readTracker } from '../../../shared/ticketAvailability';
 
 export function useIssueDetail(issueId: string | null) {
   return useQuery<IssueDetail>({
     queryKey: ['youtrack', 'issue', issueId],
-    queryFn: () => window.vermilian.getIssueDetail(issueId as string),
+    queryFn: () => readTracker(window.vermilian.getIssueDetail(issueId as string)),
     enabled: Boolean(issueId),
   });
 }

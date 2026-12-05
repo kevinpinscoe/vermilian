@@ -19,6 +19,7 @@ import type { Dismissals } from '../../../shared/boardConfig';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { isFocusRank, useActiveWorkspaceProjectShortNames } from '../project-board/focus';
 import { currentWeekMonday, isDismissedThisWeek, useDismissals } from './dismissals';
+import { readTracker } from '../../../shared/ticketAvailability';
 
 export const MAX_CANDIDATES = 7;
 
@@ -208,7 +209,7 @@ export function useChooseNextCandidates(
   const results = useQueries({
     queries: projectShortNames.map((sn) => ({
       queryKey: ['youtrack', 'issues', sn],
-      queryFn: () => window.vermilian.getIssues({ projectShortName: sn, includeResolved: false }),
+      queryFn: () => readTracker(window.vermilian.getIssues({ projectShortName: sn, includeResolved: false })),
       staleTime: 60_000,
     })),
   });

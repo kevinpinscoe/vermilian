@@ -272,3 +272,11 @@ controls, since the real durations are minutes long. Remaining out-of-harness cr
 (OS dialogs, keyring, the real worklog POST, real-API failures) are covered at the unit
 level where the logic is pure, and otherwise belong to manual verification (`TESTING.md`)
 until the fake harness grows fault-injection.
+
+## Ticket availability (VERM-203)
+| Section | Status | Where |
+|---|---|---|
+| One classification for YouTrack and Jira: 404, 403, 410, 401, 5xx, no answer, timeout; carried across IPC | ✅ E2E | `ticket-availability.spec.ts` (fake trackers fail chosen tickets via `VERMILIAN_E2E_TICKET_FAULTS`); every class and the IPC codec 🧪 `ticketAvailability.test.ts` |
+| Failed Jira board-membership check never reads as "not in this workspace" | ✅ E2E | `ticket-availability.spec.ts`; 🧪 `jiraBoards.test.ts` |
+| Failed Jira exact-key lookup keeps the text matches and reports the key | ✅ E2E | `ticket-availability.spec.ts`; 🧪 `jiraProvider.test.ts` |
+| Runway behaviour unchanged on the shared rule | 🧪 Unit | `runwayTicketFetch.test.ts`, `runwayAddByReference.test.ts` (unchanged) |

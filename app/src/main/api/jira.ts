@@ -16,6 +16,7 @@ import { JIRA_LIST_FIELDS, type JiraSearchIssue } from '../../shared/jiraIssue';
 import { isValidLocalId } from '../../shared/tracker';
 import { JIRA_POLL_WINDOW_MINUTES } from '../../shared/jiraPoll';
 import { jiraRequest, type JiraError } from './jiraHttp';
+import { classifyTicketReadError, messageOf, statusOf, TrackerReadError } from '../../shared/ticketAvailability';
 
 export const JIRA_GATEWAY = 'https://api.atlassian.com';
 
@@ -543,18 +544,41 @@ export function boardRecentlyUpdatedJql(windowMinutes = JIRA_POLL_WINDOW_MINUTES
 }
 
 // Whether an issue is on a board: the board's own filter, narrowed to the
-// key. JQL rejects a key that does not exist with a 400, which is "no" here;
-// a refused token is not hidden. Throws JiraError on 401/403.
+// key. "No" only when the board answered without it. A failed board query is
+// never taken as proof that the ticket is outside the workspace (VERM-203):
+//   - 401 and 403 are rethrown as Jira answered them;
+//   - JQL rejecting the key itself (400, "does not exist for field 'key'") means
+//     Jira does not know the key for this account: it is thrown as a 404, so it
+//     classifies as unavailable — deleted, moved, or not visible;
+//   - anything else (a broken board filter, a missing board, 5xx, no answer, a
+//     timeout) is about the board check, not the ticket: it is thrown as a
+//     connection failure, never as a ticket state.
+const JQL_UNKNOWN_KEY = /does not exist for (?:the )?field 'key'/i;
+
 export async function isIssueOnBoard(base: string, email: string, token: string, boardId: number, key: string): Promise<boolean> {
   if (!isValidLocalId('jira', key)) return false;
   try {
     const found = await searchBoardIssues(base, email, token, boardId, { jql: `key = "${key}"`, fields: ['summary'], maxPages: 1 });
     return found.some((i) => i.key === key);
   } catch (e) {
-    const status = (e as { status?: unknown } | null)?.status;
-    if (status === 401 || status === 403) throw e;
-    return false;
+    return throwBoardCheckFailure(boardId, key, e);
   }
+}
+
+/** How a failed board-membership check is thrown, by the rule above. Never returns. */
+export function throwBoardCheckFailure(boardId: number, key: string, e: unknown): never {
+  const status = statusOf(e);
+  if (status === 401 || status === 403) throw e;
+  if (status === 400 && JQL_UNKNOWN_KEY.test(messageOf(e, ''))) {
+    throw { status: 404, message: `Jira does not know ${key} for this account: ${messageOf(e, 'HTTP 400')}` } satisfies JiraError;
+  }
+  const failure = classifyTicketReadError(e);
+  const message = `Board ${boardId} could not be checked: ${failure.message}`;
+  throw new TrackerReadError(
+    failure.scope === 'ticket'
+      ? { scope: 'connection', cause: 'rejected', status: failure.status, message }
+      : { ...failure, message },
+  );
 }
 
 // ── Scope check for Test connection (VERM-59) ────────────────────────────────

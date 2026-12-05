@@ -339,15 +339,15 @@ describe('createJiraProvider boards', () => {
     expect(vi.mocked(client.searchJql).mock.calls[0][3]).toBe('project in ("DEMO") AND text ~ "rotate" ORDER BY updated DESC');
     expect((vi.mocked(client.searchBoardIssues).mock.calls[0][4] as { jql: string }).jql).toBe('text ~ "rotate" ORDER BY updated DESC');
     // One result per issue, whichever source found it.
-    expect(found.map((i) => i.idReadable)).toEqual(['DEMO-1', 'OPS-4']);
+    expect(found.issues.map((i) => i.idReadable)).toEqual(['DEMO-1', 'OPS-4']);
   });
 
   it('searchWorkspace finds an exact key outside the projects only when it is on a board', async () => {
     const onBoard = stubClient({ getIssue: vi.fn(async () => OPS), searchJql: vi.fn(async () => []), searchBoardIssues: vi.fn(async () => []), isIssueOnBoard: vi.fn(async () => true) });
-    expect((await createJiraProvider(onBoard, CONN).searchWorkspace({ projectKeys: ['DEMO'], boardIds: [12] }, 'ops-4')).map((i) => i.idReadable)).toEqual(['OPS-4']);
+    expect((await createJiraProvider(onBoard, CONN).searchWorkspace({ projectKeys: ['DEMO'], boardIds: [12] }, 'ops-4')).issues.map((i) => i.idReadable)).toEqual(['OPS-4']);
 
     const offBoard = stubClient({ getIssue: vi.fn(async () => OPS), searchJql: vi.fn(async () => []), searchBoardIssues: vi.fn(async () => []) });
-    expect(await createJiraProvider(offBoard, CONN).searchWorkspace({ projectKeys: ['DEMO'], boardIds: [12] }, 'OPS-4')).toEqual([]);
+    expect((await createJiraProvider(offBoard, CONN).searchWorkspace({ projectKeys: ['DEMO'], boardIds: [12] }, 'OPS-4')).issues).toEqual([]);
     // Refused as typed, so it is never looked up.
     expect(offBoard.getIssue).not.toHaveBeenCalled();
   });
@@ -355,18 +355,18 @@ describe('createJiraProvider boards', () => {
   it('searchWorkspace checks a moved issue again under the key Jira answers with', async () => {
     const moved = { ...OPS, key: 'PLAT-40' };
     const outside = stubClient({ getIssue: vi.fn(async () => moved), searchJql: vi.fn(async () => []) });
-    expect(await createJiraProvider(outside, CONN).searchWorkspace({ projectKeys: ['DEMO'], boardIds: [] }, 'DEMO-7')).toEqual([]);
+    expect((await createJiraProvider(outside, CONN).searchWorkspace({ projectKeys: ['DEMO'], boardIds: [] }, 'DEMO-7')).issues).toEqual([]);
     expect(outside.getIssue).toHaveBeenCalledTimes(1);
 
     const onRunway = stubClient({ getIssue: vi.fn(async () => moved), searchJql: vi.fn(async () => []) });
     const found = await createJiraProvider(onRunway, CONN).searchWorkspace(
       { projectKeys: ['DEMO'], boardIds: [], isOnRunway: (key) => key === 'PLAT-40' }, 'DEMO-7');
-    expect(found.map((i) => i.idReadable)).toEqual(['PLAT-40']);
+    expect(found.issues.map((i) => i.idReadable)).toEqual(['PLAT-40']);
   });
 
   it('searchWorkspace with no boards never looks a key up beyond the projects', async () => {
     const client = stubClient({ getIssue: vi.fn(async () => OPS), searchJql: vi.fn(async () => []) });
-    expect(await createJiraProvider(client, CONN).searchWorkspace({ projectKeys: ['DEMO'], boardIds: [] }, 'OPS-4')).toEqual([]);
+    expect((await createJiraProvider(client, CONN).searchWorkspace({ projectKeys: ['DEMO'], boardIds: [] }, 'OPS-4')).issues).toEqual([]);
     expect(client.isIssueOnBoard).not.toHaveBeenCalled();
     expect(client.getIssue).not.toHaveBeenCalled();
   });
@@ -375,12 +375,12 @@ describe('createJiraProvider boards', () => {
     const client = stubClient({ getIssue: vi.fn(async () => OPS) });
     const onRunway = (key: string) => key === 'OPS-4';
     const found = await createJiraProvider(client, CONN).searchWorkspace({ projectKeys: [], boardIds: [], isOnRunway: onRunway }, 'ops-4');
-    expect(found.map((i) => i.idReadable)).toEqual(['OPS-4']);
+    expect(found.issues.map((i) => i.idReadable)).toEqual(['OPS-4']);
     // Text search stays over the (empty) projects and boards.
     expect(client.searchJql).not.toHaveBeenCalled();
 
     const other = stubClient({ getIssue: vi.fn(async () => OPS) });
-    expect(await createJiraProvider(other, CONN).searchWorkspace({ projectKeys: [], boardIds: [], isOnRunway: onRunway }, 'OPS-5')).toEqual([]);
+    expect((await createJiraProvider(other, CONN).searchWorkspace({ projectKeys: [], boardIds: [], isOnRunway: onRunway }, 'OPS-5')).issues).toEqual([]);
     expect(other.getIssue).not.toHaveBeenCalled();
   });
 
@@ -388,9 +388,50 @@ describe('createJiraProvider boards', () => {
     const client = stubClient();
     const p = createJiraProvider(client, CONN);
     await expect(p.searchWorkspace({ projectKeys: [], boardIds: [0] }, 'x')).rejects.toMatchObject({ message: expect.stringMatching(/Invalid Jira board ID/) });
-    await expect(p.searchWorkspace({ projectKeys: ['DEMO'], boardIds: [12] }, '  ')).resolves.toEqual([]);
+    await expect(p.searchWorkspace({ projectKeys: ['DEMO'], boardIds: [12] }, '  ')).resolves.toEqual({ issues: [], keyLookup: null });
     expect(client.searchJql).not.toHaveBeenCalled();
     expect(client.searchBoardIssues).not.toHaveBeenCalled();
+  });
+
+  // VERM-203: the exact-key lookup's failure is classified and reported, and
+  // never erases the text matches or silently hides the key.
+  describe('searchWorkspace exact-key failures (VERM-203)', () => {
+    const scope = { projectKeys: ['DEMO'], boardIds: [12] };
+    for (const [label, err, expected] of [
+      ['404', { status: 404, message: 'gone' }, { scope: 'ticket', state: 'missing-or-unreadable', status: 404 }],
+      ['403', { status: 403, message: 'no' }, { scope: 'ticket', state: 'not-readable', status: 403 }],
+      ['410', { status: 410, message: 'gone' }, { scope: 'ticket', state: 'missing', status: 410 }],
+      ['500', { status: 500, message: 'boom' }, { scope: 'connection', cause: 'server', status: 500 }],
+      ['network', Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }), { scope: 'connection', cause: 'network' }],
+      ['timeout', Object.assign(new Error('timed out'), { name: 'TimeoutError' }), { scope: 'connection', cause: 'timeout' }],
+    ] as const) {
+      it(`a ${label} on the key keeps the text matches and reports the key's failure`, async () => {
+        const client = stubClient({ getIssue: vi.fn(async () => Promise.reject(err)), searchJql: vi.fn(async () => [ISSUE]), searchBoardIssues: vi.fn(async () => []) });
+        const r = await createJiraProvider(client, CONN).searchWorkspace(scope, 'DEMO-404');
+        expect(r.issues.map((i) => i.idReadable)).toEqual(['DEMO-1']);
+        expect(r.keyLookup).toMatchObject({ key: 'DEMO-404', failure: expected });
+      });
+    }
+
+    it('a 401 on the key still fails the whole search', async () => {
+      const err = { status: 401, message: 'Client must be authenticated' };
+      const client = stubClient({ getIssue: vi.fn(async () => Promise.reject(err)) });
+      await expect(createJiraProvider(client, CONN).searchWorkspace(scope, 'DEMO-1')).rejects.toBe(err);
+    });
+
+    it('a failed board check reports the key as not checked, never as absent from the workspace', async () => {
+      const failed = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+      const client = stubClient({ isIssueOnBoard: vi.fn(async () => Promise.reject(failed)), searchJql: vi.fn(async () => [ISSUE]), searchBoardIssues: vi.fn(async () => []) });
+      const r = await createJiraProvider(client, CONN).searchWorkspace(scope, 'OPS-4');
+      expect(r.issues.map((i) => i.idReadable)).toEqual(['DEMO-1']);
+      expect(r.keyLookup).toMatchObject({ key: 'OPS-4', failure: { scope: 'connection', cause: 'network' } });
+      expect(client.getIssue).not.toHaveBeenCalled();
+    });
+
+    it('a key the board answered without is simply not a match, with no failure', async () => {
+      const client = stubClient({ searchJql: vi.fn(async () => []), searchBoardIssues: vi.fn(async () => []) });
+      expect(await createJiraProvider(client, CONN).searchWorkspace(scope, 'OPS-4')).toEqual({ issues: [], keyLookup: null });
+    });
   });
 });
 

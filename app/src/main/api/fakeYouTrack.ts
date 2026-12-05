@@ -3,6 +3,7 @@
 // state is process-local, so each app launch (each test) starts from the same
 // deterministic fixtures and mutations never leave the process.
 
+import { injectTicketFault } from './fakeTicketFaults';
 import { mapYouTrackLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import { refFromE2eFakeYouTrackToken } from '../../shared/e2eFakeCredentials';
 import type { ArticleFetch } from '../services/masterPlan';
@@ -383,6 +384,7 @@ export async function getBoardIssue(_url: string, _token: string, issueId: strin
 export async function getIssueDetail(_url: string, _token: string, issueId: string): Promise<IssueDetail> {
   const i = issues.find((x) => x.id === issueId || x.idReadable === issueId);
   if (!i) throw { status: 404, message: 'Issue not found' };
+  injectTicketFault(i.idReadable);
   const proj = projectById(i.projectId) ?? PROJECTS[0];
   return { ...toBoardIssue(i), project: { id: proj.id, name: proj.name, shortName: proj.shortName } };
 }

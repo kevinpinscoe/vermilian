@@ -11,6 +11,7 @@ import type { BoardIssue } from '../../../shared/workspace';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useToastStore } from '../../stores/toast';
 import { useProjects, useWorkspaceConfig } from '../workspace-nav/api';
+import { readTracker } from '../../../shared/ticketAvailability';
 
 export type FocusRank = 1 | 2 | 3;
 
@@ -144,7 +145,7 @@ export function useWorkspaceFocusRankHolders(): {
   const results = useQueries({
     queries: projectShortNames.map((sn) => ({
       queryKey: ['youtrack', 'issues', sn],
-      queryFn: () => window.vermilian.getIssues({ projectShortName: sn, includeResolved: false }),
+      queryFn: () => readTracker(window.vermilian.getIssues({ projectShortName: sn, includeResolved: false })),
       staleTime: 60_000,
     })),
   });
