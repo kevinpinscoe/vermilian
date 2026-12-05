@@ -1093,10 +1093,10 @@ export function ProjectBoard({
   // This project's own select-field values (VERM-117), on the workspace's connection.
   const fieldValues = useProjectFieldValues(workspaceId, [projectShortName]);
   const fieldValuesLookup = lookupFrom(fieldValues);
-  const { data: boardConfig } = useBoardConfig(projectId);
+  const { data: boardConfig } = useBoardConfig(projectId, workspaceId || null);
   const myLogin = useConfig().data?.youtrackLogin ?? '';
-  const saveBoardConfig = useSaveBoardConfig();
-  const resetBoardConfig = useResetBoardConfig();
+  const saveBoardConfig = useSaveBoardConfig(workspaceId || null);
+  const resetBoardConfig = useResetBoardConfig(workspaceId || null);
   const patchMutation = usePatchIssueOnBoard(projectShortName);
   const createMutation = useCreateIssueOnBoard(projectShortName);
 

@@ -120,6 +120,7 @@ export function workspacesFromDocuments(docs: readonly WorkspaceDocument[]): Wor
     .sort((a, b) => a.order - b.order)
     .map((d) => ({
       id: d.workspaceId, name: d.name, order: d.order, folders: d.folders,
+      backendKey: `${d.backend.kind}|${(d.backend.kind === 'youtrack' ? d.backend.serverUrl : d.backend.siteUrl).replace(/\/+$/, '')}`,
       ...(d.jiraBoards?.length ? { jiraBoards: d.jiraBoards } : {}),
       ...(d.jiraHiddenStatuses?.length ? { jiraHiddenStatuses: d.jiraHiddenStatuses } : {}),
       // Kept when empty: [] is a choice (nothing is a prerequisite), not the default.

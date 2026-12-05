@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tansta
 import type { VermilianConfig, YouTrackProject } from '../../../shared/workspace';
 import type { ActiveWorkspaceContext } from '../../../shared/activeWorkspace';
 import { useToastStore } from '../../stores/toast';
+import { STORAGE_STATUS_QUERY_KEY } from '../settings/storageStatus';
 
 export const WORKSPACE_CONFIG_QUERY_KEY = ['workspace', 'config'] as const;
 // The per-machine active workspace and its backend context (VERM-46).
@@ -53,6 +54,20 @@ export async function readWorkspaceConfig(
   if (shown && answer === null && queryClient.getQueryData<boolean>(UNSAVED_DEFAULT_QUERY_KEY)) return shown;
   if (answer !== null) queryClient.setQueryData(UNSAVED_DEFAULT_QUERY_KEY, false);
   return answer;
+}
+
+/**
+ * Whether shared project membership is on (VERM-134): the storage marker's
+ * schema, read by the main process. False until known, so the rail never
+ * offers a shared add the main process would then refuse. The main process
+ * checks again on every save, from a fresh marker read.
+ */
+export function useSharedMembership(): boolean {
+  return useQuery({
+    queryKey: STORAGE_STATUS_QUERY_KEY,
+    queryFn: () => window.vermilian.getStorageStatus(),
+    staleTime: 60 * 1000,
+  }).data?.sharedMembership === true;
 }
 
 export function useWorkspaceConfig() {

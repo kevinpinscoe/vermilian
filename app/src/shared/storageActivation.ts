@@ -32,6 +32,14 @@ import type { WorkspaceCredentialCheck } from './ipc';
 export const STORAGE_MARKER_TITLE = '_vermilian-storage-activation';
 export const STORAGE_MARKER_KIND = 'vermilian-storage-activation';
 export const STORAGE_MARKER_SCHEMA = 1;
+// Schema 2 is schema 1 plus one meaning: shared project membership is on, so
+// a project may sit in several workspaces at once (VERM-134). Nothing else in
+// the marker changes. Every version from v1.3.0 reads schema 1 only and
+// refuses every configuration write under any other schema (the guard below,
+// as shipped), so raising it is what stops an older client from stripping a
+// shared membership on its next layout save. Those clients still read.
+export const SHARED_MEMBERSHIP_MARKER_SCHEMA = 2;
+export type StorageMarkerSchema = typeof STORAGE_MARKER_SCHEMA | typeof SHARED_MEMBERSHIP_MARKER_SCHEMA;
 export const LOCAL_STORAGE_STATE_SCHEMA = 1;
 
 export type WorkspaceStorageMode = 'legacy' | 'per-workspace';
@@ -43,7 +51,7 @@ export interface ArticleStamp {
 }
 
 export interface StorageMarker {
-  schema: typeof STORAGE_MARKER_SCHEMA;
+  schema: StorageMarkerSchema;
   kind: typeof STORAGE_MARKER_KIND;
   state: 'active' | 'retired';
   // A fresh random ID for every activation. A machine that joined an older
@@ -103,8 +111,11 @@ export function parseStorageMarker(raw: string): MarkerParseResult {
   if (!isObject(v) || v.kind !== STORAGE_MARKER_KIND) {
     return { ok: false, message: 'The storage activation marker is not a Vermilian marker.' };
   }
-  if (v.schema !== STORAGE_MARKER_SCHEMA) {
-    return { ok: false, message: `The storage activation marker has schema ${String(v.schema)}; this version reads schema ${STORAGE_MARKER_SCHEMA} only.` };
+  if (v.schema !== STORAGE_MARKER_SCHEMA && v.schema !== SHARED_MEMBERSHIP_MARKER_SCHEMA) {
+    return {
+      ok: false,
+      message: `The storage activation marker has schema ${String(v.schema)}; this version reads schemas ${STORAGE_MARKER_SCHEMA} and ${SHARED_MEMBERSHIP_MARKER_SCHEMA} only.`,
+    };
   }
   if (findSecretShapedValues(v).length > 0) {
     return { ok: false, message: 'The storage activation marker contains a secret-shaped value and cannot be used.' };
@@ -123,7 +134,7 @@ export function parseStorageMarker(raw: string): MarkerParseResult {
   return {
     ok: true,
     marker: {
-      schema: STORAGE_MARKER_SCHEMA,
+      schema: v.schema as StorageMarkerSchema,
       kind: STORAGE_MARKER_KIND,
       state: v.state as StorageMarker['state'],
       generation: v.generation as string,
@@ -208,6 +219,14 @@ export interface StorageGuard {
   allowed: boolean;
   reason: StorageGuardReason;
   message: string;
+  // Whether the marker this write was authorized against has shared project
+  // membership on (VERM-134). Only ever true on an allowed per-workspace write.
+  sharedMembership?: boolean;
+}
+
+/** Whether an active marker has shared project membership on (VERM-134). */
+export function sharedMembershipOn(read: MarkerRead): boolean {
+  return read.status === 'ok' && read.marker.state === 'active' && read.marker.schema === SHARED_MEMBERSHIP_MARKER_SCHEMA;
 }
 
 const MARKER_UNVERIFIED =
@@ -264,7 +283,7 @@ export function storageWriteGuard(local: LocalStorageState, read: MarkerRead, lo
         'changes on this machine are not being saved until it is reconciled in Settings.',
     };
   }
-  return { allowed: true, reason: 'ok', message: '' };
+  return { allowed: true, reason: 'ok', message: '', sharedMembership: sharedMembershipOn(read) };
 }
 
 // ─── Changes since activation ────────────────────────────────────────────────
@@ -382,6 +401,15 @@ export type RollbackResult =
   | { ok: false; reason: RollbackFailureReason; message: string; changes?: ConfigurationChange[] };
 
 
+export type SharedMembershipResult =
+  | { ok: true; outcome: 'enabled' | 'disabled' | 'unchanged'; message: string; backupFile?: string }
+  | { ok: false; reason: 'not-confirmed' | 'not-per-workspace' | 'marker-unverified' | 'backup-failed' | 'marker-write-failed' | 'shared-projects'; message: string; shared?: SharedProject[] };
+
+export interface SharedProject {
+  projectId: string;
+  workspaces: Array<{ workspaceId: string; name: string }>;
+}
+
 /** What Settings shows about configuration storage on this machine. */
 export interface StorageStatusView {
   mode: WorkspaceStorageMode;
@@ -393,4 +421,6 @@ export interface StorageStatusView {
   activatedAt: string | null;
   guard: StorageGuard;
   legacyChangedSinceActivation: boolean | null;
+  // Shared project membership is on (marker schema 2, VERM-134).
+  sharedMembership: boolean;
 }

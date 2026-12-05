@@ -10,6 +10,7 @@ const base: StorageStatusView = {
   marker: 'none',
   markerGeneration: null,
   activatedAt: null,
+  sharedMembership: false,
   guard: { allowed: true, reason: 'ok', message: '' },
   legacyChangedSinceActivation: null,
 };

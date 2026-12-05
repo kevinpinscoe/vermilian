@@ -32,6 +32,8 @@ import {
   LOCAL_STORAGE_STATE_SCHEMA,
   STORAGE_MARKER_KIND,
   STORAGE_MARKER_SCHEMA,
+  SHARED_MEMBERSHIP_MARKER_SCHEMA,
+  sharedMembershipOn,
   changesSinceActivation,
   describeChange,
   legacyChangedSinceActivation,
@@ -50,7 +52,8 @@ import {
   type ActivationResult,
   type RollbackResult,
 } from '../../shared/storageActivation';
-export type { ActivationResult, RollbackResult } from '../../shared/storageActivation';
+export type { ActivationResult, RollbackResult, SharedMembershipResult, SharedProject } from '../../shared/storageActivation';
+import type { SharedMembershipResult, SharedProject } from '../../shared/storageActivation';
 import {
   CONFIG_ARTICLE_TITLE,
   JIRA_PROFILE_ARTICLE_TITLE,
@@ -494,7 +497,10 @@ async function replaceMarker(
   if (!written) return { ok: false, message: 'YouTrack did not accept the update to the storage activation marker; nothing was changed.' };
   const back = await client.get(current.articleId);
   const parsed = back ? parseStorageMarker(back.content) : null;
-  if (parsed?.ok && parsed.marker.generation === next.generation && parsed.marker.sequence === next.sequence && parsed.marker.state === next.state) {
+  if (
+    parsed?.ok && parsed.marker.generation === next.generation && parsed.marker.sequence === next.sequence &&
+    parsed.marker.state === next.state && parsed.marker.schema === next.schema
+  ) {
     return { ok: true };
   }
   return { ok: false, message: 'The storage activation marker could not be verified after it was written; another machine may have written it at the same time. See the RUNBOOK.' };
@@ -534,6 +540,16 @@ export async function returnToLegacyStorage(deps: ActivationDeps, options: { con
     );
   }
 
+  // Shared project membership has no place in _vermilian-config, which holds
+  // each project in one workspace only (VERM-134). It is turned off first.
+  if (sharedMembershipOn(marker)) {
+    return {
+      ok: false,
+      reason: 'unsafe',
+      message: 'Shared project membership is on. Turn it off in Settings before returning to the shared configuration. Nothing was changed.',
+    };
+  }
+
   // The activation this machine is part of: only when nothing has changed.
   const unsafe = await rollbackChanges(deps.client, marker.marker);
   if (!unsafe.ok) return { ok: false, reason: 'marker-unverified', message: unsafe.message + ' Nothing was changed.' };
@@ -571,4 +587,133 @@ function refuse(changes: ConfigurationChange[]): RollbackResult {
       changes.map(describeChange).join('; ') +
       '. Nothing was changed. Follow the manual reconciliation procedure in the RUNBOOK.',
   };
+}
+
+// ─── Shared project membership (VERM-134) ────────────────────────────────────
+//
+// On: the marker's schema goes from 1 to 2. Workspace documents are not
+// rewritten; they already hold one project list per workspace, so a project
+// in two lists is the whole of the feature's data. Every older client
+// refuses to write under schema 2 (see SHARED_MEMBERSHIP_MARKER_SCHEMA),
+// which is what keeps it from undoing a shared membership. Before the marker
+// changes, every workspace article and the marker itself are backed up to a
+// file that is read back and compared.
+//
+// Off: refused while any project is in more than one workspace, naming them,
+// so turning it off never chooses for the user which workspace keeps one.
+
+export interface SharedMembershipBackup {
+  kind: 'vermilian-shared-membership-backup';
+  schema: 1;
+  createdAt: string;
+  marker: { articleId: string; updated: number; content: string };
+  workspaces: Array<{ articleId: string; summary: string; updated: number; content: string }>;
+}
+
+/** Every project that sits in more than one workspace article. */
+export function sharedProjects(entries: ReadonlyArray<{ workspaceId: string; status: string; document?: WorkspaceDocument }>): SharedProject[] {
+  const by = new Map<string, Array<{ workspaceId: string; name: string }>>();
+  for (const e of entries) {
+    if (e.status !== 'ok' || !e.document) continue;
+    for (const id of new Set(e.document.folders.flatMap((f) => f.projectIds))) {
+      const list = by.get(id) ?? [];
+      list.push({ workspaceId: e.workspaceId, name: e.document.name });
+      by.set(id, list);
+    }
+  }
+  return [...by].filter(([, ws]) => ws.length > 1).map(([projectId, workspaces]) => ({ projectId, workspaces }));
+}
+
+async function membershipPreconditions(deps: ActivationDeps): Promise<
+  | { ok: true; marker: Extract<MarkerRead, { status: 'ok' }> }
+  | { ok: false; reason: 'not-per-workspace' | 'marker-unverified'; message: string }
+> {
+  const { state: local, corrupt } = await deps.local.read();
+  if (corrupt) return { ok: false, reason: 'not-per-workspace', message: 'This machine\'s workspace-storage.json cannot be read; follow the RUNBOOK recovery steps. Nothing was changed.' };
+  if (local.mode !== 'per-workspace') {
+    return { ok: false, reason: 'not-per-workspace', message: 'Shared project membership needs per-workspace storage, which this computer does not use. Nothing was changed.' };
+  }
+  const marker = await readMarker(deps.client);
+  const guard = storageWriteGuard(local, marker);
+  if (!guard.allowed || marker.status !== 'ok') {
+    return { ok: false, reason: 'marker-unverified', message: (guard.message || 'The storage activation marker could not be verified.') + ' Nothing was changed.' };
+  }
+  return { ok: true, marker };
+}
+
+export async function enableSharedMembership(deps: ActivationDeps, options: { confirmed?: boolean } = {}): Promise<SharedMembershipResult> {
+  if (options.confirmed !== true) return { ok: false, reason: 'not-confirmed', message: 'Turning on shared project membership was not confirmed; nothing was done.' };
+  const pre = await membershipPreconditions(deps);
+  if (!pre.ok) return pre;
+  const { marker } = pre;
+  if (marker.marker.schema === SHARED_MEMBERSHIP_MARKER_SCHEMA) {
+    return { ok: true, outcome: 'unchanged', message: 'Shared project membership is already on.' };
+  }
+
+  // Backup: the marker and every workspace article, as they are now.
+  const listing = await deps.client.list();
+  if (!listing.ok) return { ok: false, reason: 'backup-failed', message: 'YouTrack did not return the workspace articles, so no backup was made. Nothing was changed.' };
+  const markerNow = await deps.client.get(marker.articleId);
+  if (!markerNow || markerNow.updated !== marker.updated) {
+    return { ok: false, reason: 'marker-write-failed', message: 'The storage activation marker changed while it was being read. Nothing was changed. Try again.' };
+  }
+  const now = deps.now();
+  const backup: SharedMembershipBackup = {
+    kind: 'vermilian-shared-membership-backup',
+    schema: 1,
+    createdAt: now.toISOString(),
+    marker: { articleId: markerNow.id, updated: markerNow.updated, content: markerNow.content },
+    workspaces: listing.articles.map((a) => ({ articleId: a.id, summary: a.summary, updated: a.updated, content: a.content })),
+  };
+  const content = JSON.stringify(backup, null, 2);
+  const name = `shared-membership-${now.toISOString().replace(/[:.]/g, '-')}`;
+  let file: string | null = null;
+  for (let n = 0; n < 5 && !file; n++) file = await deps.backup.write(`${name}${n ? `-${n}` : ''}.json`, content);
+  if (!file) return { ok: false, reason: 'backup-failed', message: 'The backup could not be written. Nothing was changed.' };
+  if ((await deps.backup.read(file)) !== content) {
+    return { ok: false, reason: 'backup-failed', message: `The backup ${file} did not read back exactly as written. Nothing was changed.` };
+  }
+
+  const next: StorageMarker = { ...marker.marker, schema: SHARED_MEMBERSHIP_MARKER_SCHEMA, sequence: marker.marker.sequence + 1 };
+  const written = await replaceMarker(deps.client, marker, next);
+  if (!written.ok) return { ok: false, reason: 'marker-write-failed', message: written.message + ` Backup: ${file}` };
+  return {
+    ok: true,
+    outcome: 'enabled',
+    backupFile: file,
+    message:
+      'Shared project membership is on: a project can now be in several workspaces. Older Vermilian versions on any computer ' +
+      `can still read the configuration but will not save changes to it until they are upgraded. Backup: ${file}`,
+  };
+}
+
+export async function disableSharedMembership(deps: ActivationDeps, options: { confirmed?: boolean } = {}): Promise<SharedMembershipResult> {
+  if (options.confirmed !== true) return { ok: false, reason: 'not-confirmed', message: 'Turning off shared project membership was not confirmed; nothing was done.' };
+  const pre = await membershipPreconditions(deps);
+  if (!pre.ok) return pre;
+  const { marker } = pre;
+  if (marker.marker.schema !== SHARED_MEMBERSHIP_MARKER_SCHEMA) {
+    return { ok: true, outcome: 'unchanged', message: 'Shared project membership is already off.' };
+  }
+  const listed = await listWorkspaceArticles(deps.client);
+  if (!listed.ok) return { ok: false, reason: 'marker-unverified', message: 'YouTrack did not return the workspace articles. Nothing was changed.' };
+  const unreadable = listed.workspaces.filter((e) => e.status !== 'ok');
+  if (unreadable.length) {
+    return { ok: false, reason: 'marker-unverified', message: `Workspace ${unreadable[0].workspaceId} cannot be read, so shared projects cannot be ruled out. Nothing was changed.` };
+  }
+  const shared = sharedProjects(listed.workspaces);
+  if (shared.length) {
+    return {
+      ok: false,
+      reason: 'shared-projects',
+      shared,
+      message:
+        `${shared.length} project${shared.length === 1 ? ' is' : 's are'} in more than one workspace. Remove each from all but one ` +
+        'workspace first; Vermilian does not choose which workspace keeps it. Nothing was changed.',
+    };
+  }
+  const next: StorageMarker = { ...marker.marker, schema: STORAGE_MARKER_SCHEMA, sequence: marker.marker.sequence + 1 };
+  const written = await replaceMarker(deps.client, marker, next);
+  if (!written.ok) return { ok: false, reason: 'marker-write-failed', message: written.message };
+  return { ok: true, outcome: 'disabled', message: 'Shared project membership is off. Older Vermilian versions can save changes again.' };
 }

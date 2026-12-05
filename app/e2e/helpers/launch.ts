@@ -171,8 +171,9 @@ export async function launchAppWithEnv(extraEnv: Record<string, string>): Promis
 // Launches against a shared fake YouTrack over HTTP (helpers/sharedYouTrack.ts),
 // with the real client instead of the in-memory fake, so two instances see one
 // server. HOME is the profile directory: nothing of the user's is read.
-export async function launchAgainstServer(url: string, generation: string): Promise<ElectronApplication> {
-  const dir = freshUserDataDir();
+// `dir`: relaunch on an existing profile (a restart), which keeps its local
+// data — the Runway store, the stored active workspace (VERM-134).
+export async function launchAgainstServer(url: string, generation: string, dir = freshUserDataDir()): Promise<ElectronApplication> {
   fs.mkdirSync(dir, { recursive: true });
   const token = path.join(dir, 'token');
   fs.writeFileSync(token, 'test-token');

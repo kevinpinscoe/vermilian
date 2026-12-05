@@ -20,6 +20,10 @@ export interface SharedYouTrack {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   doc(workspaceId: string): any;
   articleId(workspaceId: string): string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  marker(): any;
+  /** The article's version, to show it was not rewritten. */
+  updated(workspaceId: string): number;
   writes: string[];
   close(): Promise<void>;
 }
@@ -85,6 +89,8 @@ export async function startSharedYouTrack(): Promise<SharedYouTrack> {
     url, hooks, writes,
     doc: (w) => JSON.parse(find(w).content.replace(/```json|```/g, '')),
     articleId: (w) => find(w).id,
+    marker: () => JSON.parse([...articles.values()].find((a) => a.summary === '_vermilian-storage-activation')!.content.replace(/```json|```/g, '')),
+    updated: (w) => find(w).updated,
     close: () => new Promise((r) => { server.closeAllConnections(); server.close(() => r()); }),
   };
 }

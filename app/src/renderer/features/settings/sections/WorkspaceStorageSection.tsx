@@ -20,7 +20,7 @@ export function WorkspaceStorageSection() {
   const [preview, setPreview] = useState<WorkspaceMigrationResult | null>(null);
   const [jiraName, setJiraName] = useState('');
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState<'activate' | 'return' | null>(null);
+  const [confirm, setConfirm] = useState<'activate' | 'return' | 'share-on' | 'share-off' | null>(null);
   const [outcome, setOutcome] = useState<Outcome>(null);
 
   const jiraOption = () => (jiraName.trim() ? { jiraWorkspaceName: jiraName.trim() } : {});
@@ -65,6 +65,28 @@ export function WorkspaceStorageSection() {
       const r = await window.vermilian.returnToLegacyStorage({ confirmed: true });
       setConfirm(null);
       setOutcome(r.ok ? { tone: 'positive', title: 'Back on the shared configuration', text: r.message } : { tone: 'negative', title: 'Not returned', text: r.message });
+      await refreshAll();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Shared project membership on or off (VERM-134). Both confirmed in a dialog.
+  async function handleSharedMembership(on: boolean) {
+    setBusy(true);
+    try {
+      const r = on
+        ? await window.vermilian.enableSharedMembership({ confirmed: true })
+        : await window.vermilian.disableSharedMembership({ confirmed: true });
+      setConfirm(null);
+      const sharedList = !r.ok && r.shared?.length
+        ? ' Shared now: ' + r.shared.map((p) => `${p.projectId} (${p.workspaces.map((w) => w.name).join(', ')})`).join('; ') + '.'
+        : '';
+      setOutcome(
+        r.ok
+          ? { tone: 'positive', title: on ? 'Shared project membership is on' : 'Shared project membership is off', text: r.message }
+          : { tone: 'negative', title: on ? 'Not turned on' : 'Not turned off', text: r.message + sharedList },
+      );
       await refreshAll();
     } finally {
       setBusy(false);
@@ -151,19 +173,58 @@ export function WorkspaceStorageSection() {
         </div>
       )}
 
+      {v && v.mode === 'per-workspace' && v.guard.allowed && (
+        <div data-testid="shared-membership">
+          <p className={styles.hint} data-testid="shared-membership-state">
+            {v.sharedMembership
+              ? 'Shared project membership is on: a project can be in several workspaces at once.'
+              : 'Shared project membership is off: each project is in one workspace at a time.'}
+          </p>
+          <Button
+            data-testid={v.sharedMembership ? 'shared-membership-off-btn' : 'shared-membership-on-btn'}
+            kind={v.sharedMembership ? 'tertiary' : 'secondary'}
+            disabled={busy}
+            onClick={() => setConfirm(v.sharedMembership ? 'share-off' : 'share-on')}
+          >
+            {v.sharedMembership ? 'Turn off shared project membership…' : 'Turn on shared project membership…'}
+          </Button>
+          <p className={styles.hint}>
+            {v.sharedMembership
+              ? 'Turning it off is refused while any project is in more than one workspace; Vermilian lists them and does not choose for you.'
+              : 'Backs up every workspace article and the storage marker on this computer first. Older Vermilian versions, on any computer, can still read the configuration but stop saving changes to it until they are upgraded.'}
+          </p>
+        </div>
+      )}
+
       {confirm && (
         <Modal id="storage-confirm-modal" data-testid="storage-confirm-modal" show onClose={() => { if (!busy) setConfirm(null); }} size="medium">
           <ModalBasicLayout className={modalLayout.layout}>
-            <ModalHeader title={confirm === 'activate' ? 'Activate per-workspace storage?' : 'Return to the shared configuration?'} />
+            <ModalHeader
+              title={
+                confirm === 'activate' ? 'Activate per-workspace storage?'
+                  : confirm === 'return' ? 'Return to the shared configuration?'
+                    : confirm === 'share-on' ? 'Turn on shared project membership?'
+                      : 'Turn off shared project membership?'
+              }
+            />
             <ModalContent>
               <AttentionBox
                 className={modalLayout.attention}
                 type="warning"
-                title={confirm === 'activate' ? 'This changes where configuration is stored' : 'Other computers will stop saving configuration'}
+                title={
+                  confirm === 'activate' ? 'This changes where configuration is stored'
+                    : confirm === 'share-on' ? 'Older versions will stop saving configuration'
+                      : confirm === 'share-off' ? 'Each project goes back to one workspace'
+                        : 'Other computers will stop saving configuration'
+                }
                 text={
                   confirm === 'activate'
                     ? 'After activation every computer still on the shared configuration stops saving configuration until it is activated too. Vermilian v1.2.10 and older cannot see this and keep writing _vermilian-config, which is then ignored.'
-                    : 'Per-workspace storage is retired for every computer. Computers still using it block configuration changes until they return too. The workspace articles are kept.'
+                    : confirm === 'share-on'
+                      ? 'A project can then be in several workspaces. Every computer running an older Vermilian keeps reading its workspaces but cannot save configuration changes until it is upgraded, so it cannot undo a shared project. A verified backup is made first.'
+                      : confirm === 'share-off'
+                        ? 'Allowed only when no project is in more than one workspace. Older Vermilian versions can then save configuration again.'
+                        : 'Per-workspace storage is retired for every computer. Computers still using it block configuration changes until they return too. The workspace articles are kept.'
                 }
               />
               <div className={styles.inline}>
@@ -171,9 +232,13 @@ export function WorkspaceStorageSection() {
                   data-testid="storage-confirm-btn"
                   kind="primary"
                   loading={busy}
-                  onClick={() => void (confirm === 'activate' ? handleActivate() : handleReturn())}
+                  onClick={() => void (
+                    confirm === 'activate' ? handleActivate()
+                      : confirm === 'return' ? handleReturn()
+                        : handleSharedMembership(confirm === 'share-on')
+                  )}
                 >
-                  {confirm === 'activate' ? 'Activate' : 'Return'}
+                  {confirm === 'activate' ? 'Activate' : confirm === 'return' ? 'Return' : confirm === 'share-on' ? 'Turn on' : 'Turn off'}
                 </Button>
                 <Button data-testid="storage-cancel-btn" kind="tertiary" disabled={busy} onClick={() => setConfirm(null)}>
                   Cancel

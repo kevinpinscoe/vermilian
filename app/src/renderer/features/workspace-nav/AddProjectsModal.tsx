@@ -16,6 +16,8 @@ interface AddProjectsModalProps {
   onClose: () => void;
   /** Saves the layout; rejects when the save failed (VERM-123). */
   onSave: (config: VermilianConfig, base: VermilianConfig) => Promise<void>;
+  /** Shared project membership is on (VERM-134): checking a project adds it here and moves nothing. */
+  shared?: boolean;
 }
 
 /**
@@ -25,9 +27,11 @@ interface AddProjectsModalProps {
  * right-click "Move to workspace" menu needs a visible project row to open on,
  * which an empty workspace by definition has none of.
  *
- * Membership is exclusive, so checking a project here moves it out of whatever
- * workspace it sits in today — the row shows that origin, and a notice appears
- * once any such move is staged.
+ * Without shared membership, membership is exclusive, so checking a project
+ * here moves it out of whatever workspace it sits in today — the row shows
+ * that origin, and a notice appears once any such move is staged. With shared
+ * membership on (VERM-134), checking adds the project here and unchecking
+ * removes it from here only; the row lists the other workspaces holding it.
  *
  * The search box only narrows what is shown. Ticks on rows it hides are kept,
  * saved, and counted in the move notice (VERM-13).
@@ -38,18 +42,23 @@ interface AddProjectsModalProps {
  * its new name without a Force resync.
  */
 export function AddProjectsModal({
-  config, workspaceId, workspaceName, allProjects, onClose, onSave,
+  config, workspaceId, workspaceName, allProjects, onClose, onSave, shared = false,
 }: AddProjectsModalProps) {
   // Where each project lives right now, so a row can show "in <workspace>".
-  const originByProjectId = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const ws of config.workspaces) {
-      for (const folder of ws.folders) {
-        for (const id of folder.projectIds) map.set(id, ws.name);
-      }
+  // Other workspaces only, on this workspace's own tracker.
+  const othersByProjectId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const key = config.workspaces.find((w) => w.id === workspaceId)?.backendKey;
+    for (const ws of config.workspaces.slice().sort((a, b) => a.order - b.order)) {
+      if (ws.id === workspaceId || ws.backendKey !== key) continue;
+      for (const id of new Set(ws.folders.flatMap((f) => f.projectIds))) map.set(id, [...(map.get(id) ?? []), ws.name]);
     }
     return map;
-  }, [config]);
+  }, [config, workspaceId]);
+  const originByProjectId = useMemo(
+    () => new Map([...othersByProjectId].map(([id, names]) => [id, names[0]])),
+    [othersByProjectId],
+  );
 
   // The layout the dialog opened with. Ticks are relative to it, so a project added or removed on another computer
   // while the dialog is open is neither undone nor re-done (VERM-151).
@@ -78,8 +87,9 @@ export function AddProjectsModal({
     });
   }
 
-  // Checked projects that currently belong to a different workspace.
-  const movingFromElsewhere = allProjects.filter(
+  // Checked projects that currently belong to a different workspace. With
+  // shared membership nothing moves, so there is nothing to warn about.
+  const movingFromElsewhere = shared ? [] : allProjects.filter(
     (p) => selected.has(p.id) && !initiallyHere.has(p.id) && originByProjectId.has(p.id),
   );
 
@@ -101,7 +111,7 @@ export function AddProjectsModal({
     setSaving(true);
     setSaveError(null);
     try {
-      await onSave(setWorkspaceProjects(config, workspaceId, ids, `folder-${Date.now()}`), config);
+      await onSave(setWorkspaceProjects(config, workspaceId, ids, `folder-${Date.now()}`, { shared }), config);
     } catch (e) {
       setSaveError(e instanceof Error && e.message ? e.message : 'The projects could not be saved.');
       return false;
@@ -122,9 +132,10 @@ export function AddProjectsModal({
       <ModalBasicLayout className={modalLayout.layout}>
         <ModalHeader title={`Add projects to “${workspaceName}”`} />
         <ModalContent>
-          <div className={styles.intro}>
-            Projects belong to one workspace at a time. Unchecking a project leaves it
-            unassigned rather than deleting it.
+          <div className={styles.intro} data-testid="add-projects-intro">
+            {shared
+              ? 'A project can be in several workspaces. Checking one adds it here and keeps it in its other workspaces; unchecking removes it from this workspace only.'
+              : 'Projects belong to one workspace at a time. Unchecking a project leaves it unassigned rather than deleting it.'}
           </div>
 
           {allProjects.length === 0 ? (
@@ -149,6 +160,7 @@ export function AddProjectsModal({
                 <div className={styles.list} data-testid="add-projects-list">
                   {visibleProjects.map((p) => {
                     const origin = originByProjectId.get(p.id);
+                    const others = othersByProjectId.get(p.id) ?? [];
                     const here = initiallyHere.has(p.id);
                     return (
                       <label
@@ -167,7 +179,11 @@ export function AddProjectsModal({
                         />
                         <span className={styles.projectKey} data-testid="add-projects-key">{p.shortName}</span>
                         <span className={styles.projectName}>{p.name}</span>
-                        {here ? (
+                        {shared && (here || others.length > 0) ? (
+                          <span className={styles.origin} data-testid="add-projects-origin">
+                            {[...(here ? ['this workspace'] : []), ...others.map((n) => `“${n}”`)].join(', ').replace(/^/, 'in ')}
+                          </span>
+                        ) : here ? (
                           <span className={styles.origin}>in this workspace</span>
                         ) : origin ? (
                           <span className={styles.origin}>in “{origin}”</span>

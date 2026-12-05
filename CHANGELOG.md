@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Shared project membership** (VERM-134). A project can now be in several workspaces at once,
+  each with its own board settings and Runway. Turn it on in **Settings → Workspace storage**
+  (per-workspace storage only); it backs up every workspace article and the storage marker first,
+  and checks the backup reads back. Then **Add projects** adds a project to the workspace and keeps
+  it in its others, unchecking removes it from that workspace only, and right-clicking a project
+  in the rail lists the workspaces holding it, to add it to or remove it from each. Older
+  Vermilian versions, on any computer, keep reading the configuration but stop saving changes to it
+  until they are upgraded, so they cannot undo a shared membership. Turning it off is refused while
+  any project is in more than one workspace, and names them.
+
 - **Refresh buttons** (VERM-163) in All tasks, the Jira board, and the YouTrack and Jira ticket
   panels. Each reads the tracker again at once. Refreshing a ticket panel also updates the ticket's
   row or card on the board. If the read fails, what was loaded stays on screen with the reason.

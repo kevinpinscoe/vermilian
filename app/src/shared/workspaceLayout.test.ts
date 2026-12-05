@@ -140,3 +140,21 @@ describe('planWorkspaceDelete', () => {
     expect(planWorkspaceDelete(docA.workspaceId, other.workspaceId, mixed, 'folder-new')).toMatchObject({ ok: false });
   });
 });
+
+describe('planLayoutWrites with shared project membership (VERM-134)', () => {
+  // Workspace B gains 0-12, which Workspace A keeps.
+  const shared = layout([docA, { ...docB, folders: [{ id: 'folder-b', name: 'Projects', order: 0, parentId: null, projectIds: ['0-12'] }] }]);
+
+  it('writes only the workspace that gained the project; A keeps it', () => {
+    const plan = planLayoutWrites(shared, layout([docA, docB]), existing, { sharedMembership: true });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes.map((w) => w.edited.workspaceId)).toEqual([docB.workspaceId]);
+    expect(plan.writes[0].edited.folders[0].projectIds).toEqual(['0-12']);
+  });
+
+  it('with shared membership off, a project ending up in two workspaces is refused as before', () => {
+    const plan = planLayoutWrites(shared, layout([docA, docB]), existing);
+    expect(plan.ok).toBe(false);
+  });
+});
