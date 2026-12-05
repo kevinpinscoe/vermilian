@@ -49,10 +49,11 @@ export const IPC = {
   aiCreateTask: 'claude:aiCreateTask',
   standupGenerate: 'standup:generate',
   standupSave: 'standup:save',
-  timerPostWorklog: 'timer:postWorklog',
   timerCheckpoint: 'timer:checkpoint',
   timerClearCheckpoint: 'timer:clearCheckpoint',
-  timerReadCheckpoint: 'timer:readCheckpoint',
+  timerStopAndLog: 'timer:stopAndLog',
+  timerRecover: 'timer:recover',
+  timerResolveUncertain: 'timer:resolveUncertain',
   timerSetQuitProtection: 'timer:setQuitProtection',
   timerProceedQuit: 'timer:proceedQuit',
   // Quitting with unsaved changes (VERM-123, shared/quitGuard.ts).
@@ -848,17 +849,6 @@ export interface StandupSaveResult {
   error?: string;
 }
 
-export interface PostWorklogArgs {
-  issueId: string;
-  minutes: number;
-  worklogType: string;
-}
-
-export interface PostWorklogResult {
-  ok: boolean;
-  error?: string;
-}
-
 export interface TimerCheckpointData {
   issueId: string;
   issueReadableId: string;
@@ -867,6 +857,35 @@ export interface TimerCheckpointData {
   checkpointWorkMs: number;
   startedAt: number;
 }
+
+// Timer stop and recovery (VERM-168): the main process logs each timer's time
+// at most once and puts any time whose fate is unknown to the user.
+export interface UncertainWorklog {
+  id: string;
+  issueId: string;
+  issueReadableId: string;
+  summary: string;
+  minutes: number;
+  /** no-answer: sent, but the answer was lost. interrupted: Vermilian stopped while logging. */
+  reason: 'no-answer' | 'interrupted';
+}
+
+export type TimerStopResult =
+  | { status: 'logged'; minutes: number }
+  | { status: 'refused'; error: string }
+  | { status: 'uncertain'; error: string; entry: UncertainWorklog };
+
+export interface TimerRecoveryReport {
+  logged: Array<{ issueReadableId: string; minutes: number }>;
+  refused: Array<{ issueReadableId: string; minutes: number; error: string }>;
+  uncertain: UncertainWorklog[];
+}
+
+export type UncertainWorklogAction = 'log' | 'discard' | 'later';
+
+export type UncertainWorklogResult =
+  | { status: 'logged' | 'discarded' | 'deferred' | 'gone' }
+  | { status: 'refused' | 'uncertain' | 'error'; error: string };
 
 // Re-export types the renderer needs from shared/workspace so it can import
 // them from a single place (avoids renderer importing from shared/workspace directly).
@@ -924,10 +943,13 @@ export interface VermilianAPI {
   aiCreateTask(args: AiCreateTaskArgs): Promise<AiCreateTaskResult>;
   standupGenerate(args: StandupGenerateArgs): Promise<StandupGenerateResult>;
   standupSave(args: StandupSaveArgs): Promise<StandupSaveResult>;
-  timerPostWorklog(args: PostWorklogArgs): Promise<PostWorklogResult>;
   timerCheckpoint(data: TimerCheckpointData): Promise<void>;
   timerClearCheckpoint(): Promise<void>;
-  timerReadCheckpoint(): Promise<TimerCheckpointData | null>;
+  /** Stop & log (VERM-168): posts the timer's time at most once. */
+  timerStopAndLog(data: TimerCheckpointData, minutes: number): Promise<TimerStopResult>;
+  /** Recovery runs once per app run; later calls return only the open questions. */
+  timerRecover(): Promise<TimerRecoveryReport>;
+  timerResolveUncertain(id: string, action: UncertainWorklogAction): Promise<UncertainWorklogResult>;
   timerSetQuitProtection(active: boolean): Promise<void>;
   timerProceedQuit(): Promise<void>;
   onQuitRequested(callback: () => void): void;
@@ -1062,6 +1084,8 @@ export interface VermilianAPI {
   // this outside it rejects. Optional because it carries no production
   // behavior of its own.
   debugGetPostedComments?(): Promise<Array<{ issueId: string; text: string }>>;
+  /** e2e only (VERM-168): every worklog the fake YouTrack accepted. */
+  debugGetPostedWorklogs?(): Promise<Array<{ issueId: string; minutes: number; worklogType: string }>>;
   // e2e-only (VERM-106): every process launch and desktop open/URL call the main process made —
   // kind, program basename and a SHA-256 of the command, never its text — and how many ticket reads
   // the fake accepted with the token VERMILIAN_E2E_YT_REQUIRE_TOKEN names.

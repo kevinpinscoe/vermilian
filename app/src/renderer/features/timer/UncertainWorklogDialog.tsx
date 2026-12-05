@@ -1,0 +1,94 @@
+import React, { useState } from 'react';
+import { AttentionBox, Button, Modal, ModalBasicLayout, ModalContent, ModalHeader } from '@vibe/core';
+import type { UncertainWorklog, UncertainWorklogAction } from '../../../shared/ipc';
+import modalLayout from '../../components/ModalLayout.module.css';
+import styles from './UncertainWorklogDialog.module.css';
+
+// VERM-168: time Vermilian sent to YouTrack without learning whether it was
+// logged. It is never re-posted on its own: the user checks YouTrack and says.
+// "Decide later" keeps it and asks again the next time Vermilian starts.
+export function UncertainWorklogDialog({ entry, onDone }: { entry: UncertainWorklog; onDone: (id: string) => void }) {
+  const [busy, setBusy] = useState<UncertainWorklogAction | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const why =
+    entry.reason === 'no-answer'
+      ? 'Vermilian sent this time to YouTrack, but the connection dropped before YouTrack answered.'
+      : 'Vermilian closed while it was logging this time, before YouTrack confirmed it.';
+
+  async function act(action: UncertainWorklogAction) {
+    setBusy(action);
+    setError(null);
+    const r = await window.vermilian.timerResolveUncertain(entry.id, action);
+    setBusy(null);
+    if (!('error' in r)) {
+      onDone(entry.id);
+      return;
+    }
+    setError(
+      r.status === 'uncertain'
+        ? `YouTrack still did not answer (${r.error}). Check the issue's time log before trying again.`
+        : r.error,
+    );
+  }
+
+  return (
+    <Modal
+      id="uncertain-worklog-modal"
+      data-testid="uncertain-worklog-modal"
+      show
+      onClose={() => { if (!busy) void act('later'); }}
+      size="medium"
+    >
+      <ModalBasicLayout className={modalLayout.layout}>
+        <ModalHeader title="Was this time logged?" />
+        <ModalContent>
+          <p data-testid="uncertain-worklog-text">
+            <strong>{entry.minutes} min</strong> on <strong>{entry.issueReadableId}</strong> {entry.summary}
+          </p>
+          <p>
+            {why} It may or may not be in YouTrack, so Vermilian will not send it again on its own. Open{' '}
+            {entry.issueReadableId} in YouTrack, check its time log, then choose.
+          </p>
+          {error && (
+            <AttentionBox
+              className={modalLayout.attention}
+              type="negative"
+              title="Not logged"
+              text={error}
+              data-testid="uncertain-worklog-error"
+            />
+          )}
+          <div className={styles.actions}>
+            <Button
+              data-testid="uncertain-worklog-log"
+              kind="primary"
+              loading={busy === 'log'}
+              disabled={busy !== null}
+              onClick={() => void act('log')}
+            >
+              It is not there: log {entry.minutes} min
+            </Button>
+            <Button
+              data-testid="uncertain-worklog-discard"
+              kind="secondary"
+              loading={busy === 'discard'}
+              disabled={busy !== null}
+              onClick={() => void act('discard')}
+            >
+              It is already logged
+            </Button>
+            <Button
+              data-testid="uncertain-worklog-later"
+              kind="tertiary"
+              disabled={busy !== null}
+              onClick={() => void act('later')}
+            >
+              Decide later
+            </Button>
+          </div>
+        </ModalContent>
+      </ModalBasicLayout>
+    </Modal>
+  );
+}

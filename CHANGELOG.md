@@ -41,6 +41,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Timer time could be logged twice** (VERM-168). Opening and closing Settings while a timer ran
+  (for example during a break) logged the running timer's time as if recovering a crash, and the
+  later Stop logged it again. A failed clean-up after Stop, or a checkpoint save that finished after
+  the clear, could also leave the time to be logged again at the next start. Stop and crash recovery
+  now run in the main process: recovery runs once per start and never for a timer that is still
+  running (in this Vermilian or another one); the checkpoint is marked while a worklog is being
+  sent, so time YouTrack has accepted is never sent again; checkpoint saves finish in order, each
+  through its own temporary file. If YouTrack's answer is lost (the connection drops after
+  sending), Vermilian no longer guesses: **Was this time logged?** asks you to check the issue and
+  choose to log it, mark it already logged, or decide later.
 - **Two intermittent end-to-end test failures on first launch** (VERM-191). On first launch the
   workspace rail shows a default layout before the main process has stored it, so for a moment the
   main process has no layout and no active workspace. Tests treated the project list appearing as

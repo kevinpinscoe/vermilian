@@ -41,8 +41,8 @@ import {
   type AiCreateTaskArgs,
   type StandupGenerateArgs,
   type StandupSaveArgs,
-  type PostWorklogArgs,
   type TimerCheckpointData,
+  type UncertainWorklogAction,
   type GetRecommendationArgs,
   type PostRecommendationAuditArgs,
   type GetWorkspaceJiraIssuesArgs,
@@ -84,11 +84,12 @@ const api: VermilianAPI = {
   aiCreateTask: (args: AiCreateTaskArgs) => ipcRenderer.invoke(IPC.aiCreateTask, args),
   standupGenerate: (args: StandupGenerateArgs) => ipcRenderer.invoke(IPC.standupGenerate, args),
   standupSave: (args: StandupSaveArgs) => ipcRenderer.invoke(IPC.standupSave, args),
-  timerPostWorklog: (args: PostWorklogArgs) => ipcRenderer.invoke(IPC.timerPostWorklog, args),
   timerCheckpoint: (data: TimerCheckpointData) => ipcRenderer.invoke(IPC.timerCheckpoint, data),
   timerClearCheckpoint: () => ipcRenderer.invoke(IPC.timerClearCheckpoint),
-  timerReadCheckpoint: (): Promise<TimerCheckpointData | null> =>
-    ipcRenderer.invoke(IPC.timerReadCheckpoint),
+  timerStopAndLog: (data: TimerCheckpointData, minutes: number) => ipcRenderer.invoke(IPC.timerStopAndLog, data, minutes),
+  timerRecover: () => ipcRenderer.invoke(IPC.timerRecover),
+  timerResolveUncertain: (id: string, action: UncertainWorklogAction) =>
+    ipcRenderer.invoke(IPC.timerResolveUncertain, id, action),
   timerSetQuitProtection: (active: boolean) =>
     ipcRenderer.invoke(IPC.timerSetQuitProtection, active),
   timerProceedQuit: () => ipcRenderer.invoke(IPC.timerProceedQuit),
@@ -173,6 +174,7 @@ const api: VermilianAPI = {
     ipcRenderer.invoke(IPC.postRecommendationAudit, args),
   dailyReviewGet: (args: DailyReviewGetArgs) => ipcRenderer.invoke(IPC.dailyReviewGet, args),
   debugGetPostedComments: () => ipcRenderer.invoke('e2e:getPostedComments'),
+  debugGetPostedWorklogs: () => ipcRenderer.invoke('e2e:getPostedWorklogs'),
   // VERM-106: only in an e2e build; a release package has neither method.
   ...(__VERMILIAN_E2E_BUILD__
     ? {

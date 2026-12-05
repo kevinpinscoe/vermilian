@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { standupAvailability } from '../shared/standup';
 import { useWorkspaceAi } from './features/workspace-nav/useWorkspaceAi';
 import { Text, Button, Tooltip, IconButton, AttentionBox } from '@vibe/core';
@@ -14,6 +14,8 @@ import { CreateTaskModal } from './features/create-task/CreateTaskModal';
 import { AiCreateModal } from './features/create-task/AiCreateModal';
 import { StandupModal } from './features/standup/StandupModal';
 import { DailyReviewModal } from './features/daily-review/DailyReviewModal';
+import { UncertainWorklogDialog } from './features/timer/UncertainWorklogDialog';
+import type { UncertainWorklog } from '../shared/ipc';
 import { AboutDialog } from './features/about/AboutDialog';
 import { JiraListModal } from './features/jira-list/JiraListModal';
 import { FocusOverlay } from './features/timer/FocusOverlay';
@@ -252,7 +254,8 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   const [crossBoardMoving, setCrossBoardMoving] = useState(false);
   const [standupWindow, setStandupWindow] = useState<StandupWindow>('48h');
 
-  const recoveryAttempted = useRef(false);
+  // Time whose logging Vermilian cannot confirm, put to the user (VERM-168).
+  const [uncertain, setUncertain] = useState<UncertainWorklog[]>([]);
 
   // Queries
   const config = useQuery({
@@ -295,30 +298,29 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
     }
   }, [config.data]);
 
-  // ─── Recovery: auto-log checkpoint from previous crashed session ────────────
+  // ─── Recovery: time a previous run left behind (VERM-168) ───────────────────
+  // The main process recovers at most once per run, so this view mounting again
+  // (Settings replaces it) logs nothing; it only gets the questions still open.
   useEffect(() => {
-    if (recoveryAttempted.current) return;
-    recoveryAttempted.current = true;
-
+    let cancelled = false;
     void (async () => {
-      const saved = await window.vermilian.timerReadCheckpoint();
-      if (!saved || saved.checkpointWorkMs < 60_000) return;
-
-      const minutes = Math.round(saved.checkpointWorkMs / 60_000);
-      const result = await window.vermilian.timerPostWorklog({
-        issueId: saved.issueId,
-        minutes,
-        worklogType: saved.worklogType,
-      });
-
-      if (result.ok) {
-        await window.vermilian.timerClearCheckpoint();
-        showToast('positive', `Logged ${minutes} min for '${saved.issueReadableId}' from your previous session.`, 6000);
-      } else {
-        showToast('negative', `Could not auto-log previous session: ${result.error ?? 'unknown error'}. Open Settings to retry.`, 8000);
+      const report = await window.vermilian.timerRecover();
+      if (cancelled) return;
+      for (const r of report.logged) {
+        showToast('positive', `Logged ${r.minutes} min for '${r.issueReadableId}' from your previous session.`, 6000);
       }
+      for (const r of report.refused) {
+        showToast(
+          'negative',
+          `Could not log ${r.minutes} min for '${r.issueReadableId}' from your previous session: ${r.error}. Vermilian will try again next time it starts.`,
+          8000,
+        );
+      }
+      setUncertain(report.uncertain);
     })();
-  
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // ─── Quit-protection IPC listener ──────────────────────────────────────────
@@ -373,7 +375,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
       worklogType: timer.worklogType,
       checkpointWorkMs: getTotalWorkMs(timer),
       startedAt: timer.startedAt,
-    });
+    }).catch(() => undefined); // a failed save is retried by the next tick
   }
 
   // ─── Stop and log (shared across all stop paths) ────────────────────────────
@@ -382,18 +384,31 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   async function stopAndLogResult(): Promise<boolean> {
     if (!timer) return true;
     const minutes = Math.max(1, Math.round(getTotalWorkMs(timer) / 60_000));
-    const result = await window.vermilian.timerPostWorklog({
-      issueId: timer.issueId,
+    // The main process posts once, marking the checkpoint while the post is in
+    // flight, so a crash or a failed clear can never log this time again (VERM-168).
+    const result = await window.vermilian.timerStopAndLog(
+      {
+        issueId: timer.issueId,
+        issueReadableId: timer.issueReadableId,
+        summary: timer.summary,
+        worklogType: timer.worklogType,
+        checkpointWorkMs: getTotalWorkMs(timer),
+        startedAt: timer.startedAt,
+      },
       minutes,
-      worklogType: timer.worklogType,
-    });
-    if (result.ok) {
-      await window.vermilian.timerClearCheckpoint();
+    );
+    if (result.status === 'logged') {
       clearTimer();
       showToast('positive', `Logged ${minutes} min to '${timer.issueReadableId}'.`, 4000);
       return true;
     }
-    showToast('negative', `Failed to log worklog: ${result.error ?? 'unknown'}`, 5000);
+    if (result.status === 'uncertain') {
+      // The timer has ended; its time is kept until the user says what to do.
+      clearTimer();
+      setUncertain((u) => [...u.filter((x) => x.id !== result.entry.id), result.entry]);
+      return true;
+    }
+    showToast('negative', `Failed to log worklog: ${result.error}`, 5000);
     return false;
   }
 
@@ -792,6 +807,12 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
         />
       )}
       {showAbout && <AboutDialog onClose={() => setShowAbout(false)} />}
+      {uncertain.length > 0 && (
+        <UncertainWorklogDialog
+          entry={uncertain[0]}
+          onDone={(id) => setUncertain((u) => u.filter((x) => x.id !== id))}
+        />
+      )}
       {showDailyReview && (
         <DailyReviewModal
           onClose={() => setShowDailyReview(false)}

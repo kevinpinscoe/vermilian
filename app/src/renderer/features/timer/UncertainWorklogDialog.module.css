@@ -1,0 +1,8 @@
+/* VERM-168: "Was this time logged?" */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 16px;
+}

@@ -624,11 +624,21 @@ export async function postWorklog(
   // endpoint rejects a name-only { name } reference: "YouTrack is unable to
   // locate an WorkItemType-type entity unless its ID is also provided." Resolve
   // the configured type name to its id first.
-  const types = await request<WorkItemType[]>(
-    url,
-    token,
-    '/api/admin/timeTrackingSettings/workItemTypes?fields=id,name',
-  );
+  //
+  // A failure here happens before the worklog is sent, so the caller knows
+  // nothing was logged (VERM-168): it is marked notSent, never mistaken for a
+  // lost answer to the POST below.
+  let types: WorkItemType[];
+  try {
+    types = await request<WorkItemType[]>(
+      url,
+      token,
+      '/api/admin/timeTrackingSettings/workItemTypes?fields=id,name',
+    );
+  } catch (e) {
+    const err = e as { status?: number; message?: string };
+    throw { status: err.status, message: err.message ?? 'Could not read the work item types.', notSent: true };
+  }
   const type = types.find((t) => t.name === worklogType);
 
   await request<unknown>(
