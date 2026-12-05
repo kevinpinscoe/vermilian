@@ -16,12 +16,16 @@ import {
   storageStatus,
   type ActivationDeps,
   type StorageActivationClient,
+  enableSharedMembership,
+  disableSharedMembership,
+  type SharedMembershipResult,
 } from './services/storageActivation';
 import {
   type ActivationResult,
   type RollbackResult,
   type StorageGuard,
   type StorageStatusView,
+  sharedMembershipOn,
 } from '../shared/storageActivation';
 import { planLayoutWrites, planWorkspaceDelete } from '../shared/workspaceLayout';
 import { e2eFakeCredentialAllowed } from '../shared/e2eFakeCredentials';
@@ -2049,6 +2053,7 @@ export function registerIpc(): void {
       activatedAt: marker.status === 'ok' ? marker.marker.activatedAt : null,
       guard: status?.guard ?? { allowed: false, reason: 'not-configured', message: 'Connect YouTrack first — configuration is stored there.' },
       legacyChangedSinceActivation: status?.legacyChangedSinceActivation ?? null,
+      sharedMembership: status ? sharedMembershipOn(status.marker) : false,
     };
   });
 
@@ -2095,6 +2100,22 @@ export function registerIpc(): void {
     return r;
   });
 
+  // Shared project membership on or off (VERM-134): the marker's schema, after a
+  // verified backup. Queued with the configuration writes, so no layout save
+  // is planned under one schema and written under the other.
+  async function setSharedMembership(raw: unknown, on: boolean): Promise<SharedMembershipResult> {
+    const args = (typeof raw === 'object' && raw !== null ? raw : {}) as { confirmed?: unknown };
+    const cfg = await readConfig();
+    const client = await storageClient();
+    if (!client) return { ok: false, reason: 'marker-unverified', message: NOT_CONFIGURED_WS.message };
+    const run = on ? enableSharedMembership : disableSharedMembership;
+    const r = await queued(() => run(activationDeps(client, cfg.youtrackUrl), { confirmed: args.confirmed === true }));
+    if (r.ok) notifyStorageChanged();
+    return r;
+  }
+  ipcMain.handle(IPC.enableSharedMembership, (_e, raw: unknown) => setSharedMembership(raw, true));
+  ipcMain.handle(IPC.disableSharedMembership, (_e, raw: unknown) => setSharedMembership(raw, false));
+
   // ─── Per-workspace configuration writes (VERM-53, decision 3) ───────────────
   // Workspaces, folders, projects, board settings and dismissals go to the
   // workspace's own article through the merge-and-verify write
@@ -2111,28 +2132,34 @@ export function registerIpc(): void {
     return next;
   }
 
+  // `guard` is the authorization this write was allowed under: it says, from
+  // the same fresh marker read, whether shared membership is on (VERM-134).
   function guardedWorkspaceWrite(
-    run: (client: WorkspaceArticleClient) => Promise<WorkspaceWrite>,
+    run: (client: WorkspaceArticleClient, guard: StorageGuard) => Promise<WorkspaceWrite>,
   ): Promise<WorkspaceWrite> {
     return queued(() => guardedWorkspaceWriteNow(run));
   }
 
   async function guardedWorkspaceWriteNow(
-    run: (client: WorkspaceArticleClient) => Promise<WorkspaceWrite>,
+    run: (client: WorkspaceArticleClient, guard: StorageGuard) => Promise<WorkspaceWrite>,
   ): Promise<WorkspaceWrite> {
     const guard = await storageGuard('per-workspace');
     if (!guard.allowed) return { ok: false, error: guard.message };
     const client = await workspaceArticleClient();
     if (!client) return { ok: false, error: NOT_CONFIGURED_WS.message };
-    return run(client);
+    return run(client, guard);
   }
 
   /** Apply `edit` to the active workspace's article. */
   async function editActiveWorkspace(
     edit: (doc: WorkspaceDocument) => WorkspaceDocument | string | { base: WorkspaceDocument; edited: WorkspaceDocument },
+    // The workspace the edit was made in, when the caller knows it (VERM-134):
+    // a switch between the edit and this write then cannot send it to another
+    // workspace that holds the same project.
+    workspaceId?: unknown,
   ): Promise<WorkspaceWrite> {
     return guardedWorkspaceWrite(async (client) => {
-      const activeId = (await activeWorkspaceContext()).workspaceId;
+      const activeId = typeof workspaceId === 'string' && workspaceId ? workspaceId : (await activeWorkspaceContext()).workspaceId;
       if (!activeId) return { ok: false, error: NO_WORKSPACE_MESSAGE };
       const read = await workspaceArticles.readWorkspaceArticle(client, activeId);
       if (!read.ok) return { ok: false, error: read.message };
@@ -2149,11 +2176,11 @@ export function registerIpc(): void {
   async function savePerWorkspaceLayout(config: VermilianConfig, base: VermilianConfig | null): Promise<WorkspaceWrite> {
     if (!Array.isArray(base?.workspaces)) return { ok: false, error: 'The change did not say which layout it was made from. Nothing was saved.' };
     const from = base;
-    return guardedWorkspaceWrite(async (client) => {
+    return guardedWorkspaceWrite(async (client, guard) => {
       const listed = await workspaceArticles.listWorkspaceArticles(client);
       if (!listed.ok) return { ok: false, error: listed.message };
       const existing = new Map(listed.workspaces.map((e) => [e.workspaceId, e]));
-      const plan = planLayoutWrites(config, from, existing);
+      const plan = planLayoutWrites(config, from, existing, { sharedMembership: guard.sharedMembership === true });
       if (!plan.ok) return { ok: false, error: plan.error };
       let written = 0;
       for (const w of plan.writes) {
@@ -2561,10 +2588,12 @@ export function registerIpc(): void {
 
   // ─── Board configuration ────────────────────────────────────────────────────
 
-  ipcMain.handle(IPC.getBoardConfig, async (_e, projectId: string): Promise<BoardConfig> => {
+  ipcMain.handle(IPC.getBoardConfig, async (_e, projectId: string, workspaceId?: unknown): Promise<BoardConfig> => {
     if (workspaceStorageMode() === 'per-workspace') {
-      // The active workspace's own board settings (VERM-53).
-      const doc = await perWorkspaceDocument((await activeWorkspaceContext()).workspaceId);
+      // The workspace's own board settings (VERM-53): the one the board shows
+      // when the renderer names it (VERM-134), else the active one.
+      const wsId = typeof workspaceId === 'string' && workspaceId ? workspaceId : (await activeWorkspaceContext()).workspaceId;
+      const doc = await perWorkspaceDocument(wsId);
       return doc?.boards[projectId] ?? defaultBoardConfig(projectId);
     }
     // Ensure Article is loaded (no-op if already cached).
@@ -2576,7 +2605,7 @@ export function registerIpc(): void {
     return articleConfig.getBoardConfig(projectId);
   });
 
-  ipcMain.handle(IPC.saveBoardConfig, async (_e, config: BoardConfig, base: BoardConfig): Promise<{ ok: boolean; error?: string }> => {
+  ipcMain.handle(IPC.saveBoardConfig, async (_e, config: BoardConfig, base: BoardConfig, workspaceId?: unknown): Promise<{ ok: boolean; error?: string }> => {
     if (workspaceStorageMode() === 'per-workspace') {
       const r = await editActiveWorkspace((doc) => {
         if (!workspaceProjectIds(doc).includes(config.boardId)) {
@@ -2586,7 +2615,7 @@ export function registerIpc(): void {
         if (typeof base !== 'object' || base === null) return 'The change did not say which board settings it was made from. Nothing was saved.';
         const plan = planBoardSave(doc, base, config);
         return plan.ok ? { base: plan.base, edited: plan.edited } : plan.error;
-      });
+      }, workspaceId);
       if (!r.ok) notifySyncStatus({ kind: 'storage-blocked', message: r.error });
       return r;
     }
@@ -3135,13 +3164,13 @@ export function registerIpc(): void {
     if (cfg.youtrackUrl && token) articleConfig.scheduleSave(cfg.youtrackUrl, token);
   });
 
-  ipcMain.handle(IPC.resetBoardConfig, async (_e, projectId: string): Promise<void> => {
+  ipcMain.handle(IPC.resetBoardConfig, async (_e, projectId: string, workspaceId?: unknown): Promise<void> => {
     if (workspaceStorageMode() === 'per-workspace') {
       const r = await editActiveWorkspace((doc) => {
         const boards = { ...doc.boards };
         delete boards[projectId];
         return { ...doc, boards };
-      });
+      }, workspaceId);
       if (!r.ok) notifySyncStatus({ kind: 'storage-blocked', message: r.error });
       return;
     }

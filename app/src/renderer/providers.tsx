@@ -38,6 +38,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     window.vermilian.onConfigSynced(() => {
       void queryClient.invalidateQueries({ queryKey: ['workspace', 'config'] });
+      void queryClient.invalidateQueries({ queryKey: ['workspace', 'storage-status'] });
       void queryClient.invalidateQueries({ queryKey: ['board-config'] });
     });
   }, []);

@@ -17,7 +17,7 @@ import type {
 } from './workspaceArticle';
 import type { CreateFieldOptions } from './createFieldOptions';
 import type { ProjectFieldValues } from './projectFieldValues';
-import type { ActivationResult, RollbackResult, StorageStatusView } from './storageActivation';
+import type { ActivationResult, RollbackResult, SharedMembershipResult, StorageStatusView } from './storageActivation';
 import type { WorkspaceMigrationOptions, WorkspaceMigrationResult } from './workspaceMigration';
 import type {
   CredentialFailure,
@@ -119,6 +119,8 @@ export const IPC = {
   getStorageStatus: 'workspaceStorage:status',
   activateWorkspaceStorage: 'workspaceStorage:activate',
   returnToLegacyStorage: 'workspaceStorage:returnToLegacy',
+  enableSharedMembership: 'workspaceStorage:enableSharedMembership',
+  disableSharedMembership: 'workspaceStorage:disableSharedMembership',
   // Per-reference credentials (VERM-45, shared/credentialRefs.ts). Status,
   // configuration and saving only: a resolved credential never crosses IPC,
   // and nothing here touches the legacy YouTrack/Claude/Jira settings.
@@ -989,13 +991,16 @@ export interface VermilianAPI {
   // Fires when the config-sync lifecycle changes state (write failure, recovery,
   // a concurrent edit from another machine, or an incompatible config version).
   onSyncStatus(callback: (status: ConfigSyncStatus) => void): void;
-  getBoardConfig(projectId: string): Promise<import('./boardConfig').BoardConfig>;
+  // `workspaceId`: the workspace the board belongs to (VERM-134). Board
+  // settings are per workspace, and a shared project has one set in each.
+  getBoardConfig(projectId: string, workspaceId?: string): Promise<import('./boardConfig').BoardConfig>;
   /** `base` is the settings the edit was made from; only the change is written (VERM-151). */
   saveBoardConfig(
     config: import('./boardConfig').BoardConfig,
     base: import('./boardConfig').BoardConfig,
+    workspaceId?: string,
   ): Promise<{ ok: boolean; error?: string }>;
-  resetBoardConfig(projectId: string): Promise<void>;
+  resetBoardConfig(projectId: string, workspaceId?: string): Promise<void>;
   // Priority Desk "Not this week" dismissals (VERM-6) — persisted in the
   // _vermilian-config Article's `dismissals` map, same pattern as board config.
   getDismissals(): Promise<import('./boardConfig').Dismissals>;
@@ -1159,6 +1164,9 @@ export interface VermilianAPI {
   getStorageStatus(): Promise<StorageStatusView>;
   activateWorkspaceStorage(args: { confirmed: boolean; jiraWorkspaceName?: string | null }): Promise<ActivationResult>;
   returnToLegacyStorage(args: { confirmed: boolean }): Promise<RollbackResult>;
+  /** Shared project membership on or off (VERM-134); both need confirmed: true. */
+  enableSharedMembership(args: { confirmed: boolean }): Promise<SharedMembershipResult>;
+  disableSharedMembership(args: { confirmed: boolean }): Promise<SharedMembershipResult>;
   // e2e-only hooks: an older Vermilian rewrites _vermilian-config.
   debugWriteConfigArticle?(content: string): Promise<boolean>;
   debugFailConfigWrites?(n: number): Promise<void>;
