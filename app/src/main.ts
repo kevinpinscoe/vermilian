@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import started from 'electron-squirrel-startup';
-import { createWindow, registerQuitProtection } from './main/window';
+import { createWindow, registerQuitProtection, registerTerminationSignals } from './main/window';
 import { registerIpc } from './main/ipc';
 import { windowCloseQuits } from './main/windowClose';
 import { ensureSettingsBackup } from './main/services/config';
@@ -47,6 +47,7 @@ if (started) {
     if (process.env.VERMILIAN_E2E !== '1') void encryptPlaintextSecrets().catch(() => {});
     void ensureSettingsBackup();
     registerQuitProtection();
+    registerTerminationSignals();
     createWindow();
   });
 

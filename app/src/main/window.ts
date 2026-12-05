@@ -8,6 +8,8 @@ import { windowCloseQuits } from './windowClose';
 import * as articleConfig from './services/articleConfig';
 import { readConfig } from './services/config';
 import { workspaceStorageMode } from './services/activeWorkspace';
+import { timerStore } from './services/timerCheckpoint';
+import { createSignalTerminator } from './signalTerminate';
 
 export function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -210,3 +212,28 @@ function flushStep(): void {
     }
   });
 }
+
+// ─── Termination signals (VERM-204) ──────────────────────────────────────────
+// SIGTERM, SIGINT and SIGHUP come from the system or a terminal (logout, kill,
+// a closed terminal), not from someone at the window, so they never wait on a
+// question asked there. Electron would otherwise turn them into an ordinary
+// quit, which asks about a running timer or unsaved changes and waits: with
+// the window out of sight the process could then only be killed.
+//
+// Recorded time is kept: the running timer's checkpoint (written every 5 s)
+// stays on disk and the next start logs it once, as after a crash; nothing is
+// posted here. Pending automatic writes and queued checkpoint operations get a
+// bounded chance to finish first. Unsaved editor input is lost, as with any
+// exit the user was not asked about.
+
+export function registerTerminationSignals(): void {
+  const terminate = createSignalTerminator();
+  const onSignal = () => void terminate({
+    markFinal: () => { finalPass = true; },
+    settle: () => Promise.allSettled([flushPendingWrites(), timerStore().idle()]),
+    quit: () => app.quit(),
+    exit: (code) => app.exit(code),
+  });
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, onSignal);
+}
+

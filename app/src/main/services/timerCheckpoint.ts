@@ -139,6 +139,11 @@ export class TimerCheckpointStore {
     this.poster = post;
   }
 
+  /** Resolves once every operation queued so far has finished (VERM-204: exit on a signal). */
+  idle(): Promise<void> {
+    return this.run(async () => undefined);
+  }
+
   /** Run `fn` after every earlier operation, whether that succeeded or not. */
   private run<T>(fn: () => Promise<T>): Promise<T> {
     const p = this.queue.then(fn, fn);
