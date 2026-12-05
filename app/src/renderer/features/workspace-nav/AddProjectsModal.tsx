@@ -18,6 +18,8 @@ interface AddProjectsModalProps {
   onSave: (config: VermilianConfig, base: VermilianConfig) => Promise<void>;
   /** Shared project membership is on (VERM-134): checking a project adds it here and moves nothing. */
   shared?: boolean;
+  // Shared membership is off but could be turned on in Settings (VERM-134).
+  sharedAvailable?: boolean;
 }
 
 /**
@@ -42,7 +44,7 @@ interface AddProjectsModalProps {
  * its new name without a Force resync.
  */
 export function AddProjectsModal({
-  config, workspaceId, workspaceName, allProjects, onClose, onSave, shared = false,
+  config, workspaceId, workspaceName, allProjects, onClose, onSave, shared = false, sharedAvailable = false,
 }: AddProjectsModalProps) {
   // Where each project lives right now, so a row can show "in <workspace>".
   // Other workspaces only, on this workspace's own tracker.
@@ -203,6 +205,12 @@ export function AddProjectsModal({
               {movingFromElsewhere.length === 1
                 ? `“${movingFromElsewhere[0].name}” will move out of “${originByProjectId.get(movingFromElsewhere[0].id)}”.`
                 : `${movingFromElsewhere.length} projects will move out of their current workspace.`}
+              {sharedAvailable && (
+                <div data-testid="add-projects-shared-hint">
+                  To keep a project in more than one workspace, turn on Shared project membership in
+                  Settings → Workspace storage.
+                </div>
+              )}
             </div>
           )}
 

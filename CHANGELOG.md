@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Vermilian versions, on any computer, keep reading the configuration but stop saving changes to it
   until they are upgraded, so they cannot undo a shared membership. Turning it off is refused while
   any project is in more than one workspace, and names them.
+  While it is off, the move warning in **Add projects** points to the setting.
 
 - **Refresh buttons** (VERM-163) in All tasks, the Jira board, and the YouTrack and Jira ticket
   panels. Each reads the tracker again at once. Refreshing a ticket panel also updates the ticket's

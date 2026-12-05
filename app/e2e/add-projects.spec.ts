@@ -60,6 +60,8 @@ test.describe('Add projects to a workspace', () => {
 
     // Moving out of another workspace is called out before saving.
     await expect(page.locator('[data-testid="add-projects-move-notice"]')).toBeVisible();
+    // Legacy storage cannot share projects, so the Settings hint is not offered.
+    await expect(page.locator('[data-testid="add-projects-shared-hint"]')).toHaveCount(0);
     await page.locator('[data-testid="add-projects-save"]').click();
 
     // They now appear in "Kevin"...

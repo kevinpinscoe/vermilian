@@ -64,6 +64,17 @@ test.describe('Shared project membership', () => {
     expect(server.marker().schema).toBe(1);
     const before = { [WS1]: server.updated(WS1), [WS2]: server.updated(WS2) };
 
+    // While it is off, Add projects offers a move and points to the setting.
+    await switchTo(page, 'Two');
+    await page.locator('[data-testid="add-projects-btn"]').click();
+    await page.locator('[data-testid="add-projects-row"][data-project-key="ALP"] input[type="checkbox"]').check();
+    await expect(page.getByTestId('add-projects-move-notice')).toBeVisible();
+    await expect(page.getByTestId('add-projects-shared-hint')).toContainText('Settings → Workspace storage');
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.locator('#add-projects-modal')).toHaveCount(0);
+    expect(server.writes).toEqual([]);
+    await switchTo(page, 'One');
+
     // Turn it on in Settings, with confirmation.
     await page.locator('[data-testid="topbar-settings-btn"]').click();
     const section = page.getByTestId('storage-section');

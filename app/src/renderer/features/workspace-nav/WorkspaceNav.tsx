@@ -17,7 +17,7 @@ import {
 } from '../../../shared/workspace';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useBoardDragStore } from '../../stores/boardDrag';
-import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useSharedMembership, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY, SAVE_WORKSPACE_CONFIG_KEY } from './api';
+import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useSharedMembership, useSharedMembershipAvailable, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY, SAVE_WORKSPACE_CONFIG_KEY } from './api';
 import { workspaceReady } from './readiness';
 import { useConfig } from '../settings/api';
 import type { WorkspaceStorageMode } from '../../../shared/activeWorkspace';
@@ -798,6 +798,7 @@ export function WorkspaceNav({
   const activeContext = useActiveWorkspace();
   const saveConfig = useSaveWorkspaceConfig();
   const sharedMembership = useSharedMembership();
+  const sharedMembershipAvailable = useSharedMembershipAvailable();
   const unsavedDefault = useUnsavedDefault();
   const appConfig = useConfig();
   const queryClient = useQueryClient();
@@ -1449,6 +1450,7 @@ export function WorkspaceNav({
           workspaceName={activeWorkspace.name}
           allProjects={allProjects}
           shared={sharedMembership}
+          sharedAvailable={!sharedMembership && sharedMembershipAvailable}
           onClose={() => setShowAddProjects(false)}
           onSave={async (updated, from) => {
             // Awaited, so the picker stays open with its ticks if this fails (VERM-123).

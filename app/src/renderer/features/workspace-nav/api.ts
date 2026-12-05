@@ -70,6 +70,17 @@ export function useSharedMembership(): boolean {
   }).data?.sharedMembership === true;
 }
 
+// Whether shared membership could be turned on here: the same condition under
+// which Settings → Workspace storage offers the switch.
+export function useSharedMembershipAvailable(): boolean {
+  const v = useQuery({
+    queryKey: STORAGE_STATUS_QUERY_KEY,
+    queryFn: () => window.vermilian.getStorageStatus(),
+    staleTime: 60 * 1000,
+  }).data;
+  return !!v && v.mode === 'per-workspace' && v.guard.allowed;
+}
+
 export function useWorkspaceConfig() {
   const queryClient = useQueryClient();
   return useQuery<VermilianConfig | null>({
