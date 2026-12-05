@@ -229,6 +229,7 @@ A fake ConTower on an owner-only Unix socket answers from the contract fixtures;
 | Auto phase completion on elapsed (time-based) | 🧪 Unit | `timer.test.ts` (driven by skip in e2e) |
 | Worklog POST to YouTrack | 🚫 Out of harness | real worklog API |
 | Quit protection / forced-exit recovery | 🚫 Out of harness | Electron lifecycle (exercised indirectly in afterEach) |
+| Crash recovery and double logging — Settings with a timer running, genuine crash logged once, lost answer asked not re-posted, log after asking (VERM-168) | ✅ E2E | `timer-recovery.spec.ts` (worklogs counted in the fake across Stop, Settings and relaunch); overlapping saves and clears, failed clean-up after an accepted post, crash after acceptance, refused and lost answers, other running instances, write/rename/read/unlink failures 🧪 `timerCheckpoint.test.ts`, `timerCheckpoint.findings.test.ts` |
 | Active-timer row badge | ✅ E2E | `timer.spec.ts` (▶ badge replaces play button) |
 
 ## standup-report.md

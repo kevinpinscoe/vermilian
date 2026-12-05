@@ -64,9 +64,11 @@ import {
   type StandupGenerateResult,
   type StandupSaveArgs,
   type StandupSaveResult,
-  type PostWorklogArgs,
-  type PostWorklogResult,
   type TimerCheckpointData,
+  type TimerRecoveryReport,
+  type TimerStopResult,
+  type UncertainWorklogAction,
+  type UncertainWorklogResult,
   type GetRecommendationArgs,
   type GetRecommendationResult,
   type PostRecommendationAuditArgs,
@@ -132,6 +134,7 @@ import { IS_E2E } from './e2e';
 import { claude } from './api/claudeClient';
 import * as standupService from './services/standup';
 import * as checkpoint from './services/timerCheckpoint';
+import type { PostOutcome } from './services/timerCheckpoint';
 import * as articleConfig from './services/articleConfig';
 import { getActiveWorkspaceMasterPlan, getMasterPlanState } from './services/masterPlan';
 import type { MasterPlanState } from '../shared/masterPlan';
@@ -305,6 +308,23 @@ export function setWindowChoiceHandler(fn: (choice: QuitChoice) => void): void {
 // under VERMILIAN_E2E.
 function youtrackTracker(url: string, token: string): YouTrackProvider {
   return createYouTrackProvider(youtrack, url, token);
+}
+
+// VERM-168: post a worklog and classify the answer (see classifyWorklogError).
+async function postWorklogClassified(issueId: string, minutes: number, worklogType: string): Promise<PostOutcome> {
+  let yt: Awaited<ReturnType<typeof trackerConnection>>;
+  try {
+    yt = await trackerConnection(await readConfig());
+  } catch (e) {
+    return { kind: 'refused', error: (e as { message?: string })?.message ?? 'No YouTrack connection.' };
+  }
+  if (!yt.ok) return { kind: 'refused', error: yt.error };
+  try {
+    await youtrackTracker(yt.url, yt.token).postWorklog(issueId, minutes, worklogType);
+    return { kind: 'ok' };
+  } catch (e) {
+    return checkpoint.classifyWorklogError(e);
+  }
 }
 
 // Helpers — load credentials via the three-source chain (command → file → safeStorage).
@@ -1402,6 +1422,7 @@ export function registerIpc(): void {
     ipcMain.handle('e2e:getPostedComments', (): Array<{ issueId: string; text: string }> =>
       fakeYouTrackForE2E.getPostedComments(),
     );
+    ipcMain.handle('e2e:getPostedWorklogs', () => fakeYouTrackForE2E.getPostedWorklogsForTests());
     ipcMain.handle('e2e:getWorkspaceArticles', () => fakeYouTrackForE2E.getWorkspaceArticlesForTests());
     ipcMain.handle('e2e:writeWorkspaceArticle', (_e, articleId: string, content: string): boolean =>
       fakeYouTrackForE2E.writeWorkspaceArticleForTests(articleId, content),
@@ -2375,32 +2396,30 @@ export function registerIpc(): void {
     },
   );
 
-  ipcMain.handle(
-    IPC.timerPostWorklog,
-    async (_e, args: PostWorklogArgs): Promise<PostWorklogResult> => {
-      try {
-        const cfg = await readConfig();
-        const yt = await trackerConnection(cfg);
-        if (!yt.ok) return { ok: false, error: yt.error };
-        await youtrackTracker(yt.url, yt.token).postWorklog(args.issueId, args.minutes, args.worklogType);
-        return { ok: true };
-      } catch (e) {
-        const err = e as { message?: string };
-        return { ok: false, error: err.message ?? 'Failed to post worklog.' };
-      }
-    },
-  );
-
   ipcMain.handle(IPC.timerCheckpoint, async (_e, data: TimerCheckpointData): Promise<void> => {
     await checkpoint.writeCheckpoint(data);
   });
 
+  // VERM-168: Stop & log and crash recovery run in the main process, which owns
+  // the checkpoint and outlives every view, so a timer's time is logged at most once.
+  checkpoint.timerStore().setPoster(postWorklogClassified);
+
+  ipcMain.handle(
+    IPC.timerStopAndLog,
+    (_e, data: TimerCheckpointData, minutes: number): Promise<TimerStopResult> =>
+      checkpoint.timerStore().stopAndLog(data, minutes),
+  );
+
+  ipcMain.handle(IPC.timerRecover, (): Promise<TimerRecoveryReport> => checkpoint.timerStore().recover());
+
+  ipcMain.handle(
+    IPC.timerResolveUncertain,
+    (_e, id: string, action: UncertainWorklogAction): Promise<UncertainWorklogResult> =>
+      checkpoint.timerStore().resolveUncertain(id, action),
+  );
+
   ipcMain.handle(IPC.timerClearCheckpoint, async (): Promise<void> => {
     await checkpoint.clearCheckpoint();
-  });
-
-  ipcMain.handle(IPC.timerReadCheckpoint, async (): Promise<TimerCheckpointData | null> => {
-    return checkpoint.readCheckpoint();
   });
 
   ipcMain.handle(IPC.timerSetQuitProtection, (_e, active: boolean): void => {

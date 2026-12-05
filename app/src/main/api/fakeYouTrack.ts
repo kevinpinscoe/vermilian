@@ -527,16 +527,31 @@ export function resetPostedCommentsForTests(): void {
 // VERMILIAN_E2E_WORKLOG_REJECT=<n> makes the first n worklog posts fail the
 // way YouTrack does when time tracking is disabled on the project (finding K2),
 // so the refused-worklog path is testable without a server. Later posts succeed.
+// The refusal carries an HTTP status, like a real YouTrack answer (VERM-168).
 let worklogRejectionsLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_REJECT ?? 0) || 0;
+// VERMILIAN_E2E_WORKLOG_UNKNOWN=<n> (VERM-168): the next n posts are accepted
+// and recorded, then the answer is lost, as when the connection drops after
+// sending. The caller cannot know whether the time was logged.
+let worklogUnknownLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_UNKNOWN ?? 0) || 0;
+// Every accepted worklog, so specs can count what was logged (VERM-168).
+const postedWorklogs: Array<{ issueId: string; minutes: number; worklogType: string }> = [];
 
 export async function postWorklog(
-  _url: string, _token: string, _issueId: string, _minutes: number, _worklogType: string,
+  _url: string, _token: string, issueId: string, minutes: number, worklogType: string,
 ): Promise<void> {
   if (worklogRejectionsLeft > 0) {
     worklogRejectionsLeft -= 1;
-    throw new Error('Time tracking is disabled for this project');
+    throw { status: 400, message: 'Time tracking is disabled for this project' };
   }
-  // otherwise a no-op in the fake
+  postedWorklogs.push({ issueId, minutes, worklogType });
+  if (worklogUnknownLeft > 0) {
+    worklogUnknownLeft -= 1;
+    throw new TypeError('fetch failed');
+  }
+}
+
+export function getPostedWorklogsForTests(): Array<{ issueId: string; minutes: number; worklogType: string }> {
+  return postedWorklogs;
 }
 
 // Each fake project's Status field (VERM-114). The built-in values below

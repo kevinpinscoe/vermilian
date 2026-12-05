@@ -1,40 +1,451 @@
-import fs from 'fs/promises';
-import path from 'path';
+// Timer checkpoint and recovery (VERM-168). The main process owns the file and
+// every decision about logging recovered time, because it lives for the whole
+// run: the renderer's views come and go (Settings replaces the board), and
+// recovery that ran on every mount logged a live timer's time again.
+//
+// Files in userData:
+//   timer-state.json   the running timer's checkpoint, written every 5 s
+//   timer-recovery-<id>[.claimed-<pid>].json
+//                      time from an earlier run still to be logged or decided
+//
+// Rules:
+// - Every file operation runs in one queue, in call order. A save writes its own
+//   temporary file and renames it into place; a failed one cleans up and never
+//   blocks the next.
+// - Before a worklog is sent, the file is marked `posting`. Once YouTrack
+//   accepts it the file is removed (or, if that fails, marked `posted`). So a
+//   crash or a failed clear after the worklog was accepted leaves `posting` or
+//   `posted`, which is never posted again automatically.
+// - A stopped timer's late checkpoints are ignored.
+// - Recovery runs at most once per run, only for files from runs that have
+//   ended: never this run's own checkpoint, nor one another running Vermilian
+//   owns. A plain checkpoint (a genuine crash) is logged once. A `posting` one,
+//   or a post whose answer was lost, is put to the user and never re-posted
+//   silently. A refused post keeps its file for the next start.
+import crypto from 'node:crypto';
+import fsp from 'fs/promises';
+import path from 'node:path';
 import { app } from 'electron';
 
-export interface TimerCheckpointData {
-  issueId: string;
-  issueReadableId: string;
-  summary: string;
-  worklogType: string;
-  checkpointWorkMs: number; // total work ms at time of checkpoint
-  startedAt: number;
+import type {
+  TimerCheckpointData,
+  TimerRecoveryReport as RecoveryReport,
+  TimerStopResult as StopResult,
+  UncertainWorklog,
+  UncertainWorklogAction as UncertainAction,
+  UncertainWorklogResult as ResolveResult,
+} from '../../shared/ipc';
+
+export type { TimerCheckpointData, RecoveryReport, StopResult, UncertainWorklog, UncertainAction, ResolveResult };
+
+type Phase = 'running' | 'posting' | 'posted';
+
+interface StoredCheckpoint extends TimerCheckpointData {
+  v?: 2;
+  phase?: Phase;
+  runId?: string;
+  pid?: number;
+  postId?: string;
+  minutes?: number;
+  /** The post was sent and its answer lost (as opposed to Vermilian stopping mid-post). */
+  lost?: boolean;
 }
 
-function filePath(): string {
-  return path.join(app.getPath('userData'), 'timer-state.json');
+export type PostOutcome =
+  | { kind: 'ok' }
+  | { kind: 'refused'; error: string }
+  | { kind: 'unknown'; error: string };
+
+export type WorklogPoster = (issueId: string, minutes: number, worklogType: string) => Promise<PostOutcome>;
+
+/**
+ * Whether YouTrack's answer to a worklog post is known. An HTTP error answer,
+ * or a failure before the worklog was sent (notSent), is a refusal: nothing was
+ * logged. Anything else (a dropped connection after sending) is unknown: the
+ * time may have been logged, so it is never re-posted silently.
+ */
+export function classifyWorklogError(e: unknown): PostOutcome {
+  const err = e as { status?: unknown; message?: string; notSent?: boolean } | null | undefined;
+  const error = err?.message ?? 'Failed to post worklog.';
+  if (typeof err?.status === 'number' || err?.notSent === true) return { kind: 'refused', error };
+  return { kind: 'unknown', error };
 }
 
-export async function writeCheckpoint(data: TimerCheckpointData): Promise<void> {
-  const p = filePath();
-  const tmp = `${p}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(data), 'utf8');
-  await fs.rename(tmp, p);
-}
+export const MIN_RECOVER_MS = 60_000;
+const LIVE = 'timer-state.json';
+const RECOVERY_RE = /^timer-recovery-([0-9a-f]{8,32})(?:\.claimed-(\d+))?\.json$/;
 
-export async function readCheckpoint(): Promise<TimerCheckpointData | null> {
+const message = (e: unknown) => (e as { message?: string })?.message ?? String(e);
+const code = (e: unknown) => (e as { code?: string })?.code;
+
+function defaultIsAlive(pid: number): boolean {
   try {
-    const raw = await fs.readFile(filePath(), 'utf8');
-    return JSON.parse(raw) as TimerCheckpointData;
-  } catch {
-    return null;
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return code(e) === 'EPERM';
   }
 }
 
-export async function clearCheckpoint(): Promise<void> {
-  try {
-    await fs.unlink(filePath());
-  } catch {
-    // already gone
+function isCheckpoint(v: unknown): v is StoredCheckpoint {
+  const c = v as StoredCheckpoint;
+  return Boolean(c) && typeof c.issueId === 'string' && typeof c.checkpointWorkMs === 'number';
+}
+
+const identity = (d: TimerCheckpointData) => `${d.issueId}|${d.startedAt}`;
+const checkpointOnly = (d: TimerCheckpointData): TimerCheckpointData => ({
+  issueId: d.issueId,
+  issueReadableId: d.issueReadableId,
+  summary: d.summary,
+  worklogType: d.worklogType,
+  checkpointWorkMs: d.checkpointWorkMs,
+  startedAt: d.startedAt,
+});
+
+export interface StoreOptions {
+  dir: () => string;
+  post?: WorklogPoster;
+  runId?: string;
+  pid?: number;
+  isAlive?: (pid: number) => boolean;
+}
+
+interface Pending {
+  entry: UncertainWorklog;
+  file: string;
+  record: StoredCheckpoint;
+  deferred: boolean;
+}
+
+export class TimerCheckpointStore {
+  private queue: Promise<unknown> = Promise.resolve();
+  private tmpCount = 0;
+  private finished = new Set<string>();
+  private recovered = false;
+  private pending = new Map<string, Pending>();
+  private readonly runId: string;
+  private readonly pid: number;
+  private readonly isAlive: (pid: number) => boolean;
+  private poster: WorklogPoster | undefined;
+
+  constructor(private readonly opts: StoreOptions) {
+    this.runId = opts.runId ?? crypto.randomUUID();
+    this.pid = opts.pid ?? process.pid;
+    this.isAlive = opts.isAlive ?? defaultIsAlive;
+    this.poster = opts.post;
   }
+
+  setPoster(post: WorklogPoster): void {
+    this.poster = post;
+  }
+
+  /** Run `fn` after every earlier operation, whether that succeeded or not. */
+  private run<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.queue.then(fn, fn);
+    this.queue = p.catch(() => undefined);
+    return p;
+  }
+
+  private file(name: string): string {
+    return path.join(this.opts.dir(), name);
+  }
+
+  private async atomicWrite(target: string, value: StoredCheckpoint): Promise<void> {
+    this.tmpCount += 1;
+    const tmp = `${target}.${this.pid}.${this.runId.slice(0, 8)}.${this.tmpCount}.tmp`;
+    try {
+      await fsp.writeFile(tmp, JSON.stringify(value), 'utf8');
+      await fsp.rename(tmp, target);
+    } catch (e) {
+      await fsp.unlink(tmp).catch(() => undefined);
+      throw e;
+    }
+  }
+
+  private async readJson(target: string): Promise<StoredCheckpoint | null | 'invalid'> {
+    let raw: string;
+    try {
+      raw = await fsp.readFile(target, 'utf8');
+    } catch (e) {
+      if (code(e) === 'ENOENT') return null;
+      throw e;
+    }
+    try {
+      const v = JSON.parse(raw) as unknown;
+      return isCheckpoint(v) ? v : 'invalid';
+    } catch {
+      return 'invalid';
+    }
+  }
+
+  /** Remove a file; true when it is gone (or never existed). */
+  private async remove(target: string): Promise<boolean> {
+    try {
+      await fsp.unlink(target);
+      return true;
+    } catch (e) {
+      return code(e) === 'ENOENT';
+    }
+  }
+
+  private stamp(d: TimerCheckpointData, extra: Partial<StoredCheckpoint> = {}): StoredCheckpoint {
+    return { ...checkpointOnly(d), v: 2, phase: 'running', runId: this.runId, pid: this.pid, ...extra };
+  }
+
+  private async post(issueId: string, minutes: number, worklogType: string): Promise<PostOutcome> {
+    if (!this.poster) return { kind: 'refused', error: 'Worklog posting is not available.' };
+    try {
+      return await this.poster(issueId, minutes, worklogType);
+    } catch (e) {
+      // A poster that throws has not classified the failure: never assume it was not sent.
+      return { kind: 'unknown', error: message(e) };
+    }
+  }
+
+  /** After YouTrack accepted the worklog: remove the file, or at least mark it posted. */
+  private async settle(target: string, record: StoredCheckpoint): Promise<void> {
+    if (await this.remove(target)) return;
+    await this.atomicWrite(target, { ...record, phase: 'posted' }).catch(() => undefined);
+    // If that failed too the file stays `posting`: the next start asks, never re-posts.
+  }
+
+  // ─── The running timer ──────────────────────────────────────────────────────
+
+  write(data: TimerCheckpointData): Promise<void> {
+    return this.run(async () => {
+      if (this.finished.has(identity(data))) return; // a late tick from a stopped timer
+      await this.atomicWrite(this.file(LIVE), this.stamp(data));
+    });
+  }
+
+  /** Remove the running checkpoint. Rejects when it could not be removed. */
+  clear(): Promise<void> {
+    return this.run(async () => {
+      try {
+        await fsp.unlink(this.file(LIVE));
+      } catch (e) {
+        if (code(e) !== 'ENOENT') throw e;
+      }
+    });
+  }
+
+  read(): Promise<TimerCheckpointData | null> {
+    return this.run(async () => {
+      const v = await this.readJson(this.file(LIVE)).catch(() => null);
+      return v && v !== 'invalid' ? checkpointOnly(v) : null;
+    });
+  }
+
+  /** Stop & log: post the timer's time once, with the file marked while it is in flight. */
+  stopAndLog(data: TimerCheckpointData, minutes: number): Promise<StopResult> {
+    return this.run(async () => {
+      const live = this.file(LIVE);
+      const record = this.stamp(data, { phase: 'posting', postId: crypto.randomUUID(), minutes });
+      try {
+        await this.atomicWrite(live, record);
+      } catch (e) {
+        // Without the mark, a crash after the post would leave a plain checkpoint
+        // that is logged again. Remove the checkpoint instead, or log nothing.
+        if (!(await this.remove(live))) {
+          return { status: 'refused', error: `Could not save the timer state, so nothing was logged: ${message(e)}` };
+        }
+      }
+
+      const outcome = await this.post(data.issueId, minutes, data.worklogType);
+      if (outcome.kind === 'ok') {
+        this.finished.add(identity(data));
+        await this.settle(live, record);
+        return { status: 'logged', minutes };
+      }
+      if (outcome.kind === 'refused') {
+        // Nothing was logged: keep the timer and its checkpoint for a crash.
+        await this.atomicWrite(live, this.stamp(data)).catch(() => undefined);
+        return { status: 'refused', error: outcome.error };
+      }
+      // Unknown answer: the timer ends; its time is put to the user.
+      this.finished.add(identity(data));
+      const id = crypto.randomBytes(8).toString('hex');
+      const file = this.file(`timer-recovery-${id}.claimed-${this.pid}.json`);
+      const lost: StoredCheckpoint = { ...record, lost: true };
+      try {
+        await this.atomicWrite(file, lost);
+        await this.remove(live);
+      } catch {
+        // The `posting` checkpoint (if any) stays as timer-state.json; the next start asks about it.
+      }
+      const entry = this.track(id, file, lost, 'no-answer');
+      return { status: 'uncertain', error: outcome.error, entry };
+    });
+  }
+
+  private track(id: string, file: string, record: StoredCheckpoint, reason: UncertainWorklog['reason']): UncertainWorklog {
+    const entry: UncertainWorklog = {
+      id,
+      issueId: record.issueId,
+      issueReadableId: record.issueReadableId,
+      summary: record.summary,
+      minutes: record.minutes ?? Math.max(1, Math.round(record.checkpointWorkMs / 60_000)),
+      reason,
+    };
+    this.pending.set(id, { entry, file, record, deferred: false });
+    return entry;
+  }
+
+  private visibleUncertain(): UncertainWorklog[] {
+    return [...this.pending.values()].filter((p) => !p.deferred).map((p) => p.entry);
+  }
+
+  // ─── Recovery ───────────────────────────────────────────────────────────────
+
+  /**
+   * At most once per run: log time a crashed run left behind, and collect what
+   * must be put to the user. Later calls (a view mounted again) log nothing and
+   * return only the questions still open.
+   */
+  recover(): Promise<RecoveryReport> {
+    if (this.recovered) {
+      return this.run(async () => ({ logged: [], refused: [], uncertain: this.visibleUncertain() }));
+    }
+    this.recovered = true;
+    return this.run(() => this.doRecover());
+  }
+
+  private ownedElsewhere(pid: number | undefined): boolean {
+    return typeof pid === 'number' && pid !== this.pid && this.isAlive(pid);
+  }
+
+  private async doRecover(): Promise<RecoveryReport> {
+    const report: RecoveryReport = { logged: [], refused: [], uncertain: [] };
+    const dir = this.opts.dir();
+
+    // 1. A checkpoint left by an ended run becomes a recovery file, so this
+    //    run's own timer can never overwrite it.
+    const live = await this.readJson(this.file(LIVE)).catch(() => null);
+    if (live && live !== 'invalid' && live.runId !== this.runId && !this.ownedElsewhere(live.pid)) {
+      const id = crypto.randomBytes(8).toString('hex');
+      await fsp.rename(this.file(LIVE), this.file(`timer-recovery-${id}.json`)).catch(() => undefined);
+    }
+
+    // 2. Claim every recovery file no running Vermilian holds.
+    let names: string[];
+    try {
+      names = await fsp.readdir(dir);
+    } catch {
+      return report;
+    }
+    for (const name of names.sort()) {
+      const m = RECOVERY_RE.exec(name);
+      if (!m) continue;
+      const [, id, claimPid] = m;
+      if (claimPid && this.ownedElsewhere(Number(claimPid))) continue;
+      if (this.pending.has(id)) continue;
+      const claimed = this.file(`timer-recovery-${id}.claimed-${this.pid}.json`);
+      if (path.join(dir, name) !== claimed) {
+        try {
+          await fsp.rename(path.join(dir, name), claimed);
+        } catch {
+          continue; // another start took it
+        }
+      }
+      await this.recoverOne(id, claimed, report);
+    }
+    report.uncertain = this.visibleUncertain();
+    return report;
+  }
+
+  private async recoverOne(id: string, file: string, report: RecoveryReport): Promise<void> {
+    const record = await this.readJson(file).catch(() => null);
+    if (!record || record === 'invalid') return; // unreadable: left for inspection, never posted
+    if (record.phase === 'posted') {
+      await this.remove(file);
+      return;
+    }
+    if (record.phase === 'posting') {
+      this.track(id, file, record, record.lost ? 'no-answer' : 'interrupted');
+      return;
+    }
+    if (record.checkpointWorkMs < MIN_RECOVER_MS) {
+      await this.remove(file);
+      return;
+    }
+    const minutes = Math.round(record.checkpointWorkMs / 60_000);
+    const marked: StoredCheckpoint = { ...record, v: 2, phase: 'posting', postId: crypto.randomUUID(), minutes };
+    try {
+      await this.atomicWrite(file, marked);
+    } catch (e) {
+      report.refused.push({ issueReadableId: record.issueReadableId, minutes, error: `Could not prepare the recovery: ${message(e)}` });
+      return;
+    }
+    const outcome = await this.post(record.issueId, minutes, record.worklogType);
+    if (outcome.kind === 'ok') {
+      await this.settle(file, marked);
+      report.logged.push({ issueReadableId: record.issueReadableId, minutes });
+    } else if (outcome.kind === 'refused') {
+      await this.atomicWrite(file, { ...record, phase: 'running' }).catch(() => undefined);
+      report.refused.push({ issueReadableId: record.issueReadableId, minutes, error: outcome.error });
+    } else {
+      const lost: StoredCheckpoint = { ...marked, lost: true };
+      await this.atomicWrite(file, lost).catch(() => undefined);
+      this.track(id, file, lost, 'no-answer');
+    }
+  }
+
+  /** The user's answer to "was this time logged?". Never posts unless asked to. */
+  resolveUncertain(id: string, action: UncertainAction): Promise<ResolveResult> {
+    return this.run(async () => {
+      const p = this.pending.get(id);
+      if (!p) return { status: 'gone' };
+      if (action === 'later') {
+        p.deferred = true;
+        return { status: 'deferred' };
+      }
+      if (action === 'discard') {
+        if (!(await this.remove(p.file))) {
+          return { status: 'error', error: 'Could not remove the saved time; Vermilian will ask again next time it starts.' };
+        }
+        this.pending.delete(id);
+        return { status: 'discarded' };
+      }
+      const record: StoredCheckpoint = { ...p.record, phase: 'posting', postId: crypto.randomUUID(), minutes: p.entry.minutes };
+      try {
+        await this.atomicWrite(p.file, record);
+      } catch (e) {
+        return { status: 'error', error: `Could not save the timer state, so nothing was logged: ${message(e)}` };
+      }
+      p.record = record;
+      const outcome = await this.post(record.issueId, p.entry.minutes, record.worklogType);
+      if (outcome.kind === 'ok') {
+        await this.settle(p.file, record);
+        this.pending.delete(id);
+        return { status: 'logged' };
+      }
+      // Still undecided: the file stays `posting`, so it is asked about again, never posted silently.
+      if (outcome.kind === 'unknown') {
+        p.record = { ...record, lost: true };
+        await this.atomicWrite(p.file, p.record).catch(() => undefined);
+      }
+      return { status: outcome.kind === 'refused' ? 'refused' : 'uncertain', error: outcome.error };
+    });
+  }
+}
+
+// ─── The app's store ──────────────────────────────────────────────────────────
+
+let store: TimerCheckpointStore | undefined;
+
+export function timerStore(): TimerCheckpointStore {
+  store ??= new TimerCheckpointStore({ dir: () => app.getPath('userData') });
+  return store;
+}
+
+export function writeCheckpoint(data: TimerCheckpointData): Promise<void> {
+  return timerStore().write(data);
+}
+
+export function readCheckpoint(): Promise<TimerCheckpointData | null> {
+  return timerStore().read();
+}
+
+export function clearCheckpoint(): Promise<void> {
+  return timerStore().clear();
 }

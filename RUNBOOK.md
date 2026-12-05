@@ -1069,6 +1069,33 @@ entry stays for you to delete. A crash while a new file is being made can leave 
 
 Saves are in order within one Vermilian process only.
 
+## Timer checkpoint and crash recovery (VERM-168)
+
+A running timer saves a checkpoint every 5 seconds so a crash does not lose its time. The main
+process owns it, and logs each timer's time at most once.
+
+| File (in `~/.config/Vermilian`) | Meaning |
+| --- | --- |
+| `timer-state.json` | The running timer's checkpoint (`phase: running`), or a Stop in flight (`posting`), or a Stop whose clean-up failed after YouTrack accepted it (`posted`) |
+| `timer-recovery-<id>.json` | Time from an earlier run, waiting to be logged or decided |
+| `timer-recovery-<id>.claimed-<pid>.json` | The same, held by the Vermilian with that process id |
+
+- **At start**, once per run: a checkpoint left by a run that has ended becomes a recovery file. A
+  plain checkpoint of a minute or more is logged once (toast "Logged N min … from your previous
+  session"); under a minute is removed. A `posted` one is removed unlogged. A `posting` one, or a
+  post whose answer was lost, opens **Was this time logged?**, and is never posted without your
+  answer. A refused post keeps its file and is tried again at the next start.
+- **Never recovered:** this run's own timer (closing Settings, or any view, logs nothing), and a
+  checkpoint or recovery file whose owning Vermilian process is still running.
+- **Was this time logged?** Open the issue in YouTrack and check its time log. *It is not there:
+  log N min* posts it once; *It is already logged* removes it; *Decide later* keeps it and asks
+  again at the next start.
+- **Rollback limit:** v1.9.0 and earlier read only `timer-state.json` and recover it without
+  asking. A `posting` checkpoint left there (a crash during a Stop) would be logged by an older
+  version. Recovery files are invisible to it.
+- **By hand:** quit Vermilian first. Deleting a recovery file discards that time; nothing else
+  reads it.
+
 ## Dependency maintenance (VERM-55)
 
 Dependabot (`.github/dependabot.yml`) checks `app/` (npm) and the workflows (GitHub

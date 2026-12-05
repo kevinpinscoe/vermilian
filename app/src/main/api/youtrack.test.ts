@@ -15,6 +15,7 @@ import {
   getBoardIssue,
   getProjectFieldMetadata,
   getPriorityOrder,
+  postWorklog,
 } from './youtrack';
 import { rejectInvalidStandupQuery } from './fakeYouTrack';
 import { buildStandupPlan, buildStandupQuery } from '../../shared/youtrackStandup';
@@ -1034,5 +1035,31 @@ describe('getIssuesByIds / getBoardIssue', () => {
   it('refuses an invalid ID without a request', async () => {
     await expect(getBoardIssue(URL, TOKEN, '../admin')).rejects.toMatchObject({ message: expect.stringMatching(/Invalid YouTrack issue ID/) });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// ─── postWorklog (VERM-168) ───────────────────────────────────────────────────
+
+describe('postWorklog', () => {
+  const types = [{ id: '154-0', name: 'Development' }];
+
+  it('a failure reading the work item types is marked notSent: nothing was posted', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(postWorklog(URL, TOKEN, '0-1', 5, 'Development')).rejects.toMatchObject({ notSent: true, message: 'fetch failed' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('an error answer to the POST carries its status', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes(types));
+    fetchMock.mockResolvedValueOnce(jsonRes({ error_description: 'Time tracking is disabled' }, { ok: false, status: 400, statusText: 'Bad Request' }));
+    await expect(postWorklog(URL, TOKEN, '0-1', 5, 'Development')).rejects.toEqual({ status: 400, message: 'Time tracking is disabled' });
+  });
+
+  it('a lost answer to the POST has neither status nor notSent', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes(types));
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+    const err = await postWorklog(URL, TOKEN, '0-1', 5, 'Development').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(TypeError);
+    expect((err as { notSent?: boolean }).notSent).toBeUndefined();
   });
 });
