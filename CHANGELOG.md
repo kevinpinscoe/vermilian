@@ -15,7 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an empty pnpm store and the side-effects cache off. It checks that no native build ran, that
   the package carries no node-tar and that the ZIP matches the app. It then backs up and
   verifies the local data and installs the preview beside the stable app as
-  `~/Applications/Vermilian Preview.app`. It publishes nothing.
+  `~/Applications/Vermilian Preview.app`. It publishes nothing. Every command it prints for you
+  to run, such as the data-restore command, uses the script's absolute path, so it works from
+  any directory (VERM-212).
 
 - **Shared project membership** (VERM-134). A project can now be in several workspaces at once,
   each with its own board settings and Runway. Turn it on in **Settings → Workspace storage**

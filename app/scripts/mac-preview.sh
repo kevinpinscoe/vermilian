@@ -2,12 +2,12 @@
 set -euo pipefail
 # Build and install a local Vermilian preview on a Mac (VERM-210).
 #
-# The person who owns the Mac runs this, from a clone of the repository: it builds from a commit
+# The person who owns the Mac runs this, from any directory, by its absolute path in a clone: it builds from a commit
 # already merged into origin/main and installs the result for daily use. It publishes nothing,
 # tags nothing and never reads, restores or overwrites the shared YouTrack configuration.
 #
-#   bash app/scripts/mac-preview.sh            build origin/main, check it, back up data, install
-#   bash app/scripts/mac-preview.sh --check    preconditions only; changes nothing
+#   bash /path/to/vermilian/app/scripts/mac-preview.sh            build origin/main, check it, back up data, install
+#   bash /path/to/vermilian/app/scripts/mac-preview.sh --check    preconditions only; changes nothing
 #
 # Steps, each verified before the next:
 #   0. Preconditions: macOS on Apple silicon, Node 24.15.0 and pnpm 11.5.0, the commit is on
@@ -30,7 +30,10 @@ set -euo pipefail
 #
 # Rollback: quit the preview and start /Applications/Vermilian.app. To put the local data back
 # as it was, quit Vermilian and run:
-#   bash app/scripts/mac-preview.sh --restore-data <backup-dir>
+#   bash /path/to/vermilian/app/scripts/mac-preview.sh --restore-data <backup-dir>
+#
+# Every command the script prints for you to run uses its own absolute path, so it works from
+# whatever directory your shell is in (VERM-212).
 # The stable build reads a shared-membership configuration but cannot save changes to it.
 
 APP_DATA="$HOME/Library/Application Support/Vermilian"
@@ -42,6 +45,8 @@ WANT_PNPM=11.5.0
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)-$$
 
 die() { echo "ERROR: $*" >&2; exit 1; }
+# Absolute path of this script, for the commands it prints (they must work from any directory).
+SELF="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 say() { echo "== $*"; }
 
 MODE=install
@@ -50,7 +55,7 @@ case ${1:-} in
   "") ;;
   --check) MODE=check;;
   --restore-data) MODE=restore; RESTORE=${2:?usage: --restore-data <backup-dir>}; RESTORE=${RESTORE%/};;
-  *) die "usage: $0 [--check | --restore-data <backup-dir>]";;
+  *) die "usage: bash \"$SELF\" [--check | --restore-data <backup-dir>]";;
 esac
 
 require_not_running() {
@@ -114,7 +119,7 @@ fi
 say "0. Preconditions"
 [ "$(uname -s)" = Darwin ] || die "this script is for macOS"
 [ "$(uname -m)" = arm64 ] || die "this script builds for Apple silicon (arm64)"
-REPO=$(git -C "$(dirname "$0")" rev-parse --show-toplevel 2>/dev/null) || die "run it from a clone of the vermilian repository"
+REPO=$(git -C "$(dirname "$SELF")" rev-parse --show-toplevel 2>/dev/null) || die "run it from a clone of the vermilian repository"
 cd "$REPO"
 RUN() { if command -v mise >/dev/null 2>&1 && [ -f "$REPO/mise.toml" ]; then mise exec -- "$@"; else "$@"; fi; }
 [ "$(RUN node -v)" = "$WANT_NODE" ] || die "Node $WANT_NODE is required (found $(RUN node -v 2>/dev/null || echo none)); mise.toml pins it"
@@ -131,7 +136,11 @@ FREE_KB=$(df -k "$HOME" | awk 'NR==2 {print $4}')
 [ "$FREE_KB" -gt 4000000 ] || die "need about 4 GB free in your home volume (have $((FREE_KB / 1024)) MB)"
 if [ -L "$LINK" ]; then echo "  Current preview link: $(readlink "$LINK")"; fi
 [ ! -e "$LINK" ] || [ -L "$LINK" ] || die "$LINK exists and is not a link; refusing to replace it"
-if [ "$MODE" = check ]; then echo "Preconditions OK. Nothing was changed."; exit 0; fi
+if [ "$MODE" = check ]; then
+  echo "Preconditions OK. Nothing was changed."
+  echo "To build and install:  bash \"$SELF\""
+  exit 0
+fi
 
 mkdir -p "$STATE" && chmod 700 "$STATE"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/vermilian-preview.XXXXXX")
@@ -203,4 +212,4 @@ echo "Done. Start the preview with:  open \"$LINK\""
 echo "Vermilian > About shows channel preview and commit $SHORT."
 echo "Run one Vermilian at a time. Edit workspace configuration on one computer at a time."
 echo "Build reports: $REPORT"
-[ -z "$BACKUP" ] || echo "Data backup: $BACKUP   (restore: bash app/scripts/mac-preview.sh --restore-data \"$BACKUP\")"
+[ -z "$BACKUP" ] || echo "Data backup: $BACKUP   (restore: bash \"$SELF\" --restore-data \"$BACKUP\")"
