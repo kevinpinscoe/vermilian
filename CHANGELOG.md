@@ -62,6 +62,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The new-workspace form can always be scrolled into view** (VERM-214). In a short window, with
+  several workspaces listed and a backend chosen, the workspace menu ran past the bottom of the
+  window. Scrolling the rail did not move it, so **Create** and **Manage workspaces…** could not
+  be reached. The menu now fits the space below the workspace switcher and scrolls with the mouse
+  wheel.
+
 - **Vermilian ends when the system asks it to** (VERM-204). SIGTERM, SIGINT and SIGHUP (logout,
   `kill`, a closed terminal) were treated as an ordinary quit, which asks about a running timer or
   unsaved changes and waits for an answer, so a Vermilian whose window was out of sight could only
