@@ -1102,8 +1102,14 @@ process owns it, and logs each timer's time at most once.
 - **Rollback limit:** v1.9.0 and earlier read only `timer-state.json` and recover it without
   asking. A `posting` checkpoint left there (a crash during a Stop) would be logged by an older
   version. Recovery files are invisible to it. A version from before VERM-207 reads a `held`
-  recovery file as plain time and posts it at every start, as before: a refusal logs nothing, so
-  this repeats the old toast but cannot log the time twice.
+  recovery file as plain time and posts it again at every start, without asking.
+- **Downgrading while held time or a "Was this time logged?" question is unresolved is unsafe.**
+  The refusal itself logged nothing, but an older build re-sends the time on its own: if one of
+  those posts is created in YouTrack and its answer is lost, the older build can send it again
+  and log the time twice. Rolling back does not remove that risk. Before downgrading to a build
+  without VERM-207 (or VERM-206), resolve every **Time not logged** and **Was this time logged?**
+  entry, so that no `timer-recovery-*.json` file is left. Never restore an older copy of
+  `timer-state.json` or a recovery file over the current ones while a submission is unresolved.
 - **By hand:** quit Vermilian first. Deleting a recovery file discards that time; nothing else
   reads it.
 
