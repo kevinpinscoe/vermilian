@@ -248,6 +248,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Scoop tokens now sit in a job with no other credential. A pull request that changes the
   release path builds and verifies everything without publishing. This narrows what one
   compromised step can do, but it does not prove a package is uncompromised.
+- **Only a signed tag can release** (VERM-195). A tag named like a version used to be enough
+  to start a release. Now the workflow builds nothing unless the tag is an annotated tag signed
+  by a key in `.github/release-signers` and points at the run's commit. The publish job checks
+  it again before uploading. The Homebrew and Scoop tokens move to a `release` environment that
+  only version tags can use, so a pull request cannot read them.
 
 ## [1.9.0] - 2026-12-02
 
