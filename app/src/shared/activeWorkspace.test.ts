@@ -173,6 +173,16 @@ describe('per-workspace documents', () => {
     expect('jiraBoards' in yt).toBe(false);
   });
 
+  it("carry a Jira workspace's non-secret connection, and nothing for others (VERM-215)", () => {
+    const [yt, j] = workspacesFromDocuments(docs);
+    expect(j.jiraConnection).toEqual({
+      siteUrl: 'https://example.atlassian.net',
+      email: 'user@example.com',
+      credentialRef: 'jira-1',
+    });
+    expect('jiraConnection' in yt).toBe(false);
+  });
+
   it('keep only non-secret backend fields in the context', () => {
     expect(backendContextOf(docs[0])).toEqual({
       kind: 'jira',

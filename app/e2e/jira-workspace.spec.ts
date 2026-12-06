@@ -122,6 +122,38 @@ test.describe('New workspace and Jira projects — per-workspace storage (e2e ga
     await expect(page.locator('[data-project-key="OPS"] input')).not.toBeChecked();
   });
 
+  // VERM-215: a new Jira workspace starts from the existing Jira connection,
+  // and that connection's credential reference never follows to YouTrack.
+  test('a new Jira workspace carries the existing Jira connection forward', async () => {
+    const existing: WorkspaceDocument = {
+      ...SEED,
+      workspaceId: 'ws-e2ejr1',
+      name: 'Jira One',
+      order: 1,
+      backend: { kind: 'jira', siteUrl: 'https://example.atlassian.net', email: 'user@example.com', cloudId: '', credentialRef: 'jira-2' },
+      folders: [{ id: 'folder-j', name: 'Projects', order: 0, parentId: null, projectIds: [] }],
+    };
+    expect((await page.evaluate((d) => window.vermilian.createWorkspaceArticle(d), existing)).ok).toBe(true);
+    await page.reload();
+    await expect(switcher(page)).toContainText('Workspace A', { timeout: 15_000 });
+
+    await openNewWorkspaceForm(page, 'Jira Two');
+    await tid(page, 'new-workspace-backend-jira').click();
+    await expect(tid(page, 'new-workspace-site-url')).toHaveValue('https://example.atlassian.net');
+    await expect(tid(page, 'new-workspace-email')).toHaveValue('user@example.com');
+    await expect(tid(page, 'new-workspace-credential-ref')).toHaveValue('jira-2');
+
+    await tid(page, 'new-workspace-backend-youtrack').click();
+    await expect(tid(page, 'new-workspace-credential-ref')).toHaveValue('youtrack-1');
+    await tid(page, 'new-workspace-backend-jira').click();
+    await expect(tid(page, 'new-workspace-credential-ref')).toHaveValue('jira-2');
+
+    await expect(tid(page, 'new-workspace-submit')).toBeEnabled();
+    await tid(page, 'new-workspace-submit').click();
+    const created = (await readAllWorkspaces(page)).find((d) => d.name === 'Jira Two')!;
+    expect(created.backend).toEqual({ kind: 'jira', siteUrl: 'https://example.atlassian.net', email: 'user@example.com', cloudId: '', credentialRef: 'jira-2' });
+  });
+
   // VERM-58: the rail's project button follows the workspace's backend. In a
   // Jira workspace it opens the Jira picker, never the YouTrack one.
   test("a Jira workspace's rail opens the Jira project picker, not the YouTrack one", async () => {
