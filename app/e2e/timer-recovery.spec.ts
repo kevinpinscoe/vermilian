@@ -61,6 +61,17 @@ async function stopAndClose(app: ElectronApplication, page: Page) {
   await app.close();
 }
 
+/** A crashed run that leaves 2 minutes of work in its checkpoint. */
+async function crashedRunWithTwoMinutes(dir: string) {
+  const first = await open(dir);
+  await first.page.clock.install();
+  await navigateToProject(first.page);
+  await startFirstRowTimer(first.page);
+  await work(first.page, 125_000);
+  await expect.poll(() => JSON.parse(fs.readFileSync(checkpointFile(dir), 'utf8')).checkpointWorkMs).toBeGreaterThanOrEqual(120_000);
+  await crash(first.app);
+}
+
 test.describe('Timer recovery (VERM-168)', () => {
   test('opening and closing Settings with a timer running logs nothing and keeps the timer and its checkpoint', async () => {
     test.setTimeout(90_000);
@@ -208,17 +219,6 @@ test.describe('Timer recovery (VERM-168)', () => {
 // own; only a proven non-submission is retried. The fake tracker records each
 // worklog it creates apart from the answer it gives.
 test.describe('Worklog outcome classification (VERM-206)', () => {
-  /** A crashed run that leaves 2 minutes of work in its checkpoint. */
-  async function crashedRunWithTwoMinutes(dir: string) {
-    const first = await open(dir);
-    await first.page.clock.install();
-    await navigateToProject(first.page);
-    await startFirstRowTimer(first.page);
-    await work(first.page, 125_000);
-    await expect.poll(() => JSON.parse(fs.readFileSync(checkpointFile(dir), 'utf8')).checkpointWorkMs).toBeGreaterThanOrEqual(120_000);
-    await crash(first.app);
-  }
-
   test('recovery: the tracker logs the time then answers HTTP 500; asked, never re-posted at the next start', async () => {
     test.setTimeout(150_000);
     const dir = freshUserDataDir();
@@ -297,6 +297,123 @@ test.describe('Worklog outcome classification (VERM-206)', () => {
       await expect.poll(() => fs.readdirSync(dir).filter((f) => f.startsWith('timer-')).length).toBe(0);
     } finally {
       await third.app.close();
+    }
+  });
+});
+
+test.describe('Held time (VERM-207)', () => {
+  const timerFiles = (dir: string) => fs.readdirSync(dir).filter((f) => f.startsWith('timer-'));
+  const heldRecords = (dir: string) =>
+    timerFiles(dir)
+      .map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as { phase?: string; minutes?: number })
+      .filter((r) => r.phase === 'held');
+
+  test('a deleted ticket (404) at recovery: held, never re-posted; kept, then discarded only after confirmation', async () => {
+    test.setTimeout(180_000);
+    const dir = freshUserDataDir();
+    await crashedRunWithTwoMinutes(dir);
+
+    const second = await open(dir, { VERMILIAN_E2E_WORKLOG_GONE: '1' });
+    try {
+      const dialog = second.page.getByTestId('held-worklog-modal');
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByTestId('held-worklog-text')).toContainText('2 min');
+      await expect(dialog.getByTestId('held-worklog-why')).toHaveAttribute('data-cause', 'rejected');
+      await expect(dialog.getByTestId('held-worklog-why')).toContainText('Issue not found');
+      await expect(second.page.getByText(/Vermilian will try again next time it starts/)).toHaveCount(0);
+      expect(await worklogs(second.page)).toEqual([]);
+      expect(heldRecords(dir)).toEqual([expect.objectContaining({ minutes: 2 })]);
+      await dialog.getByTestId('held-worklog-keep').click();
+      await expect(dialog).toBeHidden();
+    } finally {
+      await second.app.close();
+    }
+
+    // Two more starts: asked again each time, nothing sent.
+    const third = await open(dir);
+    try {
+      const dialog = third.page.getByTestId('held-worklog-modal');
+      await expect(dialog).toBeVisible();
+      expect(await worklogs(third.page)).toEqual([]);
+      await dialog.getByTestId('held-worklog-keep').click();
+      await expect(dialog).toBeHidden();
+    } finally {
+      await third.app.close();
+    }
+
+    const fourth = await open(dir);
+    try {
+      const dialog = fourth.page.getByTestId('held-worklog-modal');
+      await expect(dialog).toBeVisible();
+      expect(await worklogs(fourth.page)).toEqual([]);
+      // Discard asks first; cancelling keeps the time.
+      await dialog.getByTestId('held-worklog-discard').click();
+      await expect(dialog.getByTestId('held-worklog-discard-warning')).toContainText('cannot get it back');
+      await dialog.getByTestId('held-worklog-discard-cancel').click();
+      await expect(dialog.getByTestId('held-worklog-discard-warning')).toHaveCount(0);
+      expect(heldRecords(dir)).toHaveLength(1);
+      await dialog.getByTestId('held-worklog-discard').click();
+      await dialog.getByTestId('held-worklog-discard-confirm').click();
+      await expect(dialog).toBeHidden();
+      expect(await worklogs(fourth.page)).toEqual([]);
+      expect(timerFiles(dir)).toEqual([]);
+    } finally {
+      await fourth.app.close();
+    }
+
+    const fifth = await open(dir);
+    try {
+      await navigateToProject(fifth.page);
+      await expect(fifth.page.getByTestId('held-worklog-modal')).toHaveCount(0);
+      expect(await worklogs(fifth.page)).toEqual([]);
+    } finally {
+      await fifth.app.close();
+    }
+  });
+
+  test('held time logged to another ticket: created once, on that ticket', async () => {
+    test.setTimeout(150_000);
+    const dir = freshUserDataDir();
+    await crashedRunWithTwoMinutes(dir);
+
+    const second = await open(dir, { VERMILIAN_E2E_WORKLOG_GONE: '1' });
+    try {
+      const dialog = second.page.getByTestId('held-worklog-modal');
+      await expect(dialog).toBeVisible();
+      await dialog.locator('input[data-testid="held-worklog-target"], [data-testid="held-worklog-target"] input').first().fill('test-2');
+      await expect(dialog.getByTestId('held-worklog-log')).toHaveText('Log 2 min to TEST-2');
+      await dialog.getByTestId('held-worklog-log').click();
+      await expect(dialog).toBeHidden();
+      expect(await worklogs(second.page)).toEqual([expect.objectContaining({ issueId: 'TEST-2', minutes: 2 })]);
+      expect(timerFiles(dir)).toEqual([]);
+    } finally {
+      await second.app.close();
+    }
+  });
+
+  test('an authentication failure (401): held; sent only once the credential check passes', async () => {
+    test.setTimeout(150_000);
+    const dir = freshUserDataDir();
+    await crashedRunWithTwoMinutes(dir);
+
+    const second = await open(dir, { VERMILIAN_E2E_WORKLOG_UNAUTHORIZED: '1', VERMILIAN_E2E_YT_ME_401: '1' });
+    try {
+      const dialog = second.page.getByTestId('held-worklog-modal');
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByTestId('held-worklog-why')).toHaveAttribute('data-cause', 'unauthorized');
+      expect(await worklogs(second.page)).toEqual([]);
+      // The credential still fails: nothing is sent.
+      await dialog.getByTestId('held-worklog-log').click();
+      await expect(dialog.getByTestId('held-worklog-error')).toContainText('does not accept the credential');
+      expect(await worklogs(second.page)).toEqual([]);
+      expect(heldRecords(dir)).toHaveLength(1);
+      // Fixed: the check passes and the time is sent once.
+      await dialog.getByTestId('held-worklog-log').click();
+      await expect(dialog).toBeHidden();
+      expect(await worklogs(second.page)).toEqual([expect.objectContaining({ minutes: 2 })]);
+      expect(timerFiles(dir)).toEqual([]);
+    } finally {
+      await second.app.close();
     }
   });
 });
