@@ -45,6 +45,7 @@ import {
   type StandupSaveArgs,
   type TimerCheckpointData,
   type UncertainWorklogAction,
+  type HeldWorklogAction,
   type GetRecommendationArgs,
   type PostRecommendationAuditArgs,
   type GetWorkspaceJiraIssuesArgs,
@@ -92,6 +93,7 @@ const api: VermilianAPI = {
   timerRecover: () => ipcRenderer.invoke(IPC.timerRecover),
   timerResolveUncertain: (id: string, action: UncertainWorklogAction) =>
     ipcRenderer.invoke(IPC.timerResolveUncertain, id, action),
+  timerResolveHeld: (id: string, action: HeldWorklogAction) => ipcRenderer.invoke(IPC.timerResolveHeld, id, action),
   timerSetQuitProtection: (active: boolean) =>
     ipcRenderer.invoke(IPC.timerSetQuitProtection, active),
   timerProceedQuit: () => ipcRenderer.invoke(IPC.timerProceedQuit),

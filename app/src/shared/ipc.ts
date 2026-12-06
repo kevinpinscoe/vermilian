@@ -54,6 +54,7 @@ export const IPC = {
   timerStopAndLog: 'timer:stopAndLog',
   timerRecover: 'timer:recover',
   timerResolveUncertain: 'timer:resolveUncertain',
+  timerResolveHeld: 'timer:resolveHeld',
   timerSetQuitProtection: 'timer:setQuitProtection',
   timerProceedQuit: 'timer:proceedQuit',
   // Quitting with unsaved changes (VERM-123, shared/quitGuard.ts).
@@ -902,17 +903,54 @@ export type TimerStopResult =
   | { status: 'refused'; error: string }
   | { status: 'uncertain'; error: string; entry: UncertainWorklog };
 
+// Held time (VERM-207): time YouTrack definitively refused, so nothing was
+// logged. It is kept with the timer's recovery files until the user decides,
+// and never sent again on its own.
+export interface HeldWorklog {
+  id: string;
+  issueId: string;
+  issueReadableId: string;
+  summary: string;
+  minutes: number;
+  /** rejected: 400, 404, 410, 422. unauthorized: 401, 403. */
+  cause: 'rejected' | 'unauthorized';
+  /** The tracker's message. */
+  error: string;
+  startedAt: number;
+  heldAt: number;
+}
+
 export interface TimerRecoveryReport {
   logged: Array<{ issueReadableId: string; minutes: number }>;
   refused: Array<{ issueReadableId: string; minutes: number; error: string }>;
   uncertain: UncertainWorklog[];
+  held: HeldWorklog[];
 }
+
+/**
+ * What the user chose for held time. `log` is one new submission, to the same
+ * ticket or `issueId`; after an authorization failure it is sent only once a
+ * credential check passes. `discard` needs `confirmed: true`.
+ */
+export type HeldWorklogAction =
+  | { type: 'log'; issueId?: string }
+  | { type: 'already-logged' }
+  | { type: 'keep' }
+  | { type: 'discard'; confirmed: boolean };
+
+export type HeldWorklogResult =
+  | { status: 'logged' | 'marked-logged' | 'kept' | 'discarded' | 'gone' }
+  | { status: 'held'; error: string; entry: HeldWorklog }
+  | { status: 'uncertain'; error: string; entry: UncertainWorklog }
+  | { status: 'error'; error: string };
 
 export type UncertainWorklogAction = 'log' | 'discard' | 'later';
 
 export type UncertainWorklogResult =
   | { status: 'logged' | 'discarded' | 'deferred' | 'gone' }
-  | { status: 'refused' | 'uncertain' | 'error'; error: string };
+  | { status: 'refused' | 'uncertain' | 'error'; error: string }
+  /** VERM-207: YouTrack refused the new submission; the time is now held. */
+  | { status: 'held'; error: string; entry: HeldWorklog };
 
 // Re-export types the renderer needs from shared/workspace so it can import
 // them from a single place (avoids renderer importing from shared/workspace directly).
@@ -977,6 +1015,7 @@ export interface VermilianAPI {
   /** Recovery runs once per app run; later calls return only the open questions. */
   timerRecover(): Promise<TimerRecoveryReport>;
   timerResolveUncertain(id: string, action: UncertainWorklogAction): Promise<UncertainWorklogResult>;
+  timerResolveHeld(id: string, action: HeldWorklogAction): Promise<HeldWorklogResult>;
   timerSetQuitProtection(active: boolean): Promise<void>;
   timerProceedQuit(): Promise<void>;
   onQuitRequested(callback: () => void): void;

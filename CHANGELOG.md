@@ -71,6 +71,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Time YouTrack refuses is held for you, not re-sent at every start** (VERM-207, part B of
+  VERM-205). A recovered timer whose worklog YouTrack rejected (400, 404, 410, 422: a deleted or
+  hidden ticket, or time tracking switched off) or refused for authentication (401, 403) was
+  posted again at every start, with a toast each time. It is now held and **Time not logged**
+  asks what to do: log it once, to the same ticket or another; mark it as already logged; keep
+  holding it until the next start; or discard it after a second confirmation. Held time survives
+  restarts and is never sent on its own. After a 401 or 403 it is sent only once a credential
+  check passes. Only a failure before anything was sent is still retried automatically.
+
 - **A worklog with an uncertain outcome is never sent twice** (VERM-206, part A of VERM-205).
   Vermilian treated any HTTP error answer as "nothing was logged". So when YouTrack logged the
   time and then answered with a server error (500, 502, 503 or 504), or with 408 or 429, the time

@@ -1,13 +1,22 @@
 import React, { useState } from 'react';
 import { AttentionBox, Button, Modal, ModalBasicLayout, ModalContent, ModalHeader } from '@vibe/core';
-import type { UncertainWorklog, UncertainWorklogAction } from '../../../shared/ipc';
+import type { HeldWorklog, UncertainWorklog, UncertainWorklogAction } from '../../../shared/ipc';
 import modalLayout from '../../components/ModalLayout.module.css';
 import styles from './UncertainWorklogDialog.module.css';
 
 // VERM-168, VERM-206: time Vermilian sent to YouTrack without learning whether
 // it was logged (no answer, a timeout, 408, 429 or a 5xx). It is never re-posted on its own: the user checks YouTrack and says.
 // "Decide later" keeps it and asks again the next time Vermilian starts.
-export function UncertainWorklogDialog({ entry, onDone }: { entry: UncertainWorklog; onDone: (id: string) => void }) {
+export function UncertainWorklogDialog({
+  entry,
+  onDone,
+  onHeld,
+}: {
+  entry: UncertainWorklog;
+  onDone: (id: string) => void;
+  /** VERM-207: YouTrack refused the new submission, so the time is now held. */
+  onHeld: (id: string, entry: HeldWorklog) => void;
+}) {
   const [busy, setBusy] = useState<UncertainWorklogAction | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,6 +32,10 @@ export function UncertainWorklogDialog({ entry, onDone }: { entry: UncertainWork
     setBusy(null);
     if (!('error' in r)) {
       onDone(entry.id);
+      return;
+    }
+    if (r.status === 'held') {
+      onHeld(entry.id, r.entry);
       return;
     }
     setError(

@@ -21,16 +21,26 @@
 //   ended: never this run's own checkpoint, nor one another running Vermilian
 //   owns. A plain checkpoint (a genuine crash) is logged once. A `posting` one,
 //   or a post whose answer was lost, is put to the user and never re-posted
-//   silently. A refused post keeps its file for the next start.
+//   silently. A post that failed before sending keeps its file for the next
+//   start, the only automatic retry.
 // - Refused means known to have logged nothing (VERM-206): a failure before
 //   sending, a tracker rejection or an authentication failure. HTTP 408, 429,
 //   any 5xx, a dropped connection or a timeout is uncertain, never a refusal.
+// - A tracker rejection or an authentication failure at recovery is held
+//   (VERM-207): the file is marked `held` and kept, across restarts, until the
+//   user logs it (to this or another ticket), says it is already logged, or
+//   discards it with an explicit confirmation. Held time is never sent again
+//   on its own; after an authentication failure it is sent only once a
+//   credential check passes.
 import crypto from 'node:crypto';
 import fsp from 'fs/promises';
 import path from 'node:path';
 import { app } from 'electron';
 
 import type {
+  HeldWorklog,
+  HeldWorklogAction as HeldAction,
+  HeldWorklogResult as HeldResult,
   TimerCheckpointData,
   TimerRecoveryReport as RecoveryReport,
   TimerStopResult as StopResult,
@@ -39,9 +49,9 @@ import type {
   UncertainWorklogResult as ResolveResult,
 } from '../../shared/ipc';
 
-export type { TimerCheckpointData, RecoveryReport, StopResult, UncertainWorklog, UncertainAction, ResolveResult };
+export type { TimerCheckpointData, RecoveryReport, StopResult, UncertainWorklog, UncertainAction, ResolveResult, HeldWorklog, HeldAction, HeldResult };
 
-type Phase = 'running' | 'posting' | 'posted';
+type Phase = 'running' | 'posting' | 'posted' | 'held';
 
 interface StoredCheckpoint extends TimerCheckpointData {
   v?: 2;
@@ -52,7 +62,11 @@ interface StoredCheckpoint extends TimerCheckpointData {
   minutes?: number;
   /** The post was sent and its answer lost (as opposed to Vermilian stopping mid-post). */
   lost?: boolean;
+  /** Phase `held` (VERM-207): why the tracker refused it, its message, and when. */
+  held?: { cause: HeldCause; error: string; at: number };
 }
+
+type HeldCause = HeldWorklog['cause'];
 
 /**
  * Why a refused post is known to have logged nothing (VERM-206):
@@ -60,16 +74,19 @@ interface StoredCheckpoint extends TimerCheckpointData {
  * - rejected: YouTrack refused it (400, 404, 410, 422);
  * - unauthorized: authentication or permission (401, 403).
  * Only `not-sent` is proof enough for an automatic retry. Rejected and
- * unauthorized keep VERM-168's handling (the time is kept) until VERM-207.
+ * unauthorized time is held for the user (VERM-207).
  */
 export type RefusalCause = 'not-sent' | 'rejected' | 'unauthorized';
 
 export type PostOutcome =
   | { kind: 'ok' }
-  | { kind: 'refused'; cause?: RefusalCause; error: string }
+  | { kind: 'refused'; cause: RefusalCause; error: string }
   | { kind: 'unknown'; error: string };
 
 export type WorklogPoster = (issueId: string, minutes: number, worklogType: string) => Promise<PostOutcome>;
+
+/** Whether the tracker accepts Vermilian's credential now (VERM-207). Never posts anything. */
+export type CredentialCheck = () => Promise<{ ok: true } | { ok: false; error: string }>;
 
 const REJECTED = new Set([400, 404, 410, 422]);
 const UNAUTHORIZED = new Set([401, 403]);
@@ -127,6 +144,7 @@ const checkpointOnly = (d: TimerCheckpointData): TimerCheckpointData => ({
 export interface StoreOptions {
   dir: () => string;
   post?: WorklogPoster;
+  checkCredential?: CredentialCheck;
   runId?: string;
   pid?: number;
   isAlive?: (pid: number) => boolean;
@@ -139,26 +157,41 @@ interface Pending {
   deferred: boolean;
 }
 
+interface Held {
+  entry: HeldWorklog;
+  file: string;
+  record: StoredCheckpoint;
+  /** "Keep holding": not asked again in this run; asked at the next start. */
+  kept: boolean;
+}
+
 export class TimerCheckpointStore {
   private queue: Promise<unknown> = Promise.resolve();
   private tmpCount = 0;
   private finished = new Set<string>();
   private recovered = false;
   private pending = new Map<string, Pending>();
+  private holds = new Map<string, Held>();
   private readonly runId: string;
   private readonly pid: number;
   private readonly isAlive: (pid: number) => boolean;
   private poster: WorklogPoster | undefined;
+  private credentialCheck: CredentialCheck | undefined;
 
   constructor(private readonly opts: StoreOptions) {
     this.runId = opts.runId ?? crypto.randomUUID();
     this.pid = opts.pid ?? process.pid;
     this.isAlive = opts.isAlive ?? defaultIsAlive;
     this.poster = opts.post;
+    this.credentialCheck = opts.checkCredential;
   }
 
   setPoster(post: WorklogPoster): void {
     this.poster = post;
+  }
+
+  setCredentialCheck(check: CredentialCheck): void {
+    this.credentialCheck = check;
   }
 
   /** Resolves once every operation queued so far has finished (VERM-204: exit on a signal). */
@@ -322,6 +355,33 @@ export class TimerCheckpointStore {
     return [...this.pending.values()].filter((p) => !p.deferred).map((p) => p.entry);
   }
 
+  private trackHeld(id: string, file: string, record: StoredCheckpoint): HeldWorklog {
+    const held = record.held ?? { cause: 'rejected' as const, error: 'YouTrack refused this worklog.', at: Date.now() };
+    const entry: HeldWorklog = {
+      id,
+      issueId: record.issueId,
+      issueReadableId: record.issueReadableId,
+      summary: record.summary,
+      minutes: record.minutes ?? Math.max(1, Math.round(record.checkpointWorkMs / 60_000)),
+      cause: held.cause,
+      error: held.error,
+      startedAt: record.startedAt,
+      heldAt: held.at,
+    };
+    this.holds.set(id, { entry, file, record, kept: false });
+    return entry;
+  }
+
+  private visibleHeld(): HeldWorklog[] {
+    return [...this.holds.values()].filter((h) => !h.kept).map((h) => h.entry);
+  }
+
+  /** Mark a file held: the tracker refused it, so nothing was logged. */
+  private holdRecord(record: StoredCheckpoint, minutes: number, cause: HeldCause, error: string): StoredCheckpoint {
+    const { postId: _postId, lost: _lost, ...rest } = record;
+    return { ...rest, v: 2, phase: 'held', minutes, held: { cause, error, at: Date.now() } };
+  }
+
   // ─── Recovery ───────────────────────────────────────────────────────────────
 
   /**
@@ -331,7 +391,7 @@ export class TimerCheckpointStore {
    */
   recover(): Promise<RecoveryReport> {
     if (this.recovered) {
-      return this.run(async () => ({ logged: [], refused: [], uncertain: this.visibleUncertain() }));
+      return this.run(async () => ({ logged: [], refused: [], uncertain: this.visibleUncertain(), held: this.visibleHeld() }));
     }
     this.recovered = true;
     return this.run(() => this.doRecover());
@@ -342,7 +402,7 @@ export class TimerCheckpointStore {
   }
 
   private async doRecover(): Promise<RecoveryReport> {
-    const report: RecoveryReport = { logged: [], refused: [], uncertain: [] };
+    const report: RecoveryReport = { logged: [], refused: [], uncertain: [], held: [] };
     const dir = this.opts.dir();
 
     // 1. A checkpoint left by an ended run becomes a recovery file, so this
@@ -365,7 +425,7 @@ export class TimerCheckpointStore {
       if (!m) continue;
       const [, id, claimPid] = m;
       if (claimPid && this.ownedElsewhere(Number(claimPid))) continue;
-      if (this.pending.has(id)) continue;
+      if (this.pending.has(id) || this.holds.has(id)) continue;
       const claimed = this.file(`timer-recovery-${id}.claimed-${this.pid}.json`);
       if (path.join(dir, name) !== claimed) {
         try {
@@ -377,6 +437,7 @@ export class TimerCheckpointStore {
       await this.recoverOne(id, claimed, report);
     }
     report.uncertain = this.visibleUncertain();
+    report.held = this.visibleHeld();
     return report;
   }
 
@@ -389,6 +450,10 @@ export class TimerCheckpointStore {
     }
     if (record.phase === 'posting') {
       this.track(id, file, record, record.lost ? 'no-answer' : 'interrupted');
+      return;
+    }
+    if (record.phase === 'held') {
+      this.trackHeld(id, file, record); // asked again; never posted on its own
       return;
     }
     if (record.checkpointWorkMs < MIN_RECOVER_MS) {
@@ -407,7 +472,20 @@ export class TimerCheckpointStore {
     if (outcome.kind === 'ok') {
       await this.settle(file, marked);
       report.logged.push({ issueReadableId: record.issueReadableId, minutes });
+    } else if (outcome.kind === 'refused' && outcome.cause !== 'not-sent') {
+      // YouTrack refused it: nothing was logged, and sending it again would be
+      // refused again. Held for the user, never re-posted at the next start.
+      const held = this.holdRecord(record, minutes, outcome.cause, outcome.error);
+      try {
+        await this.atomicWrite(file, held);
+      } catch {
+        // The file stays `posting`: the next start asks about it, never re-posts it.
+        this.track(id, file, marked, 'interrupted');
+        return;
+      }
+      this.trackHeld(id, file, held);
     } else if (outcome.kind === 'refused') {
+      // Proven not sent: the only case tried again on its own, at the next start.
       await this.atomicWrite(file, { ...record, phase: 'running' }).catch(() => undefined);
       report.refused.push({ issueReadableId: record.issueReadableId, minutes, error: outcome.error });
     } else {
@@ -446,6 +524,18 @@ export class TimerCheckpointStore {
         this.pending.delete(id);
         return { status: 'logged' };
       }
+      if (outcome.kind === 'refused' && outcome.cause !== 'not-sent') {
+        // YouTrack refused the new submission: nothing was logged by it. Held (VERM-207).
+        const held = this.holdRecord(record, p.entry.minutes, outcome.cause, outcome.error);
+        try {
+          await this.atomicWrite(p.file, held);
+        } catch {
+          return { status: 'refused', error: outcome.error };
+        }
+        this.pending.delete(id);
+        const entry = this.trackHeld(id, p.file, held);
+        return { status: 'held', error: outcome.error, entry };
+      }
       // Still undecided: the file stays `posting`, so it is asked about again, never posted silently.
       if (outcome.kind === 'unknown') {
         p.record = { ...record, lost: true };
@@ -453,6 +543,88 @@ export class TimerCheckpointStore {
       }
       return { status: outcome.kind === 'refused' ? 'refused' : 'uncertain', error: outcome.error };
     });
+  }
+
+  /**
+   * The user's choice for held time (VERM-207). Only `log` sends anything, and
+   * then exactly once; its answer is classified like any other post.
+   */
+  resolveHeld(id: string, action: HeldAction): Promise<HeldResult> {
+    return this.run(async () => {
+      const h = this.holds.get(id);
+      if (!h) return { status: 'gone' };
+      switch (action.type) {
+        case 'keep':
+          h.kept = true;
+          return { status: 'kept' };
+        case 'already-logged':
+        case 'discard': {
+          if (action.type === 'discard' && action.confirmed !== true) {
+            return { status: 'error', error: 'Discarding held time needs an explicit confirmation; nothing was discarded.' };
+          }
+          if (!(await this.remove(h.file))) {
+            return { status: 'error', error: 'Could not remove the held time; Vermilian will ask again next time it starts.' };
+          }
+          this.holds.delete(id);
+          return { status: action.type === 'discard' ? 'discarded' : 'marked-logged' };
+        }
+        case 'log': {
+          const other = action.issueId?.trim();
+          return this.logHeld(id, h, other && other.toUpperCase() !== h.entry.issueReadableId.toUpperCase() ? other.toUpperCase() : undefined);
+        }
+      }
+      return { status: 'error', error: 'Unknown choice; nothing was changed.' };
+    });
+  }
+
+  /** One new submission of held time, to its own ticket or to `otherTicket` (an ID such as TEST-2). */
+  private async logHeld(id: string, h: Held, otherTicket: string | undefined): Promise<HeldResult> {
+    if (h.entry.cause === 'unauthorized') {
+      // Held until the credential works: check it first, and send nothing if it fails.
+      const check = this.credentialCheck
+        ? await this.credentialCheck().catch((e: unknown) => ({ ok: false as const, error: message(e) }))
+        : { ok: false as const, error: 'The credential cannot be checked.' };
+      if (!check.ok) {
+        return { status: 'held', error: `YouTrack still does not accept the credential (${check.error}). Fix it in Settings, then try again; nothing was sent.`, entry: h.entry };
+      }
+    }
+    const minutes = h.entry.minutes;
+    const issueId = otherTicket ?? h.record.issueId;
+    // Sent to another ticket, a lost answer must name that ticket: it is the one to check.
+    const target = otherTicket
+      ? { issueId, issueReadableId: otherTicket, summary: `(time from ${h.record.issueReadableId})` }
+      : {};
+    const record: StoredCheckpoint = { ...h.record, ...target, phase: 'posting', postId: crypto.randomUUID(), minutes };
+    delete record.held;
+    try {
+      await this.atomicWrite(h.file, record);
+    } catch (e) {
+      return { status: 'error', error: `Could not save the timer state, so nothing was logged: ${message(e)}` };
+    }
+    const outcome = await this.post(issueId, minutes, record.worklogType);
+    if (outcome.kind === 'ok') {
+      await this.settle(h.file, record);
+      this.holds.delete(id);
+      return { status: 'logged' };
+    }
+    if (outcome.kind === 'refused') {
+      // Nothing was logged: still held on its own ticket. A refusal of its own
+      // ticket updates the reason; a failure before sending, or a refusal of
+      // another ticket, keeps the earlier one.
+      const own = outcome.cause !== 'not-sent' && !otherTicket;
+      const cause = outcome.cause !== 'not-sent' && !otherTicket ? outcome.cause : h.entry.cause;
+      const held = this.holdRecord(h.record, minutes, cause, own ? outcome.error : h.entry.error);
+      await this.atomicWrite(h.file, held).catch(() => undefined); // if that fails the file stays `posting`: asked, never re-posted
+      this.holds.delete(id);
+      const entry = this.trackHeld(id, h.file, held);
+      return { status: 'held', error: outcome.error, entry };
+    }
+    // The answer was lost: the time may now be logged. Ask, never post again on its own.
+    const lost: StoredCheckpoint = { ...record, lost: true };
+    await this.atomicWrite(h.file, lost).catch(() => undefined);
+    this.holds.delete(id);
+    const entry = this.track(id, h.file, lost, 'no-answer');
+    return { status: 'uncertain', error: outcome.error, entry };
   }
 }
 
