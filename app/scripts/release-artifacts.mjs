@@ -42,9 +42,20 @@ export const EXPECTED = {
   'win32-x64': {
     platform: 'win32',
     arch: 'x64',
-    files: (v) => ['RELEASES', `Vermilian-${v}.Setup.exe`, `Vermilian-win32-x64-${v}.zip`, `vermilian-${v}-full.nupkg`],
+    // Squirrel names the installer with a space; GitHub turns it into a dot on upload.
+    files: (v) => ['RELEASES', `Vermilian-${v} Setup.exe`, `Vermilian-win32-x64-${v}.zip`, `vermilian-${v}-full.nupkg`],
   },
 };
+
+/**
+ * The name a file gets as a GitHub release asset: GitHub replaces spaces with
+ * dots, so `Vermilian-1.9.0 Setup.exe` is published as `Vermilian-1.9.0.Setup.exe`.
+ * checksums.txt and the upload directory use this name, so they match what
+ * users download.
+ */
+export function assetName(name) {
+  return name.replace(/ /g, '.');
+}
 
 // ELF e_machine values, for the AppImage architecture check (read, never run).
 const ELF_MACHINE = { x64: 62, arm64: 183 };
@@ -108,7 +119,7 @@ function sameSet(a, b) {
 /**
  * Verify downloaded artifacts. `inDir` holds one directory per artifact
  * (`release-<key>`), each with its files and manifest.json.
- * @returns {{ errors: string[], files: { name: string, sha256: string, size: number, path: string, key: string }[] }}
+ * @returns {{ errors: string[], files: { name: string, built: string, sha256: string, size: number, path: string, key: string }[] }}
  */
 export function verifyArtifacts({ inDir, version, commit, runId }) {
   const errors = [];
@@ -159,8 +170,9 @@ export function verifyArtifacts({ inDir, version, commit, runId }) {
     for (const f of listed) {
       const p = join(dir, f.name);
       if (!existsSync(p)) continue; // reported above
-      if (names.has(f.name)) errors.push(`${where} ${f.name} is also in another artifact`);
-      names.add(f.name);
+      const published = assetName(f.name);
+      if (names.has(published)) errors.push(`${where} ${f.name} is published as ${published}, which another file also is`);
+      names.add(published);
       const size = statSync(p).size;
       const sum = sha256File(p);
       if (size !== f.size) errors.push(`${where} ${f.name} is ${size} bytes, manifest says ${f.size}`);
@@ -169,7 +181,7 @@ export function verifyArtifacts({ inDir, version, commit, runId }) {
         const mach = elfMachine(p);
         if (mach !== ELF_MACHINE[exp.arch]) errors.push(`${where} ${f.name} is ELF machine ${mach}, expected ${ELF_MACHINE[exp.arch]} (${exp.arch})`);
       }
-      files.push({ name: f.name, sha256: sum, size, path: p, key });
+      files.push({ name: published, built: f.name, sha256: sum, size, path: p, key });
     }
   }
   return { errors, files };

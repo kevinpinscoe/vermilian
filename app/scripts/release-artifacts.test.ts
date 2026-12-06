@@ -2,7 +2,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EXPECTED, MANIFEST, channelValues, checksumsText, verifyArtifacts, writeManifest } from './release-artifacts.mjs';
+import { EXPECTED, MANIFEST, assetName, channelValues, checksumsText, verifyArtifacts, writeManifest } from './release-artifacts.mjs';
 
 // VERM-195 Part 2: the publish gate. Each build job writes a manifest of what
 // it made; the publish job refuses anything but this run's complete, unaltered
@@ -93,7 +93,15 @@ describe('verifyArtifacts (publish gate)', () => {
     buildAll();
     const r = verify();
     expect(r.errors).toEqual([]);
-    expect(r.files.map((f) => f.name).sort()).toEqual(Object.values(EXPECTED).flatMap((e) => e.files(VERSION)).sort());
+    expect(r.files.map((f) => f.name).sort()).toEqual(Object.values(EXPECTED).flatMap((e) => e.files(VERSION)).map(assetName).sort());
+  });
+
+  it('publishes Squirrel\'s "<version> Setup.exe" under GitHub\'s asset name, with a dot', () => {
+    buildAll();
+    const setup = verify().files.find((f) => f.built === `Vermilian-${VERSION} Setup.exe`);
+    expect(setup?.name).toBe(`Vermilian-${VERSION}.Setup.exe`);
+    expect(checksumsText(verify().files)).toContain(`  Vermilian-${VERSION}.Setup.exe\n`);
+    expect(checksumsText(verify().files)).not.toContain(' Setup.exe');
   });
 
   it('refuses a missing platform', () => {

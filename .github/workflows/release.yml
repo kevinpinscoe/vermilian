@@ -58,6 +58,13 @@ on:
 # Nothing by default; each job asks for what it needs.
 permissions: {}
 
+# Explicit bash means `bash -eo pipefail`: a refusal piped through tee still
+# fails the step. (The implicit default shell has no pipefail; the first dry run
+# showed a refused set passing that way.)
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
