@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { IconButton, Loader, Text, Divider, AttentionBox } from '@vibe/core';
 import { Settings, Inbox, Menu as MenuIcon, Favorite, Numbers } from '@vibe/icons';
 import { useIsMutating, useQueryClient } from '@tanstack/react-query';
@@ -550,6 +550,8 @@ function WorkspaceSwitcher({
   const [submitting, setSubmitting] = useState(false);
   const newNameRef = useRef<HTMLInputElement>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menuMaxHeight, setMenuMaxHeight] = useState<number | undefined>(undefined);
   const active = workspaces.find((w) => w.id === activeId) ?? workspaces[0];
   const perWorkspace = storage === 'per-workspace';
 
@@ -563,6 +565,20 @@ function WorkspaceSwitcher({
   useEffect(() => {
     if (creating) newNameRef.current?.focus();
   }, [creating]);
+
+  // The menu drops down from the rail and holds the new-workspace form. Limit
+  // it to the space left below its top edge and let it scroll, so Create stays
+  // reachable in a short window (VERM-214).
+  useLayoutEffect(() => {
+    if (!open) return;
+    const fit = () => {
+      const top = menuRef.current?.getBoundingClientRect().top;
+      if (top !== undefined) setMenuMaxHeight(Math.max(120, window.innerHeight - top - 8));
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -633,7 +649,12 @@ function WorkspaceSwitcher({
       </button>
 
       {open && (
-        <div className={styles.switcherMenu}>
+        <div
+          ref={menuRef}
+          className={styles.switcherMenu}
+          data-testid="workspace-menu"
+          style={menuMaxHeight !== undefined ? { maxHeight: menuMaxHeight } : undefined}
+        >
           {workspaces.map((ws) => (
             <button
               key={ws.id}

@@ -116,7 +116,10 @@
   border-radius: 8px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
   z-index: 100;
-  overflow: hidden;
+  /* max-height is set inline from the space below the menu (VERM-214). */
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .switcherMenuItem {
