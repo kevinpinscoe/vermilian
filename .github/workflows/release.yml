@@ -1,15 +1,39 @@
 name: Release
 
-# Triggered by a signed vMAJOR.MINOR.PATCH tag. The `create-release` job first
-# creates a single DRAFT GitHub Release, then the build matrix builds the native
-# artifact on each OS and uploads them all into that one draft, then the
-# `channels` job publishes the release, uploads a `checksums.txt` covering every
-# asset, and updates the Homebrew Cask + Scoop manifest.
+# A signed vMAJOR.MINOR.PATCH tag, pushed by Kevin, releases Vermilian. Building
+# and publishing are separate jobs with separate privileges (VERM-195 Part 2):
 #
-# The create-release job exists to prevent a race: without a pre-created draft,
-# each concurrent `pnpm run publish` finds no release for the tag and creates its
-# own draft (GitHub permits multiple drafts per tag), scattering the platform
-# artifacts across several drafts so only one gets promoted.
+#   build     One job per platform. Read-only token, no publishing credential,
+#             no dependency cache. Makes the packages and uploads them as this
+#             run's workflow artifacts, with a manifest of each file's sha256 and
+#             the build's provenance (run, commit, runner, toolchain).
+#   verify    Read-only. Downloads this run's artifacts and refuses unless the set
+#             is complete and unaltered (scripts/release-artifacts.mjs): every
+#             expected platform and architecture and no other, the expected file
+#             names, sha256 and size as each manifest says, every manifest from
+#             this run and this commit. Then proves the gate bites: a copy with
+#             one altered file and a copy with one platform missing must both be
+#             refused.
+#   publish   Tag pushes only. The one job that can write to the repository
+#             (contents: write). It installs nothing, compiles nothing and runs
+#             nothing from the artifacts: it checks out the tagged source (for
+#             CHANGELOG.md and the verifier), downloads this run's artifacts,
+#             verifies them again, uploads them and checksums.txt to a draft
+#             release, checks the uploaded assets against checksums.txt, and only
+#             then publishes the release.
+#   channels  Tag pushes only. Holds the Homebrew tap and Scoop bucket tokens and
+#             nothing else (its GITHUB_TOKEN has no permissions). It writes the
+#             Cask and the manifest from the verified names and sha256 the publish
+#             job passes on; it downloads nothing.
+#
+# Dry run: a pull request that touches the release path, or a manual run from
+# the Actions tab, runs build and verify only. Nothing is uploaded to a release
+# and no channel changes; the builds are stamped `development`, not `stable`.
+#
+# Checksums and separated privileges narrow what a compromised step can do. They
+# do not prove an artifact is uncompromised: a compromised dependency or runner
+# in a build job produces a package that verifies cleanly. RUNBOOK.md, Release
+# process, records what each job can reach.
 #
 # Linux ships AppImage only (no .deb/.rpm — the apt/rpm index repos store package
 # files in git and an ~100 MB Electron package would bloat them), built for both
@@ -18,30 +42,210 @@ name: Release
 # replaced the .dmg in VERM-195, because the dmg maker's native dependencies
 # made node-gyp unpack the Node headers with node-tar during install. Windows
 # ships a Squirrel installer plus a portable .zip for Scoop.
-#
-# NOTE: action refs below can be pinned to commit SHAs per the outside-repo
-# directive; tags are used here for readability.
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - app/scripts/release-artifacts.mjs
+      - app/forge.config.ts
 
-permissions:
-  contents: write
+# Nothing by default; each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  create-release:
-    name: Create draft release
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TAG: ${{ github.ref_name }}
-      REPO: ${{ github.repository }}
+  build:
+    name: Build (${{ matrix.key }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pinned runner images for reproducible release builds (avoid -latest drift).
+        # macos-14 was retired: "configuration not supported", v1.2.10 run 42542330858.
+        # @reforged/maker-appimage builds for the host arch, so the arm runner
+        # yields an arm64 AppImage with no extra config. `key` must match an
+        # entry in scripts/release-artifacts.mjs EXPECTED.
+        include:
+          - { os: ubuntu-24.04, key: linux-x64 }
+          - { os: ubuntu-24.04-arm, key: linux-arm64 }
+          - { os: macos-15, key: darwin-arm64 }
+          - { os: windows-2022, key: win32-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref_name }}
+          persist-credentials: false
+
+      # AppImage tooling (appimagetool) needs FUSE 2 on the Linux runner.
+      - name: Install AppImage build deps (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && (sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2)
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.5.0
+
+      # No dependency cache: a release is built from the lockfile alone, never
+      # from a store another run wrote (VERM-195).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.15.0
+          package-manager-cache: false
+
+      - run: pnpm install --frozen-lockfile --config.side-effects-cache=false
+
+      # VERM-197: stamp the channel and the commit into the build, so About shows
+      # them. A tag push is `stable`; a dry run is `development`.
+      - name: Make
+        run: pnpm run make
+        env:
+          VERMILIAN_BUILD_CHANNEL: ${{ github.event_name == 'push' && 'stable' || 'development' }}
+          VERMILIAN_BUILD_COMMIT: ${{ github.sha }}
+
+      - name: Write the manifest
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+          WORKFLOW: ${{ github.workflow_ref }}
+        run: |
+          head=$(git rev-parse HEAD)
+          [ "$head" = "$SHA" ] || { echo "checked out $head, expected $SHA"; exit 1; }
+          version=$(node -p 'require("./package.json").version')
+          node scripts/release-artifacts.mjs manifest \
+            --make-dir out/make --out "$RUNNER_TEMP/release" \
+            --version "$version" --commit "$SHA" --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" \
+            --ref "$REF" --event "$EVENT" --workflow "$WORKFLOW" --pnpm "$(pnpm --version)"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-${{ matrix.key }}
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    name: Verify artifacts
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No run-id or token: this run's artifacts only. v8 fails on a digest mismatch.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/incoming
+
+      - name: Verify this run's artifacts
+        env:
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p 'require("./app/package.json").version')
+          if [ "$EVENT" = push ]; then
+            [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match package.json version $version"; exit 1; }
+          fi
+          node app/scripts/release-artifacts.mjs verify --in "$RUNNER_TEMP/incoming" \
+            --version "$version" --commit "$SHA" --run-id "$RUN_ID" --out "$RUNNER_TEMP/upload" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The gate must refuse what it is there to refuse, on the real artifacts.
+      - name: Controls — an altered file and a missing platform are refused
+        env:
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          version=$(node -p 'require("./app/package.json").version')
+          check() {
+            if node app/scripts/release-artifacts.mjs verify --in "$1" --version "$version" --commit "$SHA" --run-id "$RUN_ID"; then
+              echo "CONTROL FAILED: $2 was accepted"; exit 1
+            fi
+            echo "control passed: $2 was refused"
+          }
+          cp -r "$RUNNER_TEMP/incoming" "$RUNNER_TEMP/altered"
+          f=$(find "$RUNNER_TEMP/altered/release-win32-x64" -name '*.zip' | head -1)
+          printf 'x' >> "$f"
+          check "$RUNNER_TEMP/altered" "an altered $(basename "$f")"
+          cp -r "$RUNNER_TEMP/incoming" "$RUNNER_TEMP/partial"
+          rm -rf "$RUNNER_TEMP/partial/release-darwin-arm64"
+          check "$RUNNER_TEMP/partial" "a set without darwin-arm64"
+          node app/scripts/release-artifacts.mjs verify --in "$RUNNER_TEMP/incoming" --version "$version" --commit "$SHA" --run-id "$((RUN_ID + 1))" \
+            && { echo "CONTROL FAILED: another run id was accepted"; exit 1; } || echo "control passed: another run id was refused"
+
+  publish:
+    name: Publish release
+    needs: [build, verify]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      mac_zip: ${{ steps.verify.outputs.mac_zip }}
+      mac_sha: ${{ steps.verify.outputs.mac_sha }}
+      win_zip: ${{ steps.verify.outputs.win_zip }}
+      win_sha: ${{ steps.verify.outputs.win_sha }}
+    env:
+      TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
+    steps:
+      # Source only: CHANGELOG.md for the notes and the verifier. Nothing is installed or built.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag points at this commit
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+          tagged=$(git rev-parse "refs/tags/$TAG^{commit}")
+          [ "$tagged" = "$SHA" ] && [ "$(git rev-parse HEAD)" = "$SHA" ] \
+            || { echo "tag $TAG is $tagged, run commit $SHA, checkout $(git rev-parse HEAD)"; exit 1; }
+          echo "tag $TAG -> $SHA"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/incoming
+
+      - name: Verify this run's artifacts
+        id: verify
+        env:
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          version=$(node -p 'require("./app/package.json").version')
+          [ "$TAG" = "v$version" ] || { echo "tag $TAG does not match package.json version $version"; exit 1; }
+          node app/scripts/release-artifacts.mjs verify --in "$RUNNER_TEMP/incoming" \
+            --version "$version" --commit "$SHA" --run-id "$RUN_ID" \
+            --out "$RUNNER_TEMP/upload" --github-output "$GITHUB_OUTPUT"
 
       # Pull this version's section out of CHANGELOG.md so the release body holds
       # the actual notes rather than a pointer to the file. Keep a Changelog
@@ -55,126 +259,70 @@ jobs:
                 found && /^## \[/  { exit }
                 found && /^\[[0-9]+\.[0-9]+\.[0-9]+\]:/ { exit }
                 found              { print }
-              ' CHANGELOG.md | sed '/./,$!d' > /tmp/notes.md && [ -s /tmp/notes.md ]; then
-            echo "Extracted $(wc -l < /tmp/notes.md) lines of notes for $VERSION."
+              ' CHANGELOG.md | sed '/./,$!d' > "$RUNNER_TEMP/notes.md" && [ -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "Extracted $(wc -l < "$RUNNER_TEMP/notes.md") lines of notes for $VERSION."
           else
             echo "No CHANGELOG.md section for $VERSION — falling back to a pointer."
             printf 'Release %s. See [CHANGELOG.md](../../blob/main/CHANGELOG.md) for details.\n' \
-              "$TAG" > /tmp/notes.md
+              "$TAG" > "$RUNNER_TEMP/notes.md"
           fi
-          cat /tmp/notes.md
+          cat "$RUNNER_TEMP/notes.md"
 
-      # Create the single draft release before the build matrix fans out, so every
-      # build job's `pnpm run publish` finds and reuses it instead of racing to
-      # create its own. Idempotent: reuse an existing release for the tag if one
-      # is already present (e.g. on a re-run).
-      - name: Create draft release if absent
-        run: |
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            echo "Release $TAG already exists — reusing."
-          else
-            gh release create "$TAG" --repo "$REPO" --draft --title "$TAG" \
-              --notes-file /tmp/notes.md
-          fi
-
-  build:
-    name: Build & publish (${{ matrix.os }})
-    needs: create-release
-    strategy:
-      fail-fast: false
-      matrix:
-        # Pinned runner images for reproducible release builds (avoid -latest drift):
-        #   ubuntu-24.04      -> Linux x86_64 AppImage
-        #   ubuntu-24.04-arm  -> Linux arm64 AppImage (Raspberry Pi 5)
-        #   macos-15          -> Apple Silicon; builds the arm64 .zip (macos-14 was retired:
-        #                        "configuration not supported", v1.2.10 run 42542330858)
-        #   windows-2022      -> Windows x86_64 Squirrel installer + portable .zip
-        # @reforged/maker-appimage builds for the host arch, so the arm runner
-        # yields an arm64 AppImage with no extra config.
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # AppImage tooling (appimagetool) needs FUSE 2 on the Linux runner.
-      - name: Install AppImage build deps (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 11.5.0
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.15.0
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
-
-      - run: pnpm install --frozen-lockfile
-
-      # macOS builds native arm64 (the macos-15 host arch); Linux x86_64; Windows x86_64.
-      # VERM-197: stamp the stable channel and the tagged commit into the build, so
-      # About shows them. github.sha is the commit the pushed tag points at.
-      - name: Make & publish to draft release
-        run: pnpm run publish
+      # A draft is reused on a re-run; a published release is never touched.
+      - name: Upload to a draft release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERMILIAN_BUILD_CHANNEL: stable
-          VERMILIAN_BUILD_COMMIT: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if draft=$(gh release view "$TAG" --repo "$REPO" --json isDraft -q .isDraft 2>/dev/null); then
+            [ "$draft" = true ] || { echo "release $TAG is already published; refusing to change it"; exit 1; }
+            echo "Draft $TAG exists — reusing."
+          else
+            gh release create "$TAG" --repo "$REPO" --draft --verify-tag --title "$TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release upload "$TAG" --repo "$REPO" --clobber "$RUNNER_TEMP"/upload/*
 
-  channels:
-    name: Publish release & update channels
-    needs: build
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TAG: ${{ github.ref_name }}
-      REPO: ${{ github.repository }}
-    steps:
+      # Before publishing: the draft holds exactly the verified files and
+      # checksums.txt, and every asset downloads back with the verified sha256.
+      - name: Check the draft's assets against checksums.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          want=$(find "$RUNNER_TEMP/upload" -type f -printf '%f\n' | sort)
+          have=$(gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name' | sort)
+          [ "$want" = "$have" ] || { echo "draft assets differ from the verified set"; diff <(echo "$want") <(echo "$have"); exit 1; }
+          mkdir "$RUNNER_TEMP/back"
+          gh release download "$TAG" --repo "$REPO" --dir "$RUNNER_TEMP/back"
+          cmp "$RUNNER_TEMP/upload/checksums.txt" "$RUNNER_TEMP/back/checksums.txt"
+          (cd "$RUNNER_TEMP/back" && sha256sum -c checksums.txt)
+          echo "=== checksums.txt ===" && cat "$RUNNER_TEMP/back/checksums.txt"
+
       - name: Promote draft release to published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release edit "$TAG" --repo "$REPO" --draft=false --latest
 
-      # Publish a single SHA-256 manifest covering every release asset so users
-      # can verify their download: `sha256sum -c checksums.txt`. Runs after the
-      # build matrix (needs: build), so all platform artifacts are present.
-      - name: Generate and upload checksums.txt
+  channels:
+    name: Update channels
+    needs: publish
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The tap and bucket tokens are this job's only credentials.
+    permissions: {}
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.publish.outputs.version }}
+      MAC_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ needs.publish.outputs.mac_zip }}
+      MAC_SHA: ${{ needs.publish.outputs.mac_sha }}
+      WIN_URL: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ needs.publish.outputs.win_zip }}
+      WIN_SHA: ${{ needs.publish.outputs.win_sha }}
+    steps:
+      - name: Check the values from the publish job
         run: |
-          mkdir -p sums
-          gh release download "$TAG" --repo "$REPO" --dir sums
-          cd sums
-          rm -f checksums.txt   # never checksum a prior manifest (idempotent re-runs)
-          sha256sum * > checksums.txt
-          gh release upload "$TAG" --repo "$REPO" checksums.txt --clobber
-          echo "=== checksums.txt ==="
-          cat checksums.txt
-
-      - name: Download macOS + Windows artifacts
-        run: |
-          mkdir -p dist
-          gh release download "$TAG" --repo "$REPO" --dir dist \
-            --pattern '*darwin*.zip' --pattern '*win32*.zip'
-          ls -la dist
-
-      - name: Compute version, asset names, and checksums
-        id: meta
-        run: |
-          VERSION="${TAG#v}"
-          MACZIP=$(cd dist && ls *darwin*.zip | head -1)
-          WINZIP=$(cd dist && ls *win32*.zip | head -1)
-          MAC_SHA=$(sha256sum "dist/$MACZIP" | awk '{print $1}')
-          WIN_SHA=$(sha256sum "dist/$WINZIP" | awk '{print $1}')
-          BASE="https://github.com/${REPO}/releases/download/${TAG}"
-          {
-            echo "version=$VERSION"
-            echo "mac_url=$BASE/$MACZIP"
-            echo "mac_sha=$MAC_SHA"
-            echo "win_url=$BASE/$WINZIP"
-            echo "win_sha=$WIN_SHA"
-          } >> "$GITHUB_OUTPUT"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$TAG" = "v$VERSION" ] || { echo "bad version '$VERSION'"; exit 1; }
+          [[ "$MAC_SHA" =~ ^[0-9a-f]{64}$ && "$WIN_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo "bad sha256"; exit 1; }
+          [[ "$MAC_URL" == *"/Vermilian-darwin-arm64-$VERSION.zip" && "$WIN_URL" == *"/Vermilian-win32-x64-$VERSION.zip" ]] || { echo "bad asset url"; exit 1; }
 
       # --- Homebrew Cask -------------------------------------------------------
       - name: Update Homebrew tap (Cask)
@@ -185,10 +333,10 @@ jobs:
           mkdir -p tap/Casks
           cat > tap/Casks/vermilian.rb <<EOF
           cask "vermilian" do
-            version "${{ steps.meta.outputs.version }}"
-            sha256 "${{ steps.meta.outputs.mac_sha }}"
+            version "${VERSION}"
+            sha256 "${MAC_SHA}"
 
-            url "${{ steps.meta.outputs.mac_url }}"
+            url "${MAC_URL}"
             name "Vermilian"
             desc "monday.com-style desktop client for self-hosted JetBrains YouTrack"
             homepage "https://github.com/kevinpinscoe/vermilian"
@@ -227,11 +375,11 @@ jobs:
           mkdir -p bucket-repo/bucket
           cat > bucket-repo/bucket/vermilian.json <<EOF
           {
-            "version": "${{ steps.meta.outputs.version }}",
+            "version": "${VERSION}",
             "architecture": {
               "64bit": {
-                "url": "${{ steps.meta.outputs.win_url }}",
-                "hash": "${{ steps.meta.outputs.win_sha }}",
+                "url": "${WIN_URL}",
+                "hash": "${WIN_SHA}",
                 "bin": "Vermilian.exe",
                 "shortcuts": [["Vermilian.exe", "Vermilian"]]
               }

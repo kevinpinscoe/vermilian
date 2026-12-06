@@ -9,7 +9,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     // harness-tests/ checks the e2e harness's own rules; it is outside e2e/ so Playwright never collects it.
-    include: ['src/**/*.test.ts', 'harness-tests/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'harness-tests/**/*.test.ts', 'scripts/**/*.test.ts'],
     exclude: ['node_modules/**', 'out/**', 'e2e/**'],
   },
 });

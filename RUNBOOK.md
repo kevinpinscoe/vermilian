@@ -255,14 +255,62 @@ pnpm start
 ## Release process
 
 Releases are tag-driven. Pushing a signed `vMAJOR.MINOR.PATCH` tag triggers
-`.github/workflows/release.yml`, which:
+`.github/workflows/release.yml`. Building and publishing are separate jobs with separate
+privileges (VERM-195 Part 2):
 
-1. Builds the native artifact on each OS (matrix): Linux AppImage, an Apple Silicon
-   macOS `.zip` of `Vermilian.app`, Windows Squirrel installer + portable `.zip`.
-2. Uploads them all to a single **draft** GitHub Release (electron-forge GitHub publisher).
-3. The `channels` job promotes the draft to published, then commits an updated
-   Homebrew **Cask** to `kevinpinscoe/homebrew-tap` and a **Scoop** manifest to
-   `kevinpinscoe/scoop-bucket`, both pointing at the new release assets.
+1. **build**: one job per platform builds the native artifacts: Linux AppImage (x64 and
+   arm64), an Apple Silicon macOS `.zip` of `Vermilian.app`, and a Windows Squirrel installer
+   plus a portable `.zip`. Each uploads them as workflow artifacts, with a `manifest.json`
+   giving each file's size and sha256 and the build's provenance: run ID and attempt, commit,
+   ref, runner OS, architecture and image, and the Node, pnpm, Electron and Forge versions.
+2. **verify**: `app/scripts/release-artifacts.mjs verify` refuses the set unless:
+   - it is complete: every expected platform and architecture, and no other;
+   - the file names are exactly the expected ones for the version;
+   - each file's size and sha256 match its manifest, and each AppImage's ELF architecture is
+     the expected one;
+   - every manifest names this run and this commit.
+   
+   It then proves the gate works on the real artifacts: a copy with one file altered, a copy
+   with one platform missing and another run ID must all be refused.
+3. **publish** (tag pushes only):
+   - checks that the tag points at the run's commit;
+   - verifies the artifacts again;
+   - uploads them and `checksums.txt` to a **draft** release. A draft is reused on a re-run;
+     a published release is never changed;
+   - checks that the draft holds exactly those files, and that each downloads back matching
+     `checksums.txt`;
+   - only then publishes the release.
+4. **channels** (tag pushes only) commits the Homebrew **Cask** to `kevinpinscoe/homebrew-tap`
+   and the **Scoop** manifest to `kevinpinscoe/scoop-bucket`. It uses the names and sha256
+   values the publish job verified, and downloads nothing.
+
+**Dry run.** A pull request that changes `release.yml`, `release-artifacts.mjs` or
+`forge.config.ts`, or a manual run (**Actions → Release → Run workflow**), runs **build** and
+**verify** only:
+- nothing is uploaded to a release and no channel changes;
+- its builds are stamped `development`, not `stable`;
+- its artifacts expire after 7 days and are not releases: do not install or distribute them.
+
+**What each job can reach** (reviewed for VERM-195 Part 2):
+
+| Job | `GITHUB_TOKEN` | Other secrets | Installs or runs |
+| --- | --- | --- | --- |
+| build | `contents: read`, not kept on disk (`persist-credentials: false`) | none | the lockfile's dependencies (no cache), Forge `make` |
+| verify | `contents: read`, not kept on disk | none | `node` built-ins only; reads the artifacts, never runs them |
+| publish | `contents: write`, only in the steps that call `gh` | none | nothing installed or built; reads the artifacts, never runs them |
+| channels | no permissions | `HOMEBREW_TAP_TOKEN`, `SCOOP_BUCKET_TOKEN` | `git` only |
+
+The workflow's default permissions are none, and each job asks for its own. Before Part 2, every
+job had `contents: write`, and the build jobs held it while running dependency install scripts
+and the Forge build. The channels job also held `contents: write` while using both tap tokens.
+
+These checks narrow what a single compromised step can do. A dependency or build step that is
+compromised can no longer publish, change the release or push to the tap. A package swapped
+after its build is refused. **They do not prove an artifact is uncompromised.** A compromised
+dependency, runner or toolchain inside a build job still produces a package whose checksum
+matches its manifest, and passes every check. The tap and bucket tokens are personal access
+tokens: their scope is set where they were created, not by this workflow. Keep each limited to
+its one repository.
 
 Linux ships AppImage only — `.deb`/`.rpm` are intentionally not produced, because the
 `apt`/`rpm` index repos store package files in git and ~100 MB Electron packages would
@@ -289,9 +337,9 @@ Its data stays in `~/Library/Application Support/Vermilian`.
 
 | Secret | Purpose |
 | --- | --- |
-| `HOMEBREW_TAP_TOKEN` | Push the Cask commit to `homebrew-tap` |
-| `SCOOP_BUCKET_TOKEN` | Push the manifest commit to `scoop-bucket` |
-| `GITHUB_TOKEN` | Auto-injected; creates the release |
+| `HOMEBREW_TAP_TOKEN` | Push the Cask commit to `homebrew-tap` (channels job only) |
+| `SCOOP_BUCKET_TOKEN` | Push the manifest commit to `scoop-bucket` (channels job only) |
+| `GITHUB_TOKEN` | Auto-injected; writes the release in the publish job only, read-only elsewhere |
 
 ### Cut a release
 

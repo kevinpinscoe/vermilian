@@ -239,6 +239,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removes the image-size version behind Dependabot alert 72. CI now fails if any platform builds
   natively during install, checked without a dependency cache, and checks the macOS ZIP against
   the packaged app and the previous release.
+- **Release builds can no longer publish** (VERM-195 Part 2). The release workflow now builds
+  each platform in a job with a read-only token, no publishing credential and no dependency
+  cache. Each build records every file's sha256 and its provenance: the workflow run, commit,
+  runner and toolchain. A separate job builds and runs nothing. Before uploading anything, it
+  refuses a set that is incomplete, from another run or commit, or altered after the build. It
+  then checks the draft release's assets against `checksums.txt` before publishing. The Homebrew
+  and Scoop tokens now sit in a job with no other credential. A pull request that changes the
+  release path builds and verifies everything without publishing. This narrows what one
+  compromised step can do, but it does not prove a package is uncompromised.
 
 ## [1.9.0] - 2026-12-02
 
