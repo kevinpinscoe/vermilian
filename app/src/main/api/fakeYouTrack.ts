@@ -556,13 +556,25 @@ let worklogRejectionsLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_REJECT ?? 0
 // and recorded, then the answer is lost, as when the connection drops after
 // sending. The caller cannot know whether the time was logged.
 let worklogUnknownLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_UNKNOWN ?? 0) || 0;
-// Every accepted worklog, so specs can count what was logged (VERM-168).
+// VERMILIAN_E2E_WORKLOG_SERVER_ERROR=<n> (VERM-206): the next n posts are
+// created, then answered with HTTP 500, as a tracker that logs the time and
+// fails afterwards. The answer says nothing about whether it was logged.
+let worklogServerErrorLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_SERVER_ERROR ?? 0) || 0;
+// VERMILIAN_E2E_WORKLOG_NOT_SENT=<n> (VERM-206): the next n posts fail before
+// anything is sent (the work item types cannot be read): proven not logged.
+let worklogNotSentLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_NOT_SENT ?? 0) || 0;
+// Every worklog the fake tracker actually created, recorded apart from the
+// answer it gave, so specs count what was logged (VERM-168, VERM-206).
 const postedWorklogs: Array<{ issueId: string; minutes: number; worklogType: string }> = [];
 
 export async function postWorklog(
   _url: string, _token: string, issueId: string, minutes: number, worklogType: string,
 ): Promise<void> {
   issueWrites += 1;
+  if (worklogNotSentLeft > 0) {
+    worklogNotSentLeft -= 1;
+    throw { status: 503, message: 'Could not read the work item types.', notSent: true };
+  }
   if (worklogRejectionsLeft > 0) {
     worklogRejectionsLeft -= 1;
     throw { status: 400, message: 'Time tracking is disabled for this project' };
@@ -571,6 +583,10 @@ export async function postWorklog(
   if (worklogUnknownLeft > 0) {
     worklogUnknownLeft -= 1;
     throw new TypeError('fetch failed');
+  }
+  if (worklogServerErrorLeft > 0) {
+    worklogServerErrorLeft -= 1;
+    throw { status: 500, message: 'Internal Server Error' };
   }
 }
 

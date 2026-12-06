@@ -393,10 +393,13 @@ describe('fault injection', () => {
 });
 
 describe('classifyWorklogError', () => {
-  it('an HTTP error answer, or a failure before sending, is a refusal', () => {
-    expect(classifyWorklogError({ status: 400, message: 'Time tracking is disabled' })).toEqual({ kind: 'refused', error: 'Time tracking is disabled' });
-    expect(classifyWorklogError({ status: 503, message: 'Service Unavailable' }).kind).toBe('refused');
+  it('a definitive HTTP refusal, or a failure before sending, is a refusal', () => {
+    expect(classifyWorklogError({ status: 400, message: 'Time tracking is disabled' })).toEqual({ kind: 'refused', cause: 'rejected', error: 'Time tracking is disabled' });
     expect(classifyWorklogError({ notSent: true, message: 'fetch failed' }).kind).toBe('refused');
+  });
+
+  it('a server error is unknown, not a refusal: YouTrack may have logged it first (VERM-206)', () => {
+    expect(classifyWorklogError({ status: 503, message: 'Service Unavailable' })).toEqual({ kind: 'unknown', error: 'Service Unavailable' });
   });
 
   it('no answer at all is unknown', () => {

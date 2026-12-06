@@ -4,8 +4,8 @@ import type { UncertainWorklog, UncertainWorklogAction } from '../../../shared/i
 import modalLayout from '../../components/ModalLayout.module.css';
 import styles from './UncertainWorklogDialog.module.css';
 
-// VERM-168: time Vermilian sent to YouTrack without learning whether it was
-// logged. It is never re-posted on its own: the user checks YouTrack and says.
+// VERM-168, VERM-206: time Vermilian sent to YouTrack without learning whether
+// it was logged (no answer, a timeout, 408, 429 or a 5xx). It is never re-posted on its own: the user checks YouTrack and says.
 // "Decide later" keeps it and asks again the next time Vermilian starts.
 export function UncertainWorklogDialog({ entry, onDone }: { entry: UncertainWorklog; onDone: (id: string) => void }) {
   const [busy, setBusy] = useState<UncertainWorklogAction | null>(null);
@@ -13,7 +13,7 @@ export function UncertainWorklogDialog({ entry, onDone }: { entry: UncertainWork
 
   const why =
     entry.reason === 'no-answer'
-      ? 'Vermilian sent this time to YouTrack, but the connection dropped before YouTrack answered.'
+      ? 'Vermilian sent this time to YouTrack but got no answer that shows whether it was logged: the connection dropped before YouTrack answered, the request timed out, or YouTrack reported an error after receiving it.'
       : 'Vermilian closed while it was logging this time, before YouTrack confirmed it.';
 
   async function act(action: UncertainWorklogAction) {

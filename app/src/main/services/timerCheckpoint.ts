@@ -22,6 +22,9 @@
 //   owns. A plain checkpoint (a genuine crash) is logged once. A `posting` one,
 //   or a post whose answer was lost, is put to the user and never re-posted
 //   silently. A refused post keeps its file for the next start.
+// - Refused means known to have logged nothing (VERM-206): a failure before
+//   sending, a tracker rejection or an authentication failure. HTTP 408, 429,
+//   any 5xx, a dropped connection or a timeout is uncertain, never a refusal.
 import crypto from 'node:crypto';
 import fsp from 'fs/promises';
 import path from 'node:path';
@@ -51,23 +54,42 @@ interface StoredCheckpoint extends TimerCheckpointData {
   lost?: boolean;
 }
 
+/**
+ * Why a refused post is known to have logged nothing (VERM-206):
+ * - not-sent: it failed before the worklog was sent (`notSent`, no connection);
+ * - rejected: YouTrack refused it (400, 404, 410, 422);
+ * - unauthorized: authentication or permission (401, 403).
+ * Only `not-sent` is proof enough for an automatic retry. Rejected and
+ * unauthorized keep VERM-168's handling (the time is kept) until VERM-207.
+ */
+export type RefusalCause = 'not-sent' | 'rejected' | 'unauthorized';
+
 export type PostOutcome =
   | { kind: 'ok' }
-  | { kind: 'refused'; error: string }
+  | { kind: 'refused'; cause?: RefusalCause; error: string }
   | { kind: 'unknown'; error: string };
 
 export type WorklogPoster = (issueId: string, minutes: number, worklogType: string) => Promise<PostOutcome>;
 
+const REJECTED = new Set([400, 404, 410, 422]);
+const UNAUTHORIZED = new Set([401, 403]);
+
 /**
- * Whether YouTrack's answer to a worklog post is known. An HTTP error answer,
- * or a failure before the worklog was sent (notSent), is a refusal: nothing was
- * logged. Anything else (a dropped connection after sending) is unknown: the
- * time may have been logged, so it is never re-posted silently.
+ * Whether a worklog post is known to have logged nothing (VERM-206, VERM-205's
+ * table). A failure before sending, a tracker rejection (400, 404, 410, 422) or
+ * an authentication/permission failure (401, 403) is a refusal. Everything else
+ * is uncertain and never re-posted on its own: 408, 429, any 5xx, a dropped
+ * connection, a timeout, or any status not listed. YouTrack may have created
+ * the worklog before answering with an error.
  */
 export function classifyWorklogError(e: unknown): PostOutcome {
   const err = e as { status?: unknown; message?: string; notSent?: boolean } | null | undefined;
   const error = err?.message ?? 'Failed to post worklog.';
-  if (typeof err?.status === 'number' || err?.notSent === true) return { kind: 'refused', error };
+  if (err?.notSent === true) return { kind: 'refused', cause: 'not-sent', error };
+  if (typeof err?.status === 'number') {
+    if (REJECTED.has(err.status)) return { kind: 'refused', cause: 'rejected', error };
+    if (UNAUTHORIZED.has(err.status)) return { kind: 'refused', cause: 'unauthorized', error };
+  }
   return { kind: 'unknown', error };
 }
 
@@ -198,7 +220,7 @@ export class TimerCheckpointStore {
   }
 
   private async post(issueId: string, minutes: number, worklogType: string): Promise<PostOutcome> {
-    if (!this.poster) return { kind: 'refused', error: 'Worklog posting is not available.' };
+    if (!this.poster) return { kind: 'refused', cause: 'not-sent', error: 'Worklog posting is not available.' };
     try {
       return await this.poster(issueId, minutes, worklogType);
     } catch (e) {

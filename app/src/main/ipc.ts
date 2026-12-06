@@ -325,9 +325,9 @@ async function postWorklogClassified(issueId: string, minutes: number, worklogTy
   try {
     yt = await trackerConnection(await readConfig());
   } catch (e) {
-    return { kind: 'refused', error: (e as { message?: string })?.message ?? 'No YouTrack connection.' };
+    return { kind: 'refused', cause: 'not-sent', error: (e as { message?: string })?.message ?? 'No YouTrack connection.' };
   }
-  if (!yt.ok) return { kind: 'refused', error: yt.error };
+  if (!yt.ok) return { kind: 'refused', cause: 'not-sent', error: yt.error };
   try {
     await youtrackTracker(yt.url, yt.token).postWorklog(issueId, minutes, worklogType);
     return { kind: 'ok' };

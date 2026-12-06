@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A worklog with an uncertain outcome is never sent twice** (VERM-206, part A of VERM-205).
+  Vermilian treated any HTTP error answer as "nothing was logged". So when YouTrack logged the
+  time and then answered with a server error (500, 502, 503 or 504), or with 408 or 429, the time
+  was sent again: at the next start for recovered time, or at the next Stop for a running timer.
+  Now only a failure before sending is retried on its own. A 400, 404, 410 or 422 rejection, and a
+  401 or 403 authentication failure, keep the time as before. Anything else asks
+  **Was this time logged?** first, like a dropped connection.
+
 - **Updating the Mac preview no longer breaks its link** (VERM-216). On every install after the
   first, `app/scripts/mac-preview.sh` failed at its last step with "the preview link is wrong".
   macOS `mv -f` followed the existing `~/Applications/Vermilian Preview.app` link and moved the
