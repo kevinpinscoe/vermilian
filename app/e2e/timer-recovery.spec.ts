@@ -203,3 +203,100 @@ test.describe('Timer recovery (VERM-168)', () => {
     }
   });
 });
+
+// VERM-206 (VERM-205 part A): an uncertain outcome is never posted again on its
+// own; only a proven non-submission is retried. The fake tracker records each
+// worklog it creates apart from the answer it gives.
+test.describe('Worklog outcome classification (VERM-206)', () => {
+  /** A crashed run that leaves 2 minutes of work in its checkpoint. */
+  async function crashedRunWithTwoMinutes(dir: string) {
+    const first = await open(dir);
+    await first.page.clock.install();
+    await navigateToProject(first.page);
+    await startFirstRowTimer(first.page);
+    await work(first.page, 125_000);
+    await expect.poll(() => JSON.parse(fs.readFileSync(checkpointFile(dir), 'utf8')).checkpointWorkMs).toBeGreaterThanOrEqual(120_000);
+    await crash(first.app);
+  }
+
+  test('recovery: the tracker logs the time then answers HTTP 500; asked, never re-posted at the next start', async () => {
+    test.setTimeout(150_000);
+    const dir = freshUserDataDir();
+    await crashedRunWithTwoMinutes(dir);
+
+    const second = await open(dir, { VERMILIAN_E2E_WORKLOG_SERVER_ERROR: '1' });
+    try {
+      const dialog = second.page.getByTestId('uncertain-worklog-modal');
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByTestId('uncertain-worklog-text')).toContainText('2 min');
+      await expect(dialog).toContainText('YouTrack reported an error after receiving it');
+      expect(await worklogs(second.page)).toHaveLength(1); // created once
+      await expect(second.page.getByText(/Could not log .* Vermilian will try again/)).toHaveCount(0);
+      await dialog.getByTestId('uncertain-worklog-later').click();
+      await expect(dialog).toBeHidden();
+    } finally {
+      await second.app.close();
+    }
+
+    // The next start asks again and posts nothing; "already logged" settles it.
+    const third = await open(dir);
+    try {
+      const dialog = third.page.getByTestId('uncertain-worklog-modal');
+      await expect(dialog).toBeVisible();
+      expect(await worklogs(third.page)).toEqual([]);
+      await dialog.getByTestId('uncertain-worklog-discard').click();
+      await expect(dialog).toBeHidden();
+      expect(await worklogs(third.page)).toEqual([]);
+      expect(fs.readdirSync(dir).filter((f) => f.startsWith('timer-'))).toEqual([]);
+    } finally {
+      await third.app.close();
+    }
+  });
+
+  test('live Stop: the tracker logs the time then answers HTTP 500; the timer ends and the user is asked', async () => {
+    test.setTimeout(90_000);
+    const dir = freshUserDataDir();
+    const { app, page } = await open(dir, { VERMILIAN_E2E_WORKLOG_SERVER_ERROR: '1' });
+    try {
+      await page.clock.install();
+      await navigateToProject(page);
+      await startFirstRowTimer(page);
+      await work(page, 125_000);
+      await page.locator('[data-testid="focus-stop-btn"]').click();
+      const dialog = page.getByTestId('uncertain-worklog-modal');
+      await expect(dialog).toBeVisible();
+      await expect(page.locator('[data-testid="focus-overlay"]')).toHaveCount(0);
+      expect(await worklogs(page)).toHaveLength(1);
+      await dialog.getByTestId('uncertain-worklog-discard').click();
+      await expect(dialog).toBeHidden();
+      expect(await worklogs(page)).toHaveLength(1);
+      expect(fs.readdirSync(dir).filter((f) => f.startsWith('timer-'))).toEqual([]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('recovery: a failure before sending is retried at the next start and logged once', async () => {
+    test.setTimeout(150_000);
+    const dir = freshUserDataDir();
+    await crashedRunWithTwoMinutes(dir);
+
+    const second = await open(dir, { VERMILIAN_E2E_WORKLOG_NOT_SENT: '1' });
+    try {
+      await expect(second.page.getByText(/Could not log 2 min for 'TEST-1' from your previous session/)).toBeVisible();
+      await expect(second.page.getByTestId('uncertain-worklog-modal')).toHaveCount(0);
+      expect(await worklogs(second.page)).toEqual([]);
+    } finally {
+      await second.app.close();
+    }
+
+    const third = await open(dir);
+    try {
+      await expect(third.page.getByText(/Logged 2 min for 'TEST-1' from your previous session/)).toBeVisible();
+      expect(await worklogs(third.page)).toEqual([expect.objectContaining({ minutes: 2 })]);
+      await expect.poll(() => fs.readdirSync(dir).filter((f) => f.startsWith('timer-')).length).toBe(0);
+    } finally {
+      await third.app.close();
+    }
+  });
+});
