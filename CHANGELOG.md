@@ -54,6 +54,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A new Jira workspace starts from your existing Jira connection** (VERM-215). Choosing
+  **Jira** in the new-workspace form now fills in the site URL, account email and credential
+  reference from the active workspace when it is a Jira workspace, otherwise from the first Jira
+  workspace in the rail. With no Jira workspace yet, the site URL and email come from
+  **Settings → Jira**. Before, all three started empty (the credential reference as `jira-1`)
+  and had to be typed again for every Jira workspace. Anything already typed is kept, every field
+  stays editable, and switching to YouTrack resets the credential reference to `youtrack-1`.
+  Only the credential's name is copied, never a token.
+
 - **macOS now ships a `.zip` of Vermilian.app instead of a `.dmg`** (VERM-195). Download
   `Vermilian-darwin-arm64-<version>.zip`, open it, and drag Vermilian.app to Applications. Homebrew
   users need do nothing: `brew upgrade --cask vermilian` switches over. A copy installed from a

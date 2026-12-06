@@ -41,10 +41,11 @@ export function useCredentialStatus() {
 
 // The shared Jira profile from YouTrack; null when none is saved or YouTrack is
 // not reachable.
-export function useJiraProfile() {
+export function useJiraProfile(enabled = true) {
   return useQuery({
     queryKey: JIRA_PROFILE_QUERY_KEY,
     queryFn: () => window.vermilian.getJiraProfile(),
+    enabled,
   });
 }
 

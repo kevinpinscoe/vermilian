@@ -37,6 +37,10 @@ export interface Workspace {
   // ("youtrack|<server>" or "jira|<site>"), so a project is offered only to
   // workspaces on its own tracker (VERM-134). Never saved from the rail.
   backendKey?: string;
+  // Read-only, Jira workspaces under per-workspace storage only: the
+  // non-secret connection, so the new-workspace form can carry it forward
+  // (VERM-215). Never saved from the rail; never holds a token.
+  jiraConnection?: { siteUrl: string; email: string; credentialRef: string | null };
 }
 
 export interface VermilianConfig {

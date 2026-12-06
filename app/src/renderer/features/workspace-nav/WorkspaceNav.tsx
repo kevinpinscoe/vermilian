@@ -19,7 +19,8 @@ import { useWorkspaceStore } from '../../stores/workspace';
 import { useBoardDragStore } from '../../stores/boardDrag';
 import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useSharedMembership, useSharedMembershipAvailable, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY, SAVE_WORKSPACE_CONFIG_KEY } from './api';
 import { workspaceReady } from './readiness';
-import { useConfig } from '../settings/api';
+import { useConfig, useJiraProfile } from '../settings/api';
+import { formForBackend, jiraFormDefaults } from '../../../shared/newWorkspaceDefaults';
 import type { WorkspaceStorageMode } from '../../../shared/activeWorkspace';
 import { generateWorkspaceId } from '../../../shared/workspaceSchema';
 import { buildWorkspaceDocument, nextWorkspaceOrder, type NewWorkspaceBackend } from '../../../shared/workspaceSetup';
@@ -554,6 +555,8 @@ function WorkspaceSwitcher({
   const [menuMaxHeight, setMenuMaxHeight] = useState<number | undefined>(undefined);
   const active = workspaces.find((w) => w.id === activeId) ?? workspaces[0];
   const perWorkspace = storage === 'per-workspace';
+  // Fallback for a first Jira workspace; fetched only while the form is open.
+  const jiraProfile = useJiraProfile(creating && perWorkspace);
 
   useEffect(() => {
     if (!open) {
@@ -593,7 +596,13 @@ function WorkspaceSwitcher({
     setBackend(kind);
     setError(null);
     if (kind === 'youtrack' && !serverUrl) setServerUrl(defaultYouTrackUrl);
-    setCredentialRef((r) => (r === '' || r === 'youtrack-1' || r === 'jira-1' ? `${kind}-1` : r));
+    // Carry the Jira connection forward, never over what was typed (VERM-215).
+    const next = formForBackend(
+      { siteUrl, email, credentialRef }, kind, jiraFormDefaults(workspaces, activeId, jiraProfile.data),
+    );
+    setSiteUrl(next.siteUrl);
+    setEmail(next.email);
+    setCredentialRef(next.credentialRef);
   }
 
   const ready =
