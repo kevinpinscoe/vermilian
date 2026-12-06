@@ -49,6 +49,23 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 SELF="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
 say() { echo "== $*"; }
 
+# Point the link <link> at <target> (relative to the link's directory), replacing an existing
+# link, and check the result: the link names the target, and no temporary link was left behind
+# inside a bundle beside it (VERM-216).
+replace_link() {  # <target> <link>
+  local target=$1 link=$2 tmp="$2.tmp-$$" stray
+  ln -sfn "$target" "$tmp"
+  # -h: when <link> is already a link to a directory (every install after the first), replace
+  # it. Without -h, macOS mv follows it and moves the new link inside the old bundle.
+  mv -fh "$tmp" "$link"
+  [ "$(readlink "$link")" = "$target" ] || die "the preview link is wrong: $(readlink "$link")"
+  stray=$(find "$(dirname "$link")" -mindepth 2 -maxdepth 3 -name "$(basename "$link").tmp-*" -print -quit)
+  [ -z "$stray" ] || die "a temporary link was left inside a bundle: $stray"
+}
+
+# Sourced (by app/scripts/mac-preview.test.sh): define the functions above and stop here.
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
+
 MODE=install
 RESTORE=""
 case ${1:-} in
@@ -200,9 +217,7 @@ STAGE=$(mktemp -d "$APPS/.Vermilian-preview-$SHORT.XXXXXX")
 ditto -x -k "$REPORT/Vermilian-preview-$SHORT-darwin-arm64.zip" "$STAGE"
 [ -x "$STAGE/Vermilian.app/Contents/MacOS/Vermilian" ] || { rm -rf "$STAGE"; die "unpacked app is incomplete; nothing installed"; }
 mv "$STAGE" "$DEST"
-ln -sfn "Vermilian-preview-$SHORT/Vermilian.app" "$LINK.tmp-$$"
-mv -f "$LINK.tmp-$$" "$LINK"
-[ "$(readlink "$LINK")" = "Vermilian-preview-$SHORT/Vermilian.app" ] || die "the preview link is wrong: $(readlink "$LINK")"
+replace_link "Vermilian-preview-$SHORT/Vermilian.app" "$LINK"
 echo "  Installed: $DEST/Vermilian.app"
 echo "  Link: $LINK -> Vermilian-preview-$SHORT/Vermilian.app"
 echo "  Stable app untouched: /Applications/Vermilian.app"
