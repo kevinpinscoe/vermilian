@@ -233,6 +233,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one is approved, the advisories for both the installed and the proposed version are listed,
   with what the upgrade resolves, what it brings in, how each is reached, compatibility, a
   written justification, and a check of the alerts on `main` after the merge.
+- **minimatch raised to 11.0.10 in the build toolchain** (VERM-217), fixing Dependabot alert
+  132 (GHSA-3924-r96c-gp9w). It is used only by Electron Forge's packager and is not in the
+  packaged app. glob 7.2.3 (alert 131) has no compatible fix: every package that uses it needs
+  glob 7, and the fix exists only in glob 14. It stays open with a written assessment.
 - **No native module is compiled when dependencies are installed** (VERM-195). The `.dmg` maker
   needed two native modules, and building them made node-gyp download and unpack the Node
   headers with node-tar on every Mac install and on the release runner. Removing that maker also
