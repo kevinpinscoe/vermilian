@@ -16,6 +16,7 @@
     "test": "vitest run",
     "test:unit": "vitest run",
     "test:watch": "vitest",
+    "test:mac-preview": "bash scripts/mac-preview.test.sh",
     "test:e2e": "bash e2e/package-e2e-build.sh && playwright test",
     "test:e2e:fresh": "bash e2e/package-e2e-build.sh && playwright test",
     "test:release-isolation": "bash e2e/package-e2e-build.sh --release && VERMILIAN_RELEASE_ISOLATION_CHECK=1 playwright test e2e/release-recorder-isolation.spec.ts",

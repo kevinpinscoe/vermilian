@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Updating the Mac preview no longer breaks its link** (VERM-216). On every install after the
+  first, `app/scripts/mac-preview.sh` failed at its last step with "the preview link is wrong".
+  macOS `mv -f` followed the existing `~/Applications/Vermilian Preview.app` link and moved the
+  new link inside the previous preview's bundle, so the new build was installed but not linked
+  and the old bundle was left changed. The script now replaces the link with `mv -fh` and refuses
+  to finish if a temporary link is left inside a bundle. `pnpm test:mac-preview` (macOS) checks
+  this in a temporary directory, without touching installed apps.
+
 - **The new-workspace form can always be scrolled into view** (VERM-214). In a short window, with
   several workspaces listed and a backend chosen, the workspace menu ran past the bottom of the
   window. Scrolling the rail did not move it, so **Create** and **Manage workspaces…** could not
