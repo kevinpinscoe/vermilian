@@ -235,6 +235,10 @@ function projectByShortName(sn: string): YouTrackProject | undefined {
 // ─── Surface (mirrors api/youtrack.ts) ──────────────────────────────────────────
 
 export async function getCurrentUser(_url: string, _token: string): Promise<string> {
+  if (currentUserFailuresLeft > 0) {
+    currentUserFailuresLeft -= 1;
+    throw { status: 401, message: 'Unauthorized' };
+  }
   return 'E2E Tester';
 }
 
@@ -563,6 +567,15 @@ let worklogServerErrorLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_SERVER_ERR
 // VERMILIAN_E2E_WORKLOG_NOT_SENT=<n> (VERM-206): the next n posts fail before
 // anything is sent (the work item types cannot be read): proven not logged.
 let worklogNotSentLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_NOT_SENT ?? 0) || 0;
+// VERMILIAN_E2E_WORKLOG_GONE=<n> (VERM-207): the next n posts are refused with
+// HTTP 404, as for a deleted or inaccessible ticket. Nothing is created.
+let worklogGoneLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_GONE ?? 0) || 0;
+// VERMILIAN_E2E_WORKLOG_UNAUTHORIZED=<n> (VERM-207): the next n posts are
+// refused with HTTP 401. Nothing is created.
+let worklogUnauthorizedLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_UNAUTHORIZED ?? 0) || 0;
+// VERMILIAN_E2E_YT_ME_401=<n> (VERM-207): the next n credential checks
+// (getCurrentUser) fail with HTTP 401.
+let currentUserFailuresLeft = Number(process.env.VERMILIAN_E2E_YT_ME_401 ?? 0) || 0;
 // Every worklog the fake tracker actually created, recorded apart from the
 // answer it gave, so specs count what was logged (VERM-168, VERM-206).
 const postedWorklogs: Array<{ issueId: string; minutes: number; worklogType: string }> = [];
@@ -578,6 +591,14 @@ export async function postWorklog(
   if (worklogRejectionsLeft > 0) {
     worklogRejectionsLeft -= 1;
     throw { status: 400, message: 'Time tracking is disabled for this project' };
+  }
+  if (worklogGoneLeft > 0) {
+    worklogGoneLeft -= 1;
+    throw { status: 404, message: 'Issue not found' };
+  }
+  if (worklogUnauthorizedLeft > 0) {
+    worklogUnauthorizedLeft -= 1;
+    throw { status: 401, message: 'Unauthorized' };
   }
   postedWorklogs.push({ issueId, minutes, worklogType });
   if (worklogUnknownLeft > 0) {

@@ -1077,14 +1077,23 @@ process owns it, and logs each timer's time at most once.
 | File (in `~/.config/Vermilian`) | Meaning |
 | --- | --- |
 | `timer-state.json` | The running timer's checkpoint (`phase: running`), or a Stop in flight (`posting`), or a Stop whose clean-up failed after YouTrack accepted it (`posted`) |
-| `timer-recovery-<id>.json` | Time from an earlier run, waiting to be logged or decided |
+| `timer-recovery-<id>.json` | Time from an earlier run, waiting to be logged or decided; `phase: held` is time YouTrack refused, held for you (VERM-207) |
 | `timer-recovery-<id>.claimed-<pid>.json` | The same, held by the Vermilian with that process id |
 
 - **At start**, once per run: a checkpoint left by a run that has ended becomes a recovery file. A
   plain checkpoint of a minute or more is logged once (toast "Logged N min … from your previous
   session"); under a minute is removed. A `posted` one is removed unlogged. A `posting` one, or a
   post whose answer was lost, opens **Was this time logged?**, and is never posted without your
-  answer. A refused post keeps its file and is tried again at the next start.
+  answer. A post that failed before anything was sent keeps its file and is tried again at the
+  next start; that is the only automatic retry. A post YouTrack refused (400, 404, 410, 422) or
+  that failed authentication (401, 403) logged nothing: its file is marked `held` and **Time not
+  logged** opens. Held time is never sent again on its own, at any start (VERM-207).
+- **Time not logged** (held time). *Log N min to <ticket>* sends it once, to the same ticket or
+  another one you type; after a 401 or 403 Vermilian first checks the credential and sends
+  nothing if the check fails (fix it in Settings first). *It is already logged* removes it.
+  *Keep holding* asks again at the next start. *Discard…* asks for a second confirmation, then
+  removes the time without logging it. If a new submission's answer is lost, the time moves to
+  **Was this time logged?**; if YouTrack refuses it again, it stays held with the new reason.
 - **Never recovered:** this run's own timer (closing Settings, or any view, logs nothing), and a
   checkpoint or recovery file whose owning Vermilian process is still running.
 - **Was this time logged?** Open the issue in YouTrack and check its time log. *It is not there:
@@ -1092,7 +1101,9 @@ process owns it, and logs each timer's time at most once.
   again at the next start.
 - **Rollback limit:** v1.9.0 and earlier read only `timer-state.json` and recover it without
   asking. A `posting` checkpoint left there (a crash during a Stop) would be logged by an older
-  version. Recovery files are invisible to it.
+  version. Recovery files are invisible to it. A version from before VERM-207 reads a `held`
+  recovery file as plain time and posts it at every start, as before: a refusal logs nothing, so
+  this repeats the old toast but cannot log the time twice.
 - **By hand:** quit Vermilian first. Deleting a recovery file discards that time; nothing else
   reads it.
 

@@ -90,7 +90,7 @@ describe('a running timer is never recovered', () => {
     await r.recover(); // first board mount
     await r.write(timer(125_000));
     for (let i = 0; i < 3; i++) {
-      expect(await r.recover()).toEqual({ logged: [], refused: [], uncertain: [] });
+      expect(await r.recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
     }
     expect(posted).toEqual([]);
     expect(liveRecord()).toMatchObject({ checkpointWorkMs: 125_000, phase: 'running' });
@@ -102,7 +102,7 @@ describe('a running timer is never recovered', () => {
   it('even when the first recovery comes after the timer started, its own checkpoint is skipped', async () => {
     const r = run();
     await r.write(timer(125_000));
-    expect(await r.recover()).toEqual({ logged: [], refused: [], uncertain: [] });
+    expect(await r.recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
     expect(posted).toEqual([]);
     expect(realFs.existsSync(live())).toBe(true);
   });
@@ -111,7 +111,7 @@ describe('a running timer is never recovered', () => {
     const a = run();
     await a.write(timer(125_000));
     const b = run();
-    expect(await b.recover()).toEqual({ logged: [], refused: [], uncertain: [] });
+    expect(await b.recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
     expect(posted).toEqual([]);
     expect(liveRecord()).toMatchObject({ pid: a.pidNo });
   });
@@ -138,9 +138,9 @@ describe('a genuine crash is recovered once', () => {
     a.end(); // crash
 
     const b = run();
-    expect(await b.recover()).toEqual({ logged: [{ issueReadableId: 'TEST-1', minutes: 3 }], refused: [], uncertain: [] });
+    expect(await b.recover()).toEqual({ logged: [{ issueReadableId: 'TEST-1', minutes: 3 }], refused: [], uncertain: [], held: [] });
     expect(files()).toEqual([]);
-    expect(await b.recover()).toEqual({ logged: [], refused: [], uncertain: [] });
+    expect(await b.recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
     b.end();
     await run().recover();
     expect(posted).toEqual([{ issueId: '0-1', minutes: 3 }]);
@@ -157,7 +157,7 @@ describe('a genuine crash is recovered once', () => {
     const a = run();
     await a.write(timer(30_000));
     a.end();
-    expect(await run().recover()).toEqual({ logged: [], refused: [], uncertain: [] });
+    expect(await run().recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
     expect(posted).toEqual([]);
     expect(files()).toEqual([]);
   });
@@ -167,7 +167,7 @@ describe('a genuine crash is recovered once', () => {
     await a.write(timer(185_000, 1));
     a.end();
     const b = run();
-    answers = [{ kind: 'refused', error: 'Time tracking is disabled' }];
+    answers = [{ kind: 'refused', cause: 'not-sent', error: 'Could not read the work item types.' }];
     const report = await b.recover();
     expect(report.refused).toHaveLength(1);
     await b.write(timer(10_000, 2)); // new timer
@@ -187,7 +187,7 @@ describe('a completed timer is never recovered', () => {
     expect(await a.stopAndLog(t, 2)).toEqual({ status: 'logged', minutes: 2 });
     expect(liveRecord()).toMatchObject({ phase: 'posted' });
     a.end();
-    expect(await run().recover()).toEqual({ logged: [], refused: [], uncertain: [] });
+    expect(await run().recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
     expect(posted).toHaveLength(1);
     expect(files()).toEqual([]);
   });
@@ -279,7 +279,7 @@ describe("when YouTrack's answer is unknown", () => {
     answers = [{ kind: 'unknown', error: 'x' }];
     await a.stopAndLog(timer(125_000), 2);
     const b = run();
-    expect(await b.recover()).toEqual({ logged: [], refused: [], uncertain: [] });
+    expect(await b.recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
     a.end();
     const c = run();
     expect((await c.recover()).uncertain).toHaveLength(1);
@@ -290,7 +290,7 @@ describe('a refusal keeps what it refused', () => {
   it('a refused Stop keeps the timer checkpoint, so a crash still recovers it once', async () => {
     const a = run();
     const t = timer(125_000);
-    answers = [{ kind: 'refused', error: 'Time tracking is disabled' }];
+    answers = [{ kind: 'refused', cause: 'rejected', error: 'Time tracking is disabled' }];
     expect(await a.stopAndLog(t, 2)).toEqual({ status: 'refused', error: 'Time tracking is disabled' });
     expect(liveRecord()).toMatchObject({ phase: 'running', checkpointWorkMs: 125_000 });
     expect(posted).toEqual([]);
@@ -300,13 +300,13 @@ describe('a refusal keeps what it refused', () => {
     expect(posted).toHaveLength(1);
   });
 
-  it('a refused recovery keeps the file and is tried again at the next start', async () => {
+  it('a recovery that failed before sending keeps the file and is tried again at the next start', async () => {
     const a = run();
     await a.write(timer(125_000));
     a.end();
     const b = run();
-    answers = [{ kind: 'refused', error: 'Time tracking is disabled' }];
-    expect((await b.recover()).refused).toEqual([{ issueReadableId: 'TEST-1', minutes: 2, error: 'Time tracking is disabled' }]);
+    answers = [{ kind: 'refused', cause: 'not-sent', error: 'Could not read the work item types.' }];
+    expect((await b.recover()).refused).toEqual([{ issueReadableId: 'TEST-1', minutes: 2, error: 'Could not read the work item types.' }]);
     expect(recoveryFiles()).toHaveLength(1);
     b.end();
     expect((await run().recover()).logged).toHaveLength(1);
@@ -343,7 +343,7 @@ describe('fault injection', () => {
     a.end();
     fail('readFile', 'EIO'); // reading timer-state.json
     const b = run();
-    expect(await b.recover()).toEqual({ logged: [], refused: [], uncertain: [] });
+    expect(await b.recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
     expect(posted).toEqual([]);
     b.end();
     expect((await run().recover()).logged).toHaveLength(1);
@@ -365,7 +365,7 @@ describe('fault injection', () => {
   it('an unreadable checkpoint is never posted', async () => {
     realFs.writeFileSync(live(), '{"issueId": "0-1", "checkpointWorkMs": 1');
     const r = run();
-    expect(await r.recover()).toEqual({ logged: [], refused: [], uncertain: [] });
+    expect(await r.recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
     expect(posted).toEqual([]);
   });
 

@@ -77,6 +77,8 @@ import {
   type TimerStopResult,
   type UncertainWorklogAction,
   type UncertainWorklogResult,
+  type HeldWorklogAction,
+  type HeldWorklogResult,
   type GetRecommendationArgs,
   type GetRecommendationResult,
   type PostRecommendationAuditArgs,
@@ -333,6 +335,19 @@ async function postWorklogClassified(issueId: string, minutes: number, worklogTy
     return { kind: 'ok' };
   } catch (e) {
     return checkpoint.classifyWorklogError(e);
+  }
+}
+
+// VERM-207: held time after an authentication failure is sent again only once
+// YouTrack accepts the credential. Reads the current user; never posts.
+async function checkWorklogCredential(): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const yt = await trackerConnection(await readConfig());
+    if (!yt.ok) return { ok: false, error: yt.error };
+    await youtrackTracker(yt.url, yt.token).getCurrentUser();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: (e as { message?: string })?.message ?? 'The credential check failed.' };
   }
 }
 
@@ -2544,6 +2559,7 @@ export function registerIpc(): void {
   // VERM-168: Stop & log and crash recovery run in the main process, which owns
   // the checkpoint and outlives every view, so a timer's time is logged at most once.
   checkpoint.timerStore().setPoster(postWorklogClassified);
+  checkpoint.timerStore().setCredentialCheck(checkWorklogCredential);
 
   ipcMain.handle(
     IPC.timerStopAndLog,
@@ -2557,6 +2573,13 @@ export function registerIpc(): void {
     IPC.timerResolveUncertain,
     (_e, id: string, action: UncertainWorklogAction): Promise<UncertainWorklogResult> =>
       checkpoint.timerStore().resolveUncertain(id, action),
+  );
+
+  // VERM-207: the user's choice for held time. Discarding needs `confirmed: true`.
+  ipcMain.handle(
+    IPC.timerResolveHeld,
+    (_e, id: string, action: HeldWorklogAction): Promise<HeldWorklogResult> =>
+      checkpoint.timerStore().resolveHeld(id, action),
   );
 
   ipcMain.handle(IPC.timerClearCheckpoint, async (): Promise<void> => {

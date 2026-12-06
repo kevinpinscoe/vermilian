@@ -15,7 +15,8 @@ import { AiCreateModal } from './features/create-task/AiCreateModal';
 import { StandupModal } from './features/standup/StandupModal';
 import { DailyReviewModal } from './features/daily-review/DailyReviewModal';
 import { UncertainWorklogDialog } from './features/timer/UncertainWorklogDialog';
-import type { UncertainWorklog } from '../shared/ipc';
+import { HeldWorklogDialog } from './features/timer/HeldWorklogDialog';
+import type { HeldWorklog, UncertainWorklog } from '../shared/ipc';
 import { AboutDialog } from './features/about/AboutDialog';
 import { JiraListModal } from './features/jira-list/JiraListModal';
 import { FocusOverlay } from './features/timer/FocusOverlay';
@@ -258,6 +259,8 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
 
   // Time whose logging Vermilian cannot confirm, put to the user (VERM-168).
   const [uncertain, setUncertain] = useState<UncertainWorklog[]>([]);
+  // Time YouTrack refused, held until the user decides (VERM-207).
+  const [held, setHeld] = useState<HeldWorklog[]>([]);
 
   // Queries
   const config = useQuery({
@@ -319,6 +322,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
         );
       }
       setUncertain(report.uncertain);
+      setHeld(report.held);
     })();
     return () => {
       cancelled = true;
@@ -824,6 +828,22 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
         <UncertainWorklogDialog
           entry={uncertain[0]}
           onDone={(id) => setUncertain((u) => u.filter((x) => x.id !== id))}
+          onHeld={(id, entry) => {
+            setUncertain((u) => u.filter((x) => x.id !== id));
+            setHeld((h) => [...h.filter((x) => x.id !== entry.id), entry]);
+          }}
+        />
+      )}
+      {uncertain.length === 0 && held.length > 0 && (
+        <HeldWorklogDialog
+          key={held[0].id}
+          entry={held[0]}
+          onDone={(id) => setHeld((h) => h.filter((x) => x.id !== id))}
+          onHeld={(entry) => setHeld((h) => h.map((x) => (x.id === entry.id ? entry : x)))}
+          onUncertain={(id, entry) => {
+            setHeld((h) => h.filter((x) => x.id !== id));
+            setUncertain((u) => [...u.filter((x) => x.id !== entry.id), entry]);
+          }}
         />
       )}
       {showDailyReview && (
