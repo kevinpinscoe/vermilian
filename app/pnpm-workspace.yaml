@@ -45,8 +45,16 @@ overrides:
   # tar 8 removed the streaming extract() node-gyp pipes the download into), so
   # tar 8 is deliberately NOT forced here. Kevin accepted the remaining tar
   # alerts (111-116, 118-130) as a temporary risk on 2026-12-04 (VERM-193); they
-  # stay open and are tracked in VERM-194. Keep this
+  # stay open and are tracked in VERM-194. On 2026-12-06 (VERM-217, D2) Kevin
+  # extended that acceptance to GHSA-9239-v992-p74f (alert 133) alone; it is
+  # not a blanket acceptance of future tar advisories. Keep this
   # range inside 7.x until node-gyp supports tar 8, then remove the override.
+  #
+  # glob 7.2.3 (alert 131, GHSA-c6wh-w8c3-cv3g) is deliberately NOT overridden:
+  # every consumer needs the glob 7 callback API. It loads only while packaging
+  # (electron-winstaller <- @electron/asar 3), the vulnerable `ignore` path is
+  # not called, and it is never shipped. Kevin accepted it as a residual risk on
+  # 2026-12-06 (VERM-217, D1), reviewed with VERM-194; the alert stays open.
   tar: ^7.5.24
   js-yaml: ^4.2.0
   "@babel/core": ^7.29.6

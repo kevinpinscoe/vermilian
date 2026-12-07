@@ -105,7 +105,10 @@ test.describe('Credential changes: no answer or cached data from the old authori
   const held = () => page.evaluate(() => window.vermilian.debugHeldTicketReads!());
   const release = () => page.evaluate(() => window.vermilian.debugReleaseTicketReads!());
   const reads = () => page.evaluate(() => window.vermilian.debugGetTicketReads!());
-  const lastRead = async () => (await reads()).at(-1);
+  // The latest read of one ticket (VERM-213): the board's own background reads
+  // (another tracker, project keys) can land after the read under test, so the
+  // latest read of any ticket is not the one a step is checking.
+  const lastReadOf = async (key: string) => (await reads()).filter((r) => r.key === key).at(-1);
   // Reads of one ticket: the board's own background reads are not counted.
   const readsOf = async (key: string) => (await reads()).filter((r) => r.key === key).length;
   const ytDetail = (id: string, ctx: string) =>
@@ -130,7 +133,7 @@ test.describe('Credential changes: no answer or cached data from the old authori
   test('YouTrack: a credential saved in Settings discards answers and failures in flight, refuses the old context, and the replacement is used (403, then 401)', async () => {
     const ctx0 = await context();
     expect(await ytDetail('TEST-2', ctx0)).toBe('resolved');
-    expect(await lastRead()).toEqual({ tracker: 'youtrack', key: 'TEST-2', token: 'other' });
+    expect(await lastReadOf('TEST-2')).toEqual({ tracker: 'youtrack', key: 'TEST-2', token: 'other' });
 
     const lateOk = ytDetail('TEST-1', ctx0);
     const lateFail = ytDetail('TEST-3', ctx0);
@@ -151,7 +154,7 @@ test.describe('Credential changes: no answer or cached data from the old authori
 
     // The replacement, with fewer permissions: an authorization failure.
     expect(failureIn(await ytDetail('TEST-2', ctx1))).toMatchObject({ scope: 'ticket', state: 'not-readable', status: 403 });
-    expect(await lastRead()).toEqual({ tracker: 'youtrack', key: 'TEST-2', token: 'limited' });
+    expect(await lastReadOf('TEST-2')).toEqual({ tracker: 'youtrack', key: 'TEST-2', token: 'limited' });
     expect(await context()).toBe(ctx1); // one change, one move
 
     // A revoked credential: an authentication failure.
@@ -161,7 +164,7 @@ test.describe('Credential changes: no answer or cached data from the old authori
     const ctx2 = await context();
     expect(ctx2).not.toBe(ctx1);
     expect(failureIn(await ytDetail('TEST-2', ctx2))).toMatchObject({ scope: 'connection', cause: 'unauthorized', status: 401 });
-    expect(await lastRead()).toEqual({ tracker: 'youtrack', key: 'TEST-2', token: 'revoked' });
+    expect(await lastReadOf('TEST-2')).toEqual({ tracker: 'youtrack', key: 'TEST-2', token: 'revoked' });
 
     // The context id the renderer sees carries no fingerprint or credential.
     expect(ctx2).toMatch(/^\d+\.\d+$/);
@@ -200,7 +203,7 @@ test.describe('Credential changes: no answer or cached data from the old authori
   test('Jira: a credential saved in Settings drops the provider, discards answers and failures in flight, and the replacement is used (403, then 401)', async () => {
     const ctx0 = await context();
     expect(await jiraDetail('DEMO-101', ctx0)).toEqual({ ok: true });
-    expect(await lastRead()).toMatchObject({ tracker: 'jira', key: 'DEMO-101', token: 'other' });
+    expect(await lastReadOf('DEMO-101')).toMatchObject({ tracker: 'jira', key: 'DEMO-101', token: 'other' });
 
     // A Jira detail read is two issue reads (fields and content), each held.
     const lateOk = jiraDetail('DEMO-102', ctx0);
@@ -222,7 +225,7 @@ test.describe('Credential changes: no answer or cached data from the old authori
     expect(await readsOf('DEMO-101')).toBe(before);
 
     expect(await jiraDetail('DEMO-101', ctx1)).toMatchObject({ ok: false, failure: { scope: 'ticket', state: 'not-readable', status: 403 } });
-    expect(await lastRead()).toMatchObject({ tracker: 'jira', key: 'DEMO-101', token: 'limited' });
+    expect(await lastReadOf('DEMO-101')).toMatchObject({ tracker: 'jira', key: 'DEMO-101', token: 'limited' });
     expect(await context()).toBe(ctx1);
 
     const revoked = path.join(dir, 'jira-revoked');
@@ -231,7 +234,7 @@ test.describe('Credential changes: no answer or cached data from the old authori
     const ctx2 = await context();
     expect(ctx2).not.toBe(ctx1);
     expect(await jiraDetail('DEMO-101', ctx2)).toMatchObject({ ok: false, failure: { scope: 'connection', cause: 'unauthorized', status: 401 } });
-    expect(await lastRead()).toMatchObject({ tracker: 'jira', key: 'DEMO-101', token: 'revoked' });
+    expect(await lastReadOf('DEMO-101')).toMatchObject({ tracker: 'jira', key: 'DEMO-101', token: 'revoked' });
   });
 
   test('Jira: a credential saved in Settings is used by the very next read, with no failure in between to drop the provider', async () => {
@@ -242,7 +245,7 @@ test.describe('Credential changes: no answer or cached data from the old authori
     const ctx1 = await context();
     expect(ctx1).not.toBe(ctx0);
     expect(await jiraDetail('DEMO-101', ctx1)).toMatchObject({ ok: false, failure: { scope: 'ticket', state: 'not-readable', status: 403 } });
-    expect(await lastRead()).toMatchObject({ tracker: 'jira', key: 'DEMO-101', token: 'limited' });
+    expect(await lastReadOf('DEMO-101')).toMatchObject({ tracker: 'jira', key: 'DEMO-101', token: 'limited' });
   });
 
   // A provider build in flight when the credential changes (VERM-204 review):
@@ -282,7 +285,7 @@ test.describe('Credential changes: no answer or cached data from the old authori
       expect(await probes()).toBe(builds); // the replacement is still the cached provider
       // The current provider is the replacement, and nothing was sent with the old credential.
       expect(await jiraDetail('DEMO-101', ctx1)).toMatchObject({ ok: false, failure: { status: 403 } });
-      expect(await lastRead()).toMatchObject({ key: 'DEMO-101', token: 'limited' });
+      expect(await lastReadOf('DEMO-101')).toMatchObject({ key: 'DEMO-101', token: 'limited' });
       expect((await reads()).filter((r) => r.tracker === 'jira' && r.token === 'other')).toEqual([]);
     });
   }
@@ -331,7 +334,7 @@ test.describe('Credential changes: no answer or cached data from the old authori
     // nothing is saved, so the cached provider keeps the old token.
     fs.writeFileSync(jFile, E2E_LIMITED_TOKEN);
     expect(await jiraDetail('DEMO-101', ctx0)).toEqual({ ok: true });
-    expect(await lastRead()).toMatchObject({ key: 'DEMO-101', token: 'other' });
+    expect(await lastReadOf('DEMO-101')).toMatchObject({ key: 'DEMO-101', token: 'other' });
     expect(await context()).toBe(ctx0);
 
     // Corrected: a read in flight on the old provider…
@@ -349,6 +352,6 @@ test.describe('Credential changes: no answer or cached data from the old authori
     await release();
     expect(failureIn((await late as { thrown?: string }).thrown)).toMatchObject({ cause: 'superseded' });
     expect(await jiraDetail('DEMO-101', ctx1)).toMatchObject({ ok: false, failure: { status: 403 } });
-    expect(await lastRead()).toMatchObject({ key: 'DEMO-101', token: 'limited' });
+    expect(await lastReadOf('DEMO-101')).toMatchObject({ key: 'DEMO-101', token: 'limited' });
   });
 });
