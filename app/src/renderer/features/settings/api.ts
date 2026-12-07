@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { AppConfig } from '../../../shared/config';
 import type { WorkspaceSettingChange } from '../../../shared/workspaceSettings';
 
@@ -49,13 +49,37 @@ export function useJiraProfile(enabled = true) {
   });
 }
 
+export const SAVE_CONFIG_MUTATION_KEY = ['saveConfig'] as const;
+
+type SaveConfigVars = { patch: Partial<AppConfig>; entries?: WorkspaceSettingChange[] };
+
+/**
+ * The config save, as mutation options over a given client (VERM-218).
+ *
+ * The cache is refetched only when the last of overlapping saves settles. An
+ * earlier save's refetch would read app-config.json before a later save is
+ * written, and put the older value back over the later one's optimistic cache
+ * entry (a remembered sort, for one). Settled, not only succeeded: a failed
+ * save also re-reads what is really on disk.
+ */
+export function saveConfigMutationOptions(
+  qc: QueryClient,
+  save: (patch: Partial<AppConfig>, entries?: WorkspaceSettingChange[]) => Promise<unknown> =
+    (patch, entries) => window.vermilian.saveConfig(patch, entries),
+) {
+  return {
+    mutationKey: SAVE_CONFIG_MUTATION_KEY,
+    mutationFn: ({ patch, entries }: SaveConfigVars) => save(patch, entries),
+    onSettled: () => {
+      // This save still counts as mutating while its own callbacks run.
+      if (qc.isMutating({ mutationKey: SAVE_CONFIG_MUTATION_KEY }) <= 1) {
+        void qc.invalidateQueries({ queryKey: CONFIG_QUERY_KEY });
+      }
+    },
+  };
+}
+
 export function useSaveConfig() {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ patch, entries }: { patch: Partial<AppConfig>; entries?: WorkspaceSettingChange[] }) =>
-      window.vermilian.saveConfig(patch, entries),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['config'] });
-    },
-  });
+  return useMutation(saveConfigMutationOptions(qc));
 }

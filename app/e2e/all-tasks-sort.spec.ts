@@ -128,7 +128,13 @@ test.describe('All tasks sort (VERM-92)', () => {
     await expect(tid(page, 'ws-sort-select')).toHaveValue('');
 
     const choose = async (key: string, direction: 'asc' | 'desc') => {
+      const previous = await tid(page, 'ws-sort-select').inputValue();
       await tid(page, 'ws-sort-select').selectOption(key);
+      // Wait for the choice to render before reading the direction (VERM-219):
+      // read too early, it is the previous sort's, and the click below would
+      // reverse the new sort. A new key starts ascending; the same key keeps its direction.
+      await expect(tid(page, 'ws-sort-select')).toHaveValue(key);
+      if (previous !== key) await expect(tid(page, 'ws-sort-direction')).toHaveAttribute('data-direction', 'asc');
       if ((await tid(page, 'ws-sort-direction').getAttribute('data-direction')) !== direction) {
         await tid(page, 'ws-sort-direction').click();
       }
@@ -190,6 +196,25 @@ test.describe('All tasks sort (VERM-92)', () => {
     await switchTo(page, 'Sort Alpha');
     await expect(tid(page, 'ws-sort-select')).toHaveValue('priority');
     await expect.poll(() => rows(page)).toEqual(['TEST-3', 'TEST-1', 'TEST-5', 'TEST-4', 'TEST-2', 'TEST-6']);
+  });
+
+  test('a column header is not remounted when the board re-renders, so a click on it is never lost (VERM-218)', async () => {
+    const priority = await tid(page, 'ws-sort-header-priority').elementHandle();
+    const runway = await tid(page, 'ws-runway-header').elementHandle();
+    // Re-renders of every kind a sort causes: a temporary header sort, then a
+    // remembered sort with its config save and refetch.
+    await tid(page, 'ws-sort-header-summary').click();
+    await expect(tid(page, 'ws-sort-header-summary')).toHaveAttribute('aria-sort', 'ascending');
+    await tid(page, 'ws-sort-select').selectOption('priority');
+    await expect(tid(page, 'ws-sort-select')).toHaveValue('priority');
+    await expect.poll(() => savedSorts(userData)).toEqual({ [WS_A]: { key: 'priority', direction: 'asc' } });
+    // The very same header nodes are still in the page…
+    expect(await priority!.evaluate((el) => el.isConnected)).toBe(true);
+    expect(await runway!.evaluate((el) => el.isConnected)).toBe(true);
+    // …and the node held from before takes the next click.
+    await priority!.click();
+    await expect(tid(page, 'ws-sort-header-priority')).toHaveAttribute('aria-sort', 'descending');
+    await expect.poll(() => savedSorts(userData)).toEqual({ [WS_A]: { key: 'priority', direction: 'desc' } });
   });
 
   test('switching sorts writes no Runway position and no tracker field; only the remembered sort is saved', async () => {

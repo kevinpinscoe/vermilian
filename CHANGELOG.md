@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A click on an All tasks column header is no longer lost, and a sort you just chose is not
+  undone** (VERM-218). Every board re-render rebuilt the column headers, so a click landing while
+  a sort was being saved could do nothing. And when sorts changed quickly, re-reading the settings
+  after one save could briefly put the previous sort back while the next was still being saved.
+  Headers now stay in place across re-renders, and settings are re-read only once the last
+  overlapping save has finished. A failed save now re-reads them too, so the table shows what is
+  really saved. The e2e sort test also waits for a new sort to show before reading its direction
+  (VERM-219).
 - **An intermittent e2e failure in the credential-change tests** (VERM-213). Each check of
   "which token the last read used" looked at the latest fake-tracker read of any ticket, so a
   background YouTrack board read landing after the Jira read under test failed it. Each check now

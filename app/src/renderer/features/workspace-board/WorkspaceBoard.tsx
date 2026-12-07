@@ -205,6 +205,26 @@ interface WorkspaceBoardProps {
   aiUnavailableReason?: string | null;
 }
 
+// A sortable column header. Declared at module scope (VERM-218): declared inside
+// WorkspaceBoard, every board render gave React a new component type, so each
+// header was unmounted and remounted, and a click straddling a remount (a sort
+// save's config refetch re-renders the board) was lost.
+function SortTh({ field, label, className, testId, direction, onSort }: {
+  field: ColumnField | 'runwayNumber';
+  label: string;
+  className?: string;
+  testId?: string;
+  direction: 'asc' | 'desc' | null;
+  onSort: (field: ColumnField | 'runwayNumber') => void;
+}) {
+  return (
+    <th className={`${pbStyles.th} ${pbStyles.thSortable} ${className ?? ''}`} onClick={() => onSort(field)}
+      data-testid={testId ?? `ws-sort-header-${field}`} aria-sort={direction ? (direction === 'asc' ? 'ascending' : 'descending') : undefined}>
+      {label}<span className={pbStyles.sortIcon}>{direction ? (direction === 'asc' ? ' ↑' : ' ↓') : ' ↕'}</span>
+    </th>
+  );
+}
+
 export function WorkspaceBoard({
   workspaceName, projectShortNames, youtrackLogin, workspaceId, defaultAssignee,
   onSelectIssue, onNewTask, onAiCreate, onStartTimer, hasClaudeKey, aiUnavailableReason,
@@ -392,16 +412,6 @@ export function WorkspaceBoard({
     }));
   }
 
-  function SortTh({ field, label, className, testId }: { field: ColumnField | 'runwayNumber'; label: string; className?: string; testId?: string }) {
-    const direction = headerSortDirection(activeSort, field);
-    return (
-      <th className={`${pbStyles.th} ${pbStyles.thSortable} ${className ?? ''}`} onClick={() => handleSort(field)}
-        data-testid={testId ?? `ws-sort-header-${field}`} aria-sort={direction ? (direction === 'asc' ? 'ascending' : 'descending') : undefined}>
-        {label}<span className={pbStyles.sortIcon}>{direction ? (direction === 'asc' ? ' ↑' : ' ↓') : ' ↕'}</span>
-      </th>
-    );
-  }
-
   function renderRow(issue: BoardIssue) {
     const isActive = timer?.issueId === issue.id;
     return (
@@ -574,12 +584,12 @@ export function WorkspaceBoard({
               <thead>
                 <tr className={pbStyles.headerRow}>
                   {/* Runway # (VERM-90); a click chooses the Runway # sort (VERM-92). */}
-                  {workspaceId && <SortTh field="runwayNumber" label="Runway #" className={styles.thRunway} testId="ws-runway-header" />}
-                  <SortTh field="summary"  label={COLUMN_LABELS.summary}  className={pbStyles.thTask} />
-                  <SortTh field="status"   label={COLUMN_LABELS.status} />
-                  <SortTh field="priority" label={COLUMN_LABELS.priority} />
-                  <SortTh field="category" label={COLUMN_LABELS.category} />
-                  <SortTh field="dueDate"  label={COLUMN_LABELS.dueDate} />
+                  {workspaceId && <SortTh field="runwayNumber" label="Runway #" className={styles.thRunway} testId="ws-runway-header" direction={headerSortDirection(activeSort, 'runwayNumber')} onSort={handleSort} />}
+                  <SortTh field="summary"  label={COLUMN_LABELS.summary}  className={pbStyles.thTask} direction={headerSortDirection(activeSort, 'summary')} onSort={handleSort} />
+                  <SortTh field="status"   label={COLUMN_LABELS.status} direction={headerSortDirection(activeSort, 'status')} onSort={handleSort} />
+                  <SortTh field="priority" label={COLUMN_LABELS.priority} direction={headerSortDirection(activeSort, 'priority')} onSort={handleSort} />
+                  <SortTh field="category" label={COLUMN_LABELS.category} direction={headerSortDirection(activeSort, 'category')} onSort={handleSort} />
+                  <SortTh field="dueDate"  label={COLUMN_LABELS.dueDate} direction={headerSortDirection(activeSort, 'dueDate')} onSort={handleSort} />
                 </tr>
               </thead>
               <tbody>
