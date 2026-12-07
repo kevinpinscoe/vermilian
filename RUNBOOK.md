@@ -258,6 +258,12 @@ Releases are tag-driven. Pushing a signed `vMAJOR.MINOR.PATCH` tag triggers
 `.github/workflows/release.yml`. Building and publishing are separate jobs with separate
 privileges (VERM-195 Part 2):
 
+0. **authorize**: `app/scripts/verify-release-tag.sh` refuses the run unless the tag is an
+   **annotated tag signed by a key in `.github/release-signers`**, fetched from origin and
+   pointing at the run's commit. A tag name alone is not authorization: anything able to push
+   to the repository can push a tag called `vX.Y.Z`. A lightweight tag, an unsigned tag or one
+   signed by any other key builds nothing and publishes nothing. The publish job checks the
+   tag again before it uploads.
 1. **build**: one job per platform builds the native artifacts: Linux AppImage (x64 and
    arm64), an Apple Silicon macOS `.zip` of `Vermilian.app`, and a Windows Squirrel installer
    plus a portable `.zip`. Each uploads them as workflow artifacts, with a `manifest.json`
@@ -284,9 +290,11 @@ privileges (VERM-195 Part 2):
    and the **Scoop** manifest to `kevinpinscoe/scoop-bucket`. It uses the names and sha256
    values the publish job verified, and downloads nothing.
 
-**Dry run.** A pull request that changes `release.yml`, `release-artifacts.mjs` or
-`forge.config.ts`, or a manual run (**Actions → Release → Run workflow**), runs **build** and
-**verify** only:
+**Dry run.** A pull request that changes `release.yml`, `release-artifacts.mjs`,
+`verify-release-tag.sh`, `.github/release-signers` or `forge.config.ts`, or a manual run
+(**Actions → Release → Run workflow**), runs **authorize**, **build** and **verify** only:
+- **authorize** checks the check: v1.9.0 must be authorized, and v1.9.0 on another commit, a
+  lightweight tag and an unsigned annotated tag must be refused;
 - nothing is uploaded to a release and no channel changes;
 - its builds are stamped `development`, not `stable`;
 - its artifacts expire after 7 days and are not releases: do not install or distribute them.
@@ -295,10 +303,11 @@ privileges (VERM-195 Part 2):
 
 | Job | `GITHUB_TOKEN` | Other secrets | Installs or runs |
 | --- | --- | --- | --- |
+| authorize | `contents: read`, not kept on disk | none | `git` and `ssh-keygen` only |
 | build | `contents: read`, not kept on disk (`persist-credentials: false`) | none | the lockfile's dependencies (no cache), Forge `make` |
 | verify | `contents: read`, not kept on disk | none | `node` built-ins only; reads the artifacts, never runs them |
-| publish | `contents: write`, only in the steps that call `gh` | none | nothing installed or built; reads the artifacts, never runs them |
-| channels | no permissions | `HOMEBREW_TAP_TOKEN`, `SCOOP_BUCKET_TOKEN` | `git` only |
+| publish (`release` environment) | `contents: write`, only in the steps that call `gh` | none | nothing installed or built; reads the artifacts, never runs them |
+| channels (`release` environment) | no permissions | `HOMEBREW_TAP_TOKEN`, `SCOOP_BUCKET_TOKEN` | `git` only |
 
 The workflow's default permissions are none, and each job asks for its own. Before Part 2, every
 job had `contents: write`, and the build jobs held it while running dependency install scripts
@@ -311,6 +320,18 @@ dependency, runner or toolchain inside a build job still produces a package whos
 matches its manifest, and passes every check. The tap and bucket tokens are personal access
 tokens: their scope is set where they were created, not by this workflow. Keep each limited to
 its one repository.
+
+**Where each guarantee comes from.**
+- **Tag authorization** rests on the signing key, `~/.ssh/id_ed25519_signing` on the FLDW. Anyone
+  who can use that key can authorize a release, and anyone who can change
+  `.github/release-signers` on main can add a key. Main has no branch protection, so repository
+  write access is still the root of trust.
+- **Publication credentials:** the tap and bucket tokens must be secrets of the `release`
+  environment, whose deployment policy admits only `v*` tags. Then no pull request or branch
+  run can read them, even from an edited workflow. As repository secrets, any workflow on any
+  branch could read them.
+- **What the dry run does not exercise:** the publish and channels jobs, and real publication.
+  They run only on a signed tag push.
 
 Linux ships AppImage only — `.deb`/`.rpm` are intentionally not produced, because the
 `apt`/`rpm` index repos store package files in git and ~100 MB Electron packages would
@@ -333,7 +354,20 @@ Upgrades are unaffected. The bundle identifier (`com.electron.vermilian`), name 
 are the same as the `.dmg` releases', so a copy installed from a `.dmg` is replaced in place.
 Its data stays in `~/Library/Application Support/Vermilian`.
 
-### Required repo secrets
+### Required secrets (`release` environment)
+
+The tap and bucket tokens live in the **`release`** environment (**Settings → Environments →
+release**). Its deployment branches and tags are **Selected**, with only the tag rule `v*`. Do not
+keep them as repository secrets as well. To set it up once:
+
+```bash
+R=kevinpinscoe/vermilian
+gh api -X PUT repos/$R/environments/release --input - <<<'{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
+gh api -X POST repos/$R/environments/release/deployment-branch-policies -f name='v*' -f type=tag
+gh secret set HOMEBREW_TAP_TOKEN --env release --repo $R   # prompts for the value
+gh secret set SCOOP_BUCKET_TOKEN --env release --repo $R
+gh secret delete HOMEBREW_TAP_TOKEN --repo $R && gh secret delete SCOOP_BUCKET_TOKEN --repo $R
+```
 
 | Secret | Purpose |
 | --- | --- |
@@ -352,7 +386,10 @@ git push origin main
 git push origin vX.Y.Z          # this push triggers the release workflow
 ```
 
-Verify the signed tag with `git tag -v vX.Y.Z`. Watch the run with
+Sign the tag with the key in `.github/release-signers` (`~/.ssh/id_ed25519_signing`), or the
+release refuses it. Verify it first with
+`git -c gpg.ssh.allowedSignersFile=.github/release-signers tag -v vX.Y.Z`. To rotate the key,
+change `.github/release-signers` on main in its own reviewed pull request before tagging. Watch the run with
 `gh run watch --repo kevinpinscoe/vermilian`.
 
 ---
