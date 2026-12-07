@@ -131,6 +131,13 @@ overrides:
   "brace-expansion@1": ^1.1.18
   "brace-expansion@2": ^2.1.4
   "brace-expansion@5": ^5.0.9
+  # minimatch — alert 132 (VERM-217), GHSA-3924-r96c-gp9w / CVE-2026-141514,
+  # low: a `__proto__` key in minimatch() options poisons the shared matcher
+  # cache. Affects 11.0.6-11.0.9; patched in 11.0.10. One 11.x copy, via
+  # @electron/asar 4 <- @electron/packager (build only; asar declares ^11.0.1,
+  # so this is a patch within its own range). Scoped to major 11: the tree also
+  # resolves minimatch 3.x (asar 3, glob 7), which this advisory does not affect.
+  "minimatch@11": ^11.0.10
   # VERM-52 (alerts 74, 107, 101). None of these is in the packaged app's
   # bundle (verified against the packaged app.asar), but they run on developer
   # machines and in CI, so they are patched rather than dismissed.
