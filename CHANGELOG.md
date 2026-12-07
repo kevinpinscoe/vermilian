@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"Not this week" no longer silently does nothing just after start-up** (VERM-220). On first
+  launch the Priority Desk can show candidates before the app has settled on a workspace, and a
+  dismissal made then was saved under no workspace, so the card stayed and nothing said why.
+  The button is now unavailable for that moment and enabled once the workspace has settled.
+
 - **Quitting or closing the window with a ticket edit in progress now asks first** (VERM-157).
   The ticket panel's inline editors (summary, text, number and link fields) and a Jira ticket's
   *Why now* save on blur, Enter or their Save button, and Cmd-Q, Ctrl+Q or the window's close
