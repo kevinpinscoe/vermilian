@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"Not this week" no longer silently does nothing just after start-up** (VERM-220). On first
+  launch the Priority Desk can show candidates before the app has settled on a workspace, and a
+  dismissal made then was saved under no workspace, so the card stayed and nothing said why.
+  The button is now unavailable for that moment and enabled once the workspace has settled.
+
 - **A click on an All tasks column header is no longer lost, and a sort you just chose is not
   undone** (VERM-218). Every board re-render rebuilt the column headers, so a click landing while
   a sort was being saved could do nothing. And when sorts changed quickly, re-reading the settings

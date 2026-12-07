@@ -27,7 +27,7 @@
  */
 
 import { test, expect, Page } from '@playwright/test';
-import { launchApp } from './helpers/launch';
+import { freshUserDataDir, launchApp, launchAppWithUserDataDir } from './helpers/launch';
 import type { ElectronApplication } from '@playwright/test';
 
 async function openChooseNext(page: Page) {
@@ -317,5 +317,35 @@ test.describe('Priority Desk — Choose next', () => {
   test('no free-text search box is offered in Choose next — full search stays in All tasks', async () => {
     await openChooseNext(page);
     await expect(page.locator('[data-testid="priority-desk-choose-next"] input[type="search"], [data-testid="priority-desk-choose-next"] input[placeholder*="Search" i]')).toHaveCount(0);
+  });
+});
+
+// VERM-220: on first launch the rail and Choose next render before the main
+// process has settled on a workspace (VERM-191), and until then the renderer's
+// active workspace is ''. A "Not this week" made then was saved under '' and
+// matched nothing once the workspace settled, so the card stayed with no
+// error (main E2E on ce765c3, :236). The first layout save is held here, so
+// that window is open on every run.
+test.describe('Priority Desk — "Not this week" before the workspace has settled (VERM-220)', () => {
+  let app: ElectronApplication;
+  let page: Page;
+
+  test.beforeEach(async () => {
+    app = await launchAppWithUserDataDir(freshUserDataDir(), { VERMILIAN_E2E_FIRST_LAYOUT_SAVE_HOLD_MS: '2500' });
+    page = await app.firstWindow();
+    await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+  });
+  test.afterEach(async () => { await app.close(); });
+
+  test('a dismissal made while the workspace is settling still removes the card', async () => {
+    await openChooseNext(page);
+    await expect(page.locator('[data-testid="workspace-rail"]')).toHaveAttribute('data-workspace-ready', 'false');
+    // Not offered until there is a workspace to record it in; the click waits for it.
+    await expect(page.locator('[data-testid="priority-desk-candidate-dismiss-0-e1-1"]')).toBeDisabled();
+    await page.locator('[data-testid="priority-desk-candidate-dismiss-0-e1-1"]').click();
+    await expect(page.locator('[data-testid="workspace-rail"]')).toHaveAttribute('data-workspace-ready', 'true', { timeout: 15_000 });
+    await expect(page.locator('[data-testid="priority-desk-candidate-0-e1-1"]')).toHaveCount(0, { timeout: 10_000 });
+    const dismissals = await page.evaluate(() => window.vermilian.getDismissals());
+    expect(Object.values(dismissals).map((d) => d.workspace)).toEqual(['workspace-default']);
   });
 });

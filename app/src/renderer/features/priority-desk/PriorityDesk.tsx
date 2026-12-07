@@ -352,7 +352,10 @@ function ChooseNext({
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const dismissIssue = useDismissIssue();
 
+  // Until the workspace has settled the active workspace is '' (VERM-191), and a
+  // dismissal saved under it would match nothing once it settles (VERM-220).
   function handleDismiss(issueId: string) {
+    if (!activeWorkspaceId) return;
     dismissIssue.mutate({ workspace: activeWorkspaceId, issueId, dismissedWeekOf: currentWeekMonday() });
   }
 
@@ -805,6 +808,7 @@ function CandidateCard({
           size="small"
           kind="tertiary"
           onClick={(e) => { e.stopPropagation(); onDismiss(issue.id); }}
+          disabled={!activeWorkspaceId}
           data-testid={`priority-desk-candidate-dismiss-${issue.id}`}
         >
           Not this week
