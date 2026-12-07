@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Quitting or closing the window with a ticket edit in progress now asks first** (VERM-157).
+  The ticket panel's inline editors (summary, text, number and link fields) and a Jira ticket's
+  *Why now* save on blur, Enter or their Save button, and Cmd-Q, Ctrl+Q or the window's close
+  button blurred nothing, so the edit was lost without a prompt. They now count as unsaved
+  changes: the prompt names them (for example "Summary of TEST-2"), **Save** commits them,
+  **Quit without saving** or **Close without saving** drops them, and **Cancel** keeps editing.
+  The prompt taking the focus no longer commits the edit behind its back.
+
 - **A click on an All tasks column header is no longer lost, and a sort you just chose is not
   undone** (VERM-218). Every board re-render rebuilt the column headers, so a click landing while
   a sort was being saved could do nothing. And when sorts changed quickly, re-reading the settings

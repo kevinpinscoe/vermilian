@@ -12,12 +12,20 @@ export interface UnsavedDraft {
 
 interface UnsavedStore {
   drafts: Record<string, UnsavedDraft>;
+  /**
+   * The quit prompt is open (VERM-157). It takes the focus, and an inline
+   * editor that commits on blur must not save behind the prompt's back:
+   * the prompt's answer decides.
+   */
+  promptOpen: boolean;
   register(id: string, draft: UnsavedDraft): void;
   unregister(id: string): void;
+  setPromptOpen(open: boolean): void;
 }
 
 export const useUnsavedStore = create<UnsavedStore>((set) => ({
   drafts: {},
+  promptOpen: false,
   register(id, draft) {
     set((s) => ({ drafts: { ...s.drafts, [id]: draft } }));
   },
@@ -29,4 +37,12 @@ export const useUnsavedStore = create<UnsavedStore>((set) => ({
       return { drafts };
     });
   },
+  setPromptOpen(open) {
+    set((s) => (s.promptOpen === open ? s : { promptOpen: open }));
+  },
 }));
+
+/** Whether a blur may commit an inline edit: not while the quit prompt has taken the focus. */
+export function blurMayCommit(): boolean {
+  return !useUnsavedStore.getState().promptOpen;
+}
