@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A click on an All tasks column header is no longer lost, and a sort you just chose is not
+  undone** (VERM-218). Every board re-render rebuilt the column headers, so a click landing while
+  a sort was being saved could do nothing. And when sorts changed quickly, re-reading the settings
+  after one save could briefly put the previous sort back while the next was still being saved.
+  Headers now stay in place across re-renders, and settings are re-read only once the last
+  overlapping save has finished. A failed save now re-reads them too, so the table shows what is
+  really saved. The e2e sort test also waits for a new sort to show before reading its direction
+  (VERM-219).
 - **Time YouTrack refuses is held for you, not re-sent at every start** (VERM-207, part B of
   VERM-205). A recovered timer whose worklog YouTrack rejected (400, 404, 410, 422: a deleted or
   hidden ticket, or time tracking switched off) or refused for authentication (401, 403) was
