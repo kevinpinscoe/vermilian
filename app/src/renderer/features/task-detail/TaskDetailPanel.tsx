@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { useUnsavedDraft } from '../quit/useUnsavedDraft';
+import { blurMayCommit } from '../../stores/unsaved';
 import { Loader, Text, AttentionBox, Button, IconButton } from '@vibe/core';
 import { CloseSmall, Delete, Play, Retry } from '@vibe/icons';
 import type { IssueDetail } from '../../../shared/workspace';
@@ -49,22 +51,41 @@ const SELECT_COLOR_MAPS: Partial<Record<FieldKey, Record<string, string>>> = {
 
 // ─── Inline field editors ─────────────────────────────────────────────────────
 
+/**
+ * Names an inline editor's unsubmitted change for the quit prompt (VERM-157).
+ * The editors save on blur or Enter, and quitting or closing the window blurs
+ * nothing, so an edit in progress registers as unsaved until it is committed.
+ */
+interface UnsavedName {
+  id: string;
+  label: string;
+}
+
+/** Commits an editor's draft for the quit prompt's Save; resolves once the save has started. */
+async function saveDraft(commit: () => void | Promise<void>): Promise<boolean> {
+  await commit();
+  return true;
+}
+
 interface TextFieldProps {
   value: string | null;
   placeholder?: string;
   multiline?: boolean;
   readOnly?: boolean;
-  onSave: (v: string | null) => void;
+  onSave: (v: string | null) => void | Promise<void>;
   onEnter?: () => void;
+  unsaved?: UnsavedName;
 }
 
-function TextField({ value, placeholder, multiline, readOnly, onSave, onEnter }: TextFieldProps) {
+function TextField({ value, placeholder, multiline, readOnly, onSave, onEnter, unsaved }: TextFieldProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value ?? '');
+  const dirty = !readOnly && editing && (draft.trim() || null) !== (value || null);
+  useUnsavedDraft(unsaved?.id ?? '', unsaved?.label ?? '', !!unsaved && dirty, () => saveDraft(commit));
 
   function commit() {
     setEditing(false);
-    onSave(draft.trim() || null);
+    return onSave(draft.trim() || null);
   }
 
   function revert() {
@@ -94,7 +115,7 @@ function TextField({ value, placeholder, multiline, readOnly, onSave, onEnter }:
         className={`${styles.fieldInput} ${styles.fieldInputMultiline}`}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
+        onBlur={() => { if (blurMayCommit()) void commit(); }}
         onKeyDown={(e) => {
           if (e.key === 'Escape') revert();
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { commit(); onEnter?.(); }
@@ -110,7 +131,7 @@ function TextField({ value, placeholder, multiline, readOnly, onSave, onEnter }:
       className={styles.fieldInput}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      onBlur={() => { if (blurMayCommit()) void commit(); }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') { commit(); onEnter?.(); }
         if (e.key === 'Escape') revert();
@@ -275,8 +296,9 @@ function DateField({ value, onSave, onEnter }: DateFieldProps) {
 
 interface NumberFieldProps {
   value: number | null;
-  onSave: (v: number | null) => void;
+  onSave: (v: number | null) => void | Promise<void>;
   onEnter?: () => void;
+  unsaved?: UnsavedName;
 }
 
 function clampPercent(raw: string): number | null {
@@ -285,13 +307,15 @@ function clampPercent(raw: string): number | null {
   return Number.isNaN(n) ? null : Math.max(0, Math.min(100, Math.round(n)));
 }
 
-function NumberField({ value, onSave, onEnter }: NumberFieldProps) {
+function NumberField({ value, onSave, onEnter, unsaved }: NumberFieldProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value === null ? '' : String(value));
+  const dirty = editing && clampPercent(draft) !== value;
+  useUnsavedDraft(unsaved?.id ?? '', unsaved?.label ?? '', !!unsaved && dirty, () => saveDraft(commit));
 
   function commit() {
     setEditing(false);
-    onSave(clampPercent(draft));
+    return onSave(clampPercent(draft));
   }
 
   function revert() {
@@ -320,7 +344,7 @@ function NumberField({ value, onSave, onEnter }: NumberFieldProps) {
       className={styles.fieldInput}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      onBlur={() => { if (blurMayCommit()) void commit(); }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') { commit(); onEnter?.(); }
         if (e.key === 'Escape') revert();
@@ -332,17 +356,20 @@ function NumberField({ value, onSave, onEnter }: NumberFieldProps) {
 
 interface LinkFieldProps {
   value: string | null;
-  onSave: (v: string | null) => void;
+  onSave: (v: string | null) => void | Promise<void>;
   onEnter?: () => void;
+  unsaved?: UnsavedName;
 }
 
-function LinkField({ value, onSave, onEnter }: LinkFieldProps) {
+function LinkField({ value, onSave, onEnter, unsaved }: LinkFieldProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value ?? '');
+  const dirty = editing && (draft.trim() || null) !== (value || null);
+  useUnsavedDraft(unsaved?.id ?? '', unsaved?.label ?? '', !!unsaved && dirty, () => saveDraft(commit));
 
   function commit() {
     setEditing(false);
-    onSave(draft.trim() || null);
+    return onSave(draft.trim() || null);
   }
 
   if (!editing) {
@@ -383,7 +410,7 @@ function LinkField({ value, onSave, onEnter }: LinkFieldProps) {
       className={styles.fieldInput}
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
-      onBlur={commit}
+      onBlur={() => { if (blurMayCommit()) void commit(); }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') { commit(); onEnter?.(); }
         if (e.key === 'Escape') setEditing(false);
@@ -558,13 +585,12 @@ export function TaskDetailPanel({
   // doesn't snap back to the old value while the API call is in flight.
   // On failure, the snapshot is restored and usePatchIssue shows an error toast.
   const patch = useCallback(
-    (field: string, value: string | number | null) => {
+    (field: string, value: string | number | null): Promise<void> => {
       // A refresh still reading the issue would answer with the value from before this edit.
-      if (refresh.busy) {
-        void queryClient.cancelQueries({ queryKey: detailKey, exact: true }).then(apply);
-      } else {
-        apply();
-      }
+      // Resolves once the save has started, so the quit prompt's Save can wait for it.
+      if (refresh.busy) return queryClient.cancelQueries({ queryKey: detailKey, exact: true }).then(apply);
+      apply();
+      return Promise.resolve();
       function apply() {
         const snapshot = queryClient.getQueryData<IssueDetail>(detailKey);
         if (snapshot) {
@@ -622,6 +648,7 @@ export function TaskDetailPanel({
           }
 
           const onSave = (v: string | number | null) => patch(key, v);
+          const unsaved = issue ? { id: `ticket-${issue.idReadable}-${key}`, label: `${def.label} of ${issue.idReadable}` } : undefined;
           const onEnter = () => advanceField(key);
 
           switch (def.editor) {
@@ -648,13 +675,13 @@ export function TaskDetailPanel({
             case 'number':
               return (
                 <FieldRow key={key} label={def.label} fieldName={key}>
-                  <NumberField value={value as number | null} onSave={onSave} onEnter={onEnter} />
+                  <NumberField value={value as number | null} onSave={onSave} onEnter={onEnter} unsaved={unsaved} />
                 </FieldRow>
               );
             case 'link':
               return (
                 <FieldRow key={key} label={def.label} fieldName={key}>
-                  <LinkField value={value as string | null} onSave={onSave} onEnter={onEnter} />
+                  <LinkField value={value as string | null} onSave={onSave} onEnter={onEnter} unsaved={unsaved} />
                 </FieldRow>
               );
             case 'text':
@@ -667,6 +694,7 @@ export function TaskDetailPanel({
                     multiline={MULTILINE_KEYS.has(key)}
                     onSave={onSave}
                     onEnter={MULTILINE_KEYS.has(key) ? undefined : onEnter}
+                    unsaved={unsaved}
                   />
                 </FieldRow>
               );
@@ -828,6 +856,7 @@ export function TaskDetailPanel({
               placeholder="Summary"
               onSave={(v) => patch('summary', v ?? '')}
               onEnter={() => advanceField('summary')}
+              unsaved={{ id: `ticket-${issue.idReadable}-summary`, label: `Summary of ${issue.idReadable}` }}
             />
           </div>
 
