@@ -71,6 +71,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Mac preview's data restore no longer brings timer time back** (VERM-221).
+  `mac-preview.sh --restore-data` now refuses, changing nothing, while the current data or the
+  backup holds a timer checkpoint or recovery file. Restoring an older copy could log time twice,
+  and a build from before VERM-206/207 re-sends held time on its own. Settle **Time not logged**
+  and **Was this time logged?** in the preview first.
+
 - **"Not this week" no longer silently does nothing just after start-up** (VERM-220). On first
   launch the Priority Desk can show candidates before the app has settled on a workspace, and a
   dismissal made then was saved under no workspace, so the card stayed and nothing said why.

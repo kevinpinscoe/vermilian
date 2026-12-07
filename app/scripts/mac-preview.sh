@@ -31,6 +31,9 @@ set -euo pipefail
 # Rollback: quit the preview and start /Applications/Vermilian.app. To put the local data back
 # as it was, quit Vermilian and run:
 #   bash /path/to/vermilian/app/scripts/mac-preview.sh --restore-data <backup-dir>
+# Before going back to a build without VERM-206/207, settle every Time not logged and Was this
+# time logged? entry in the preview: an older build re-sends held time on its own. The restore
+# refuses, changing nothing, while the current data or the backup holds any timer file (VERM-221).
 #
 # Every command the script prints for you to run uses its own absolute path, so it works from
 # whatever directory your shell is in (VERM-212).
@@ -61,6 +64,33 @@ replace_link() {  # <target> <link>
   [ "$(readlink "$link")" = "$target" ] || die "the preview link is wrong: $(readlink "$link")"
   stray=$(find "$(dirname "$link")" -mindepth 2 -maxdepth 3 -name "$(basename "$link").tmp-*" -print -quit)
   [ -z "$stray" ] || die "a temporary link was left inside a bundle: $stray"
+}
+
+# Timer files in data directory <dir>: the running timer's checkpoint and recovery files, held or
+# awaiting "Was this time logged?" (RUNBOOK.md, "Timer recovery"). Prints their names, one per line.
+timer_files() {  # <dir>
+  [ -d "$1" ] || return 0
+  find "$1" -maxdepth 1 -type f \( -name 'timer-state.json' -o -name 'timer-recovery-*.json' \) -exec basename {} \; | LC_ALL=C sort
+}
+
+# A restore must not put timer time back, or replace time that is still unresolved: an older copy
+# can log time twice, and a build from before VERM-206/207 re-sends held time on its own
+# (RUNBOOK.md, "Downgrading while held time ... is unsafe"). Refuses, changing nothing, when the
+# current data or the backup holds any timer file.
+refuse_restore_over_timer_time() {  # <current-data-dir> <backup-data-dir>
+  local live backup
+  live=$(timer_files "$1"); backup=$(timer_files "$2")
+  if [ -n "$live" ]; then
+    die "the current data holds timer time that is not resolved yet:
+$(printf '%s\n' "$live" | sed 's/^/    /')
+  Start the preview and settle it first (Time not logged / Was this time logged?, or stop the timer),
+  quit, and rerun. Nothing was changed."
+  fi
+  if [ -n "$backup" ]; then
+    die "the backup holds timer time from when it was made:
+$(printf '%s\n' "$backup" | sed 's/^/    /')
+  Restoring it could log that time again if it has been logged since. Nothing was changed."
+  fi
 }
 
 # Sourced (by app/scripts/mac-preview.test.sh): define the functions above and stop here.
@@ -116,6 +146,7 @@ if [ "$MODE" = restore ]; then
   require_not_running
   [ -f "$RESTORE/COMPLETE" ] && [ -f "$RESTORE/MANIFEST" ] && [ -d "$RESTORE/data" ] || die "$RESTORE is not a complete backup made by this script"
   verify_copy "$RESTORE/MANIFEST" "$RESTORE/data" || die "the backup no longer matches its manifest; nothing changed"
+  refuse_restore_over_timer_time "$APP_DATA" "$RESTORE/data"
   PARENT=$(dirname "$APP_DATA")
   STAGED="$PARENT/.Vermilian.restore-$STAMP"
   cp -Rp "$RESTORE/data" "$STAGED"
