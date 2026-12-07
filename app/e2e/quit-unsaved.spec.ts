@@ -51,6 +51,16 @@ async function editTicketSummary(page: Page, text: string) {
 // Clicks a button that quits the app and waits for it to exit. The process can
 // be gone before the click is acknowledged, so the click itself may reject;
 // the exit is what the test checks.
+/**
+ * Exits without asking and waits until the process has closed, so it cannot
+ * overlap the next test's app (VERM-230): evaluate() returns before 'close'.
+ */
+async function exitAndWait(app: ElectronApplication) {
+  const closed = app.waitForEvent('close').catch(() => undefined);
+  await app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => undefined);
+  await closed;
+}
+
 async function clickAndExit(app: ElectronApplication, page: Page, testId: string) {
   const closed = app.waitForEvent('close');
   await page.locator(`[data-testid="${testId}"]`).click().catch(() => undefined);
@@ -63,10 +73,19 @@ test.describe('Quitting with unsaved changes (VERM-123)', () => {
   let userDataDir: string;
   let exited: boolean;
 
+  // Only the app this test launched sets `exited` (VERM-230). A previous
+  // test's app can still be exiting when the next one starts: its late
+  // 'close' must not read as this app quitting.
+  function watchExit(launched: ElectronApplication) {
+    launched.on('close', () => {
+      if (app === launched) exited = true;
+    });
+  }
+
   async function launch() {
     app = await launchAppWithUserDataDir(userDataDir);
     exited = false;
-    app.on('close', () => { exited = true; });
+    watchExit(app);
     page = await app.firstWindow();
     await waitForWorkspaceReady(page);
   }
@@ -79,7 +98,7 @@ test.describe('Quitting with unsaved changes (VERM-123)', () => {
   test.afterEach(async () => {
     if (exited) return;
     // Whatever a test left open, leave without asking.
-    await app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => undefined);
+    await exitAndWait(app);
   });
 
   test('with nothing unsaved, quitting asks nothing', async () => {
@@ -175,6 +194,15 @@ test.describe('Save and quit from Add projects (VERM-123 review)', () => {
   let env: Record<string, string>;
   let exited: boolean;
 
+  // Only the app this test launched sets `exited` (VERM-230). A previous
+  // test's app can still be exiting when the next one starts: its late
+  // 'close' must not read as this app quitting.
+  function watchExit(launched: ElectronApplication) {
+    launched.on('close', () => {
+      if (app === launched) exited = true;
+    });
+  }
+
   const doc: WorkspaceDocument = {
     schema: WORKSPACE_SCHEMA_VERSION,
     workspaceId: 'ws-e2equit',
@@ -190,7 +218,7 @@ test.describe('Save and quit from Add projects (VERM-123 review)', () => {
   async function launch() {
     app = await launchAppWithUserDataDir(userDataDir, env);
     exited = false;
-    app.on('close', () => { exited = true; });
+    watchExit(app);
     page = await app.firstWindow();
     await expect(page.locator('[data-testid="workspace-switcher"]')).toContainText('Quit Space', { timeout: 15_000 });
   }
@@ -207,7 +235,7 @@ test.describe('Save and quit from Add projects (VERM-123 review)', () => {
 
   test.afterEach(async () => {
     if (exited) return;
-    await app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => undefined);
+    await exitAndWait(app);
   });
 
   test('a refused save keeps the picker and its ticks; a retry saves them and quits', async () => {
@@ -245,6 +273,15 @@ test.describe('Closing the window without quitting, as on macOS (VERM-123 review
   let page: Page;
   let exited: boolean;
 
+  // Only the app this test launched sets `exited` (VERM-230). A previous
+  // test's app can still be exiting when the next one starts: its late
+  // 'close' must not read as this app quitting.
+  function watchExit(launched: ElectronApplication) {
+    launched.on('close', () => {
+      if (app === launched) exited = true;
+    });
+  }
+
   const windowCount = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
 
   // Replaces the native dialog a windowless quit uses; records each call.
@@ -264,14 +301,14 @@ test.describe('Closing the window without quitting, as on macOS (VERM-123 review
   test.beforeEach(async () => {
     app = await launchAppWithUserDataDir(freshUserDataDir(), { VERMILIAN_E2E_WINDOW_CLOSE: 'keep-running' });
     exited = false;
-    app.on('close', () => { exited = true; });
+    watchExit(app);
     page = await app.firstWindow();
     await waitForWorkspaceReady(page);
   });
 
   test.afterEach(async () => {
     if (exited) return;
-    await app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => undefined);
+    await exitAndWait(app);
   });
 
   test('a dirty editor asks about closing the window, and the answer never quits the app', async () => {
