@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An intermittent e2e failure in the credential-change tests** (VERM-213). Each check of
+  "which token the last read used" looked at the latest fake-tracker read of any ticket, so a
+  background YouTrack board read landing after the Jira read under test failed it. Each check now
+  looks at the latest read of the ticket it is about. Test-only; the app is unchanged.
 - **Time YouTrack refuses is held for you, not re-sent at every start** (VERM-207, part B of
   VERM-205). A recovered timer whose worklog YouTrack rejected (400, 404, 410, 422: a deleted or
   hidden ticket, or time tracking switched off) or refused for authentication (401, 403) was
