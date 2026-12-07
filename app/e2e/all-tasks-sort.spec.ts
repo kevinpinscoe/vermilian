@@ -128,7 +128,13 @@ test.describe('All tasks sort (VERM-92)', () => {
     await expect(tid(page, 'ws-sort-select')).toHaveValue('');
 
     const choose = async (key: string, direction: 'asc' | 'desc') => {
+      const previous = await tid(page, 'ws-sort-select').inputValue();
       await tid(page, 'ws-sort-select').selectOption(key);
+      // Wait for the choice to render before reading the direction (VERM-219):
+      // read too early, it is the previous sort's, and the click below would
+      // reverse the new sort. A new key starts ascending; the same key keeps its direction.
+      await expect(tid(page, 'ws-sort-select')).toHaveValue(key);
+      if (previous !== key) await expect(tid(page, 'ws-sort-direction')).toHaveAttribute('data-direction', 'asc');
       if ((await tid(page, 'ws-sort-direction').getAttribute('data-direction')) !== direction) {
         await tid(page, 'ws-sort-direction').click();
       }
