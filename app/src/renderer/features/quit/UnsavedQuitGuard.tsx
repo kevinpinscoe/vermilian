@@ -31,7 +31,12 @@ export function UnsavedQuitGuard() {
   const [request, setRequest] = useState<UnsavedQuitRequest | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisibleState] = useState(false);
+  // Set synchronously, before the prompt renders and takes the focus (VERM-157).
+  const setVisible = (v: boolean) => {
+    useUnsavedStore.getState().setPromptOpen(v);
+    setVisibleState(v);
+  };
 
   useEffect(() => {
     void window.vermilian.quitSetUnsavedState({ drafts: labels, saving });

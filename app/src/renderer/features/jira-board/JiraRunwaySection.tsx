@@ -3,6 +3,7 @@
 // metadata, kept in the local store for this workspace; the panel's Jira
 // fields above stay read-only and nothing here is written to Jira.
 import React, { useState } from 'react';
+import { useUnsavedDraft } from '../quit/useUnsavedDraft';
 import { Button } from '@vibe/core';
 import { JiraFocusControl } from './JiraFocusControl';
 import { runwayEntryFor, useJiraRunway, useJiraRunwayMutations } from './jiraRunway';
@@ -37,13 +38,18 @@ function WhyNowEditor({ workspaceId, issueKey, saved }: JiraRunwaySectionProps &
   const [busy, setBusy] = useState(false);
   const changed = draft.trim() !== saved;
 
-  async function save() {
+  // Quitting or closing the window with an unsaved Why now asks first (VERM-157).
+  useUnsavedDraft(`jira-why-now-${workspaceId}-${issueKey}`, `Why now for ${issueKey}`, changed, () => save());
+
+  async function save(): Promise<boolean> {
     setBusy(true);
     try {
       // An empty Why now is stored as none (shared/runway.ts).
       await update(issueKey, { whyNow: draft.trim() });
+      return true;
     } catch {
       // Toasted by the mutation; the draft stays for another try.
+      return false;
     } finally {
       setBusy(false);
     }

@@ -36,6 +36,18 @@ async function closeWindow(app: ElectronApplication) {
 
 const dialog = (page: Page) => page.locator('[data-testid="unsaved-quit-dialog"]');
 
+// A ticket's summary being edited in the ticket panel, not yet committed
+// (VERM-157): the inline editors save on blur or Enter, and a quit or a
+// window close never blurs them.
+const SUMMARY_INPUT = '[data-testid="detail-body"] [data-field="summary"] input';
+async function editTicketSummary(page: Page, text: string) {
+  await page.locator('[data-testid="nav-project"]').first().click();
+  await page.locator('[data-task-id="0-e1-2"] [data-testid="issue-id"]').click();
+  await expect(page.locator('[data-testid="detail-body"]')).toHaveAttribute('data-stale', 'false');
+  await page.locator('[data-testid="detail-body"] [data-field="summary"] button').click();
+  await page.locator(SUMMARY_INPUT).fill(text);
+}
+
 // Clicks a button that quits the app and waits for it to exit. The process can
 // be gone before the click is acknowledged, so the click itself may reject;
 // the exit is what the test checks.
@@ -111,6 +123,17 @@ test.describe('Quitting with unsaved changes (VERM-123)', () => {
     await launch();
     await openSettings(page);
     await expect(page.getByPlaceholder(LOGIN)).toHaveValue(before);
+  });
+
+  test('an unsaved ticket summary edit asks before quitting (VERM-157)', async () => {
+    await editTicketSummary(page, 'typed in the ticket panel');
+    await requestQuit(app);
+    await expect(dialog(page)).toBeVisible();
+    await expect(page.locator('[data-testid="unsaved-quit-message"]')).toHaveText('You have unsaved changes in Summary of TEST-2.');
+    await page.locator('[data-testid="unsaved-quit-cancel"]').click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(page.locator(SUMMARY_INPUT)).toHaveValue('typed in the ticket panel');
+    expect(exited).toBe(false);
   });
 
   test('closing the window with unsaved Settings asks too', async () => {
@@ -276,6 +299,42 @@ test.describe('Closing the window without quitting, as on macOS (VERM-123 review
     const closed = app.waitForEvent('close');
     await requestQuit(app);
     await closed;
+  });
+
+  test('an unsaved ticket summary edit asks about closing the window; Save and close saves it (VERM-157)', async () => {
+    await editTicketSummary(page, 'saved on window close');
+    await closeWindow(app);
+    await expect(dialog(page)).toBeVisible();
+    await expect(page.getByText('Save changes before closing?')).toBeVisible();
+    await expect(page.locator('[data-testid="unsaved-quit-message"]')).toHaveText('You have unsaved changes in Summary of TEST-2.');
+    await page.locator('[data-testid="unsaved-quit-save"]').click().catch(() => undefined);
+    await expect.poll(windowCount).toBe(0);
+    expect(exited).toBe(false);
+
+    // Reopen the window (the Dock icon on macOS): the edit reached the tracker.
+    const reopened = app.waitForEvent('window');
+    await app.evaluate(({ app: electronApp }) => { electronApp.emit('activate'); });
+    page = await reopened;
+    await waitForWorkspaceReady(page);
+    await page.locator('[data-testid="nav-project"]').first().click();
+    await expect(page.locator('[data-task-id="0-e1-2"]')).toContainText('saved on window close');
+  });
+
+  test('Close without saving drops an unsaved ticket summary edit, though the prompt took the focus (VERM-157)', async () => {
+    await editTicketSummary(page, 'dropped on window close');
+    await closeWindow(app);
+    await expect(dialog(page)).toBeVisible();
+    await page.locator('[data-testid="unsaved-quit-discard"]').click().catch(() => undefined);
+    await expect.poll(windowCount).toBe(0);
+    expect(exited).toBe(false);
+
+    const reopened = app.waitForEvent('window');
+    await app.evaluate(({ app: electronApp }) => { electronApp.emit('activate'); });
+    page = await reopened;
+    await waitForWorkspaceReady(page);
+    await page.locator('[data-testid="nav-project"]').first().click();
+    await expect(page.locator('[data-task-id="0-e1-2"]')).toBeVisible();
+    await expect(page.locator('[data-task-id="0-e1-2"]')).not.toContainText('dropped on window close');
   });
 
   test('a write that cannot be saved asks at the window close, and again when quitting with no window', async () => {
