@@ -50,7 +50,9 @@ export type RunwayItemStoreErrorCode =
   | 'invalid-text' // section/note: empty or whitespace-only text
   | 'not-a-ticket' // moveToNumber: the row is a section or note, which has no Runway #
   | 'dependent-not-on-runway' // addIssueAbove/moveAbove: the row to place above is no longer on the Runway
-  | 'runway-changed'; // appendImport: a destination's rows are not the ones expected; nothing was written
+  | 'runway-changed' // appendImport/clear: the rows are not the ones expected; nothing was written
+  | 'runway-not-empty' // restore: the workspace's Runway has rows; nothing was written
+  | 'invalid-restore'; // restore: the recovery rows are not a valid Runway order; nothing was written
 
 export class RunwayItemStoreError extends Error {
   constructor(
@@ -122,6 +124,33 @@ export interface RunwayItemStore {
    * names those workspaces. A new or empty Runway expects [].
    */
   appendImport(appends: readonly RunwayAppend[]): Record<string, RunwayItem[]>;
+  /**
+   * Clear Runway (VERM-224): removes every row of the workspace — tickets,
+   * sections and notes — in one transaction, and returns the rows it removed.
+   * `expectedItemIds`, when given, is the order the person confirmed: if the
+   * rows are not exactly those, in that order, nothing is removed
+   * (runway-changed). Only this workspace's runway_item rows are touched.
+   */
+  clear(workspaceId: string, expectedItemIds?: readonly string[]): RunwayItem[];
+  /**
+   * Restore after Clear Runway (VERM-224): writes `rows` back exactly — IDs,
+   * kinds, positions, depths, text and both timestamps — in one transaction.
+   * Refused, writing nothing, when the workspace's Runway has any row
+   * (runway-not-empty) or `rows` is not a dense 1..N order of valid rows
+   * (invalid-restore).
+   */
+  restore(workspaceId: string, rows: readonly RunwayRestoreRow[]): RunwayItem[];
+}
+
+/** One stored row as Clear Runway saved it, for restore. */
+export interface RunwayRestoreRow {
+  itemId: string;
+  kind: RunwayItemKind;
+  position: number;
+  depth: number;
+  text: string | null;
+  addedAt: string;
+  updatedAt: string;
 }
 
 /** One workspace's rows for appendImport, in order, and the rows it must have now. */
@@ -342,7 +371,74 @@ export function createRunwayItemStore(
     });
   }
 
+  const removeAll = db.prepare(`DELETE FROM runway_item WHERE workspace_id = ?`);
+
+  function validRestore(rows: readonly RunwayRestoreRow[]): string | null {
+    const ids = new Set<string>();
+    for (const [i, r] of rows.entries()) {
+      if (!r || typeof r.itemId !== 'string' || r.itemId.length === 0) return `row ${i + 1} has no ID`;
+      if (ids.has(r.itemId)) return `${r.itemId} appears twice`;
+      ids.add(r.itemId);
+      if (r.position !== i + 1) return `row ${i + 1} is at position ${r.position}`;
+      if (r.kind !== 'issue' && r.kind !== 'section' && r.kind !== 'note') return `${r.itemId} has kind ${String(r.kind)}`;
+      if (!Number.isInteger(r.depth) || r.depth < 0 || r.depth > RUNWAY_MAX_DEPTH) return `${r.itemId} has depth ${r.depth}`;
+      if (r.kind === 'issue' ? r.text !== null : typeof r.text !== 'string' || r.text.trim() === '') return `${r.itemId} has the wrong text`;
+      if (typeof r.addedAt !== 'string' || typeof r.updatedAt !== 'string') return `${r.itemId} has no timestamps`;
+    }
+    return null;
+  }
+
   const store: RunwayItemStore = {
+    clear(workspaceId, expectedItemIds) {
+      requireWorkspace(workspaceId);
+      db.exec('BEGIN IMMEDIATE');
+      let removed: RunwayItem[];
+      try {
+        const current = rows(workspaceId);
+        if (expectedItemIds !== undefined) {
+          const same =
+            current.length === expectedItemIds.length && current.every((r, i) => r.item_id === expectedItemIds[i]);
+          if (!same) {
+            throw new RunwayItemStoreError(
+              'runway-changed',
+              `Workspace ${workspaceId}'s Runway changed after the confirmation was opened, so nothing was cleared.`,
+              [workspaceId],
+            );
+          }
+        }
+        removed = current.map((r) => toItem(workspaceId, r));
+        removeAll.run(workspaceId);
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return removed;
+    },
+
+    restore(workspaceId, restoreRows) {
+      requireWorkspace(workspaceId);
+      const invalid = Array.isArray(restoreRows) ? validRestore(restoreRows) : 'the rows are not a list';
+      if (invalid) throw new RunwayItemStoreError('invalid-restore', `The recovery copy is not a valid Runway: ${invalid}. Nothing was restored.`);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (rows(workspaceId).length > 0) {
+          throw new RunwayItemStoreError(
+            'runway-not-empty',
+            `Workspace ${workspaceId}'s Runway is not empty, so nothing was restored. Restore needs an empty Runway.`,
+          );
+        }
+        for (const r of restoreRows) {
+          insert.run(workspaceId, r.itemId, r.kind, r.position, r.depth, r.text, r.addedAt, r.updatedAt);
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return rows(workspaceId).map((r) => toItem(workspaceId, r));
+    },
+
     list(workspaceId) {
       return rows(workspaceId).map((r) => toItem(workspaceId, r));
     },

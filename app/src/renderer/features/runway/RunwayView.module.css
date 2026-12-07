@@ -393,3 +393,11 @@
   color: var(--negative-color, #d83a52);
   font-weight: 600;
 }
+
+/* Clear Runway confirmation (VERM-224): Export, Clear, Cancel on one row. */
+.clearActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}

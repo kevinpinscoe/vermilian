@@ -576,10 +576,10 @@ async function writeBackup(live: DatabaseSync, dir: string, now: Date, exportFn:
  * Keeps the newest `keep` automatic pre-import backups in `dir` and removes
  * older ones. Only regular files named like an automatic backup are
  * considered: manual exports, other files, symbolic links and directories are
- * never touched, and `protect` (the backup just written) is never removed.
- * Returns the names removed.
+ * never touched, and `protect` (the backup just written, and any Clear Runway
+ * recovery copy, VERM-224) is never removed. Returns the names removed.
  */
-export function pruneRunwayBackups(dir: string, keep: number, protect?: string): string[] {
+export function pruneRunwayBackups(dir: string, keep: number, protect?: string | readonly string[]): string[] {
   const backups = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => ({ name: entry.name, match: BACKUP_NAME.exec(entry.name) }))
@@ -588,11 +588,11 @@ export function pruneRunwayBackups(dir: string, keep: number, protect?: string):
     // Newest first: by timestamp, then by same-second sequence number.
     .sort((a, b) => (a.key === b.key ? b.sequence - a.sequence : a.key < b.key ? 1 : -1));
 
-  const protectedName = protect ? basename(protect) : undefined;
+  const protectedNames = new Set((protect === undefined ? [] : typeof protect === 'string' ? [protect] : protect).map((p) => basename(p)));
   const removed: string[] = [];
   let kept = 0;
   for (const backup of backups) {
-    if (backup.name === protectedName || kept < keep) {
+    if (protectedNames.has(backup.name) || kept < keep) {
       kept++;
       continue;
     }

@@ -174,6 +174,32 @@ Approved design: VERM-74. Epic: VERM-75. This spec uses synthetic keys (`READ`, 
 - [ ] Moving the Runway between Fedora and macOS uses manual export and import only. There is no
       automatic sync.
 
+### Clear Runway and Restore (VERM-224)
+
+- [ ] **Clear Runway…** in the Runway view clears the selected workspace's Runway only. It is
+      disabled while the Runway is empty or being written.
+- [ ] A confirmation names the workspace and the number of tickets, sections and notes it removes.
+      **Cancel** changes nothing. The confirmation offers the existing **Export Runway snapshot…**.
+- [ ] Clearing first writes an automatic recovery copy with the pre-import backup mechanism (a
+      whole-database backup in `runway-backups/`), and records it per workspace in
+      `runway-clear-recovery.json` beside the database. Backups a record names are kept by the
+      automatic backup retention. A clear of an empty Runway is refused, so it never replaces a
+      recovery copy with an empty one.
+- [ ] The clear is one transaction through the Runway write gate, for the active workspace only. It
+      removes exactly the rows the confirmation named: if they changed since, nothing is removed.
+      A workspace switch while it waits cancels it. A failed backup or write leaves the Runway and
+      the previous recovery record unchanged and says so.
+- [ ] Only that workspace's `runway_item` rows change. Other workspaces' Runways, the Jira Desk
+      (`runway_entry`), dismissals, Focus, stand-up data and workspace project membership are
+      unchanged, and nothing is written to the tracker.
+- [ ] After a clear, the Runway view offers **Restore cleared Runway**, naming when it was cleared and
+      what it held. Restore reads only that workspace's rows from the recovery backup and writes
+      them back exactly (IDs, order, depth, text, timestamps) in one transaction, into an empty
+      Runway only. It never takes other workspaces back to the backup. A missing or unreadable
+      recovery copy is refused, writing nothing.
+- [ ] Persistence: a cleared Runway stays cleared after a restart, with Restore still offered; a
+      restored one stays restored, and the offer is gone.
+
 ### All tasks
 
 - [x] All tasks shows the workspace's project issues **plus** tickets added individually to the

@@ -45,11 +45,14 @@ import type {
   RunwayItemsMoveArgs,
   RunwayItemsMoveToNumberArgs,
   RunwayItemsResult,
+  RunwayClearArgs,
+  RunwayClearRecoveryResult,
 } from '../../shared/ipc';
 import { runwayTicketRefusal, runwayWorkspaceTracker, type RunwayItem } from '../../shared/runwayItem';
 import type { ActiveBackendContext } from '../../shared/activeWorkspace';
 import type { TrackerKind } from '../../shared/tracker';
 import { RunwayItemStoreError, type RunwayItemStore } from './runwayItemStore';
+import { runwayCounts, type RunwayClearRecoveryStore } from './runwayClear';
 
 /** A configured workspace as far as the Runway needs it. */
 export interface RunwayWorkspace {
@@ -76,6 +79,16 @@ export interface RunwayItemIpcDeps {
    * every switch of the active workspace, including back to the same one.
    */
   generation: () => number;
+  /**
+   * Clear Runway (VERM-224): where recovery copies are recorded, and the
+   * automatic backup (writeRunwayBackup) written before every clear. Its
+   * result is the backup's absolute path. Absent: Clear Runway is refused.
+   */
+  clear?: {
+    recovery: RunwayClearRecoveryStore;
+    backup: () => Promise<string>;
+    now?: () => Date;
+  };
 }
 
 export interface RunwayItemHandlers {
@@ -103,6 +116,24 @@ export interface RunwayItemHandlers {
    * and its YouTrack entity ID) — which keeps that row and its number.
    */
   addIssueOnce(args: RunwayItemsAddOnceArgs): Promise<RunwayItemsResult>;
+  /**
+   * Clear Runway (VERM-224). Rules 1–3, 5 and 6 as for Remove. Inside the
+   * gate: refused when the Runway is already empty (a clear never replaces a
+   * recovery copy with an empty one); the automatic backup is written and the
+   * workspace's recovery record points at it; then, after the last await, the
+   * rows are removed in one transaction — only if they are still exactly the
+   * ones confirmed. A failed clear leaves the Runway and the previous record
+   * as they were.
+   */
+  clear(args: RunwayClearArgs): Promise<RunwayItemsResult>;
+  /** The workspace's recovery copy, or null. Read-only; any configured workspace. */
+  clearRecovery(args: RunwayItemsListArgs): Promise<RunwayClearRecoveryResult>;
+  /**
+   * Restore after Clear Runway (VERM-224). Rules 1–3, 5 and 6. Reads the
+   * workspace's rows from its recovery backup and writes them back exactly,
+   * in one transaction, only into an empty Runway; then removes the record.
+   */
+  clearRestore(args: RunwayItemsListArgs): Promise<RunwayItemsResult>;
 }
 
 export interface RunwayItemsAddOnceArgs {
@@ -265,6 +296,99 @@ export function createRunwayItemHandlers(deps: RunwayItemIpcDeps): RunwayItemHan
       (s, ws, a) => s.moveAbove(ws, a.itemId, a.dependentItemId),
       edit,
     ),
+
+    async clear(args) {
+      const startGeneration = deps.generation();
+      try {
+        const clearDeps = deps.clear;
+        if (!clearDeps) throw new Refusal('invalid-args', 'Clear Runway is not available');
+        const workspaceId = workspaceIdOf(args);
+        const expected = (args as { expectedItemIds?: unknown }).expectedItemIds;
+        if (!Array.isArray(expected) || !expected.every((id) => typeof id === 'string')) {
+          throw new Refusal('invalid-args', 'Clear Runway needs the rows that were confirmed');
+        }
+        await resolve(workspaceId, true);
+        const items = await deps.gate.run(async () => {
+          await resolve(workspaceId, true);
+          const store = deps.store();
+          const current = store.list(workspaceId);
+          if (current.length === 0) throw new Refusal('nothing-to-clear', 'This Runway is already empty; nothing was cleared.');
+          const previous = clearDeps.recovery.read(workspaceId);
+          const backup = await clearDeps.backup();
+          // After the last await, immediately before the write (rule 6).
+          if (deps.generation() !== startGeneration) {
+            throw new Refusal('cancelled', 'Clear Runway was cancelled because the active workspace was switched while it was waiting.');
+          }
+          const now = (clearDeps.now ?? (() => new Date()))();
+          const name = backup.slice(Math.max(backup.lastIndexOf('/'), backup.lastIndexOf('\\')) + 1);
+          clearDeps.recovery.write(workspaceId, { backup: name, clearedAt: now.toISOString(), ...runwayCounts(current) });
+          try {
+            store.clear(workspaceId, expected as string[]);
+          } catch (err) {
+            // Nothing was cleared: the record goes back to what it was.
+            clearDeps.recovery.write(workspaceId, previous);
+            throw err;
+          }
+          return store.list(workspaceId);
+        });
+        return { ok: true, items };
+      } catch (err) {
+        return failure(err);
+      }
+    },
+
+    async clearRecovery(args) {
+      try {
+        const clearDeps = deps.clear;
+        const workspaceId = workspaceIdOf(args);
+        await resolve(workspaceId, false);
+        const record = clearDeps?.recovery.read(workspaceId) ?? null;
+        if (!record || !clearDeps?.recovery.backupPath(record)) return { ok: true, recovery: null };
+        const { clearedAt, tickets, sections, notes } = record;
+        return { ok: true, recovery: { clearedAt, tickets, sections, notes } };
+      } catch (err) {
+        const f = failure(err);
+        return f.ok ? { ok: true, recovery: null } : f;
+      }
+    },
+
+    async clearRestore(args) {
+      const startGeneration = deps.generation();
+      try {
+        const clearDeps = deps.clear;
+        if (!clearDeps) throw new Refusal('invalid-args', 'Restore is not available');
+        const workspaceId = workspaceIdOf(args);
+        await resolve(workspaceId, true);
+        const items = await deps.gate.run(async () => {
+          await resolve(workspaceId, true);
+          const record = clearDeps.recovery.read(workspaceId);
+          if (!record) throw new Refusal('no-recovery', 'There is no cleared Runway to restore for this workspace.');
+          if (!clearDeps.recovery.backupPath(record)) {
+            throw new Refusal('recovery-unreadable', `The recovery copy ${record.backup} no longer exists, so nothing was restored.`);
+          }
+          let rows;
+          try {
+            rows = clearDeps.recovery.rows(record, workspaceId);
+          } catch (err) {
+            const message = (err as { message?: unknown } | null)?.message;
+            throw new Refusal('recovery-unreadable', `The recovery copy could not be read${typeof message === 'string' ? `: ${message}` : ''}. Nothing was restored.`);
+          }
+          const counts = runwayCounts(rows);
+          if (counts.tickets !== record.tickets || counts.sections !== record.sections || counts.notes !== record.notes) {
+            throw new Refusal('recovery-unreadable', 'The recovery copy does not hold the Runway that was cleared, so nothing was restored.');
+          }
+          if (deps.generation() !== startGeneration) {
+            throw new Refusal('cancelled', 'Restore was cancelled because the active workspace was switched while it was waiting.');
+          }
+          const restored = deps.store().restore(workspaceId, rows);
+          clearDeps.recovery.write(workspaceId, null);
+          return restored;
+        });
+        return { ok: true, items };
+      } catch (err) {
+        return failure(err);
+      }
+    },
 
     async addIssueOnce(args) {
       const cancelled = () => new Refusal('cancelled', 'The add was cancelled because the active workspace was switched while the ticket was being checked.');
