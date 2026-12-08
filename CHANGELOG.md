@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Affected host filter on the Runway** (VERM-228). A YouTrack workspace's Runway has a
+  searchable multi-select filter: *All hosts*, *No affected host* and the hosts the pinned
+  Affected host field offers on the projects, read from the tracker rather than a fixed list and
+  matched by value ID. It hides non-matching ticket rows only; headings, notes, order and Runway #
+  are unchanged, and moving rows waits until *All hosts* is shown. Tickets whose Affected host is
+  unavailable are hidden and counted, never treated as *No affected host*. An empty result offers
+  **Reset filter**. Each workspace remembers its own selection on this computer. Filtering never
+  writes to the tracker or the Runway. Jira workspaces have no filter.
+
 - **Affected host column on the Runway** (VERM-227). A YouTrack workspace's Runway shows each
   ticket's Affected host, read-only: the value, *No affected host*, or *Unavailable* with the
   reason. The field is pinned per server by the identity YouTrack reports for it, so a rename

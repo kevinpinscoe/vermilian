@@ -8,6 +8,7 @@ import { AppConfig, DEFAULT_CONFIG, sanitiseContowerConfig } from '../../shared/
 import { sanitiseCredentialSources } from '../../shared/credentialRefs';
 import { sanitiseOpenBaoScopes } from '../../shared/openbao';
 import { sanitiseRunwaySorts } from '../../shared/runwaySort';
+import { sanitiseHostFilters } from '../../shared/affectedHostFilter';
 import type { SettingsBackup, SettingsDamage, SettingsRecoveryAction, SettingsRecoveryResult } from '../../shared/settingsRecovery';
 import { IS_E2E } from '../e2e';
 import { keepCopy, readFailureReason, writeFileAtomic } from './atomicFile';
@@ -36,6 +37,7 @@ function merge(partial: Partial<AppConfig>): AppConfig {
     defaultAssignees: stringEntries(partial.defaultAssignees),
     allTasksSorts: sanitiseRunwaySorts(partial.allTasksSorts),
     kanbanSorts: sanitiseRunwaySorts(partial.kanbanSorts),
+    runwayHostFilters: sanitiseHostFilters(partial.runwayHostFilters),
     contower: sanitiseContowerConfig(partial.contower),
   };
 }

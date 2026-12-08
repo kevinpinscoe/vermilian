@@ -693,13 +693,24 @@ describe('getProjectFieldMetadata / getPriorityOrder (VERM-114, VERM-92)', () =>
     );
     const meta = await getProjectFieldMetadata(URL, TOKEN, 'BETA');
     expect(lastCall()[0]).toContain('/api/admin/projects/BETA/customFields?fields=');
-    expect(lastCall()[0]).toContain('bundle(values(name,isResolved,ordinal,archived))');
-    expect(lastCall()[0]).toContain('field(name,fieldType(id))');
+    expect(lastCall()[0]).toContain('bundle(values(id,name,isResolved,ordinal,archived))');
+    expect(lastCall()[0]).toContain('field(id,name,fieldType(id))');
     expect(meta.fields.find((f) => f.name === 'Status')).toEqual({
       name: 'Status', type: 'StateProjectCustomField', fieldType: 'state[1]', canBeEmpty: false, defaults: ['Open'],
       values: [{ name: 'Open', isResolved: false, archived: false }, { name: 'Fixed', isResolved: true, archived: false }],
     });
     await expect(getPriorityOrder(URL, TOKEN, 'BETA')).resolves.toEqual(['Major', 'Minor']);
+  });
+
+  it('keeps the field\'s prototype ID and each value\'s ID where returned (VERM-228)', async () => {
+    fetchMock.mockResolvedValue(
+      jsonRes([
+        { field: { id: '91-7', name: 'Impacted host' }, $type: 'EnumProjectCustomField', bundle: { values: [{ id: '92-1', name: 'host-a', ordinal: 0 }, { name: 'host-b', ordinal: 1 }] } },
+      ]),
+    );
+    const meta = await getProjectFieldMetadata(URL, TOKEN, 'BETA');
+    expect(meta.fields[0]).toMatchObject({ name: 'Impacted host', prototypeId: '91-7' });
+    expect(meta.fields[0].values).toEqual([{ name: 'host-a', id: '92-1', isResolved: false, archived: false }, { name: 'host-b', isResolved: false, archived: false }]);
   });
 });
 

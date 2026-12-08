@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createFieldIdentityStore, FIELD_IDENTITY_FILENAME, FieldIdentityUnreadable, youtrackServerKey } from './fieldIdentity';
-import { withAffectedHost } from './runwayTicketFetch';
+import { readAffectedHost, withAffectedHost } from './runwayTicketFetch';
 import type { RunwayTicketRead } from '../../shared/runwayTicket';
 import type { BoardIssue } from '../../shared/workspace';
 import type { IssueFieldRef } from '../../shared/affectedHost';
@@ -154,5 +154,26 @@ describe('Runway reads with the Affected host cell (VERM-227)', () => {
     const store = { read: () => null, write: () => { throw new Error('read-only'); } };
     const [r] = withAffectedHost([{ itemId: 'yt:T-1', state: 'resolved', issue: issue('T-1', [ah('91-7', 'host-a')]) }], SERVER, store);
     expect(r.state === 'resolved' && r.affectedHost?.state).toBe('value');
+  });
+});
+
+describe('the Affected host field sent with the reads, for the filter (VERM-228)', () => {
+  const read = (refs: IssueFieldRef[]): RunwayTicketRead => ({ itemId: 'yt:T-1', state: 'resolved', issue: issue('T-1', refs) });
+
+  it('is the pin, the same one the cells use, after a rename too', () => {
+    const store = createFieldIdentityStore(dir);
+    expect(readAffectedHost([read([ah('91-7', 'host-a')])], SERVER, store).field).toEqual({ state: 'pinned', pin: { prototypeId: '91-7', name: 'Affected host' } });
+    expect(readAffectedHost([read([ah('91-7', 'host-a', 'Impacted host'), ah('91-900', 'z')])], SERVER, store).field)
+      .toEqual({ state: 'pinned', pin: { prototypeId: '91-7', name: 'Affected host' } });
+  });
+
+  it('is unavailable, with why, when nothing is pinned: ambiguous, no field, or an unreadable file', () => {
+    expect(readAffectedHost([read([ah('91-7', 'a'), ah('91-900', 'z')])], SERVER, createFieldIdentityStore(dir)).field)
+      .toMatchObject({ state: 'unavailable', reason: expect.stringMatching(/two different fields/) });
+    expect(readAffectedHost([read([ah('91-6', 'a', 'Edit host')])], SERVER, createFieldIdentityStore(dir)).field)
+      .toMatchObject({ state: 'unavailable', reason: expect.stringMatching(/no Affected host field/) });
+    writeFileSync(join(dir, FIELD_IDENTITY_FILENAME), '{not json');
+    expect(readAffectedHost([read([ah('91-7', 'a')])], SERVER, createFieldIdentityStore(dir)).field)
+      .toMatchObject({ state: 'unavailable', reason: expect.stringMatching(/could not be read/) });
   });
 });

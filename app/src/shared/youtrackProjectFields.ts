@@ -17,21 +17,23 @@ import { youtrackPriorityOrder, type YouTrackProjectCustomField } from './priori
 
 /** The `fields=` selection for `/api/admin/projects/{id}/customFields`. */
 export const YOUTRACK_PROJECT_FIELDS_SELECTION =
-  'field(name,fieldType(id)),$type,canBeEmpty,defaultValues(name),bundle(values(name,isResolved,ordinal,archived))';
+  'field(id,name,fieldType(id)),$type,canBeEmpty,defaultValues(name),bundle(values(id,name,isResolved,ordinal,archived))';
 
 /** One project custom field as the request above returns it; every part optional. */
 export interface RawYouTrackProjectField extends YouTrackProjectCustomField {
-  field?: { name?: unknown; fieldType?: { id?: unknown } | null } | null;
+  field?: { id?: unknown; name?: unknown; fieldType?: { id?: unknown } | null } | null;
   $type?: unknown;
   canBeEmpty?: unknown;
   defaultValues?: Array<{ name?: unknown } | null> | null;
   bundle?: {
-    values?: Array<{ name?: unknown; ordinal?: unknown; isResolved?: unknown; archived?: unknown } | null> | null;
+    values?: Array<{ id?: unknown; name?: unknown; ordinal?: unknown; isResolved?: unknown; archived?: unknown } | null> | null;
   } | null;
 }
 
 export interface YouTrackFieldValue {
   name: string;
+  /** The bundle element's ID, stable across a rename (VERM-228); absent when not returned. */
+  id?: string;
   /** State fields only: whether this value resolves the issue. */
   isResolved: boolean;
   archived: boolean;
@@ -39,6 +41,12 @@ export interface YouTrackFieldValue {
 
 export interface YouTrackProjectField {
   name: string;
+  /**
+   * The field's prototype ID (`field.id`), stable across a rename and the same
+   * on every project (VERM-228): what the Affected host pin names. Absent
+   * when not returned.
+   */
+  prototypeId?: string;
   /** e.g. `StateProjectCustomField`, `EnumProjectCustomField`. */
   type: string;
   /** The field's value type, e.g. `date`, `date and time`, `string`, `state[1]`; '' when not returned. */
@@ -68,6 +76,7 @@ export function parseYouTrackProjectFields(raw: unknown): YouTrackProjectMetadat
     const rawValues = Array.isArray(f.bundle?.values) ? f.bundle.values : [];
     const ranked = rawValues
       .map((v, i) => ({
+        id: str(v?.id),
         name: str(v?.name),
         isResolved: v?.isResolved === true,
         archived: v?.archived === true,
@@ -78,10 +87,11 @@ export function parseYouTrackProjectFields(raw: unknown): YouTrackProjectMetadat
       .sort((a, b) => a.ordinal - b.ordinal || a.i - b.i);
     const values: YouTrackFieldValue[] = [];
     for (const v of ranked) {
-      if (!values.some((x) => x.name === v.name)) values.push({ name: v.name, isResolved: v.isResolved, archived: v.archived });
+      if (!values.some((x) => x.name === v.name)) values.push({ name: v.name, ...(v.id ? { id: v.id } : {}), isResolved: v.isResolved, archived: v.archived });
     }
     const defaults = (Array.isArray(f.defaultValues) ? f.defaultValues : []).map((d) => str(d?.name)).filter(Boolean);
-    fields.push({ name, type: str(f.$type), fieldType: str(f.field?.fieldType?.id), canBeEmpty: f.canBeEmpty === true, defaults, values });
+    const prototypeId = str(f.field?.id);
+    fields.push({ name, ...(prototypeId ? { prototypeId } : {}), type: str(f.$type), fieldType: str(f.field?.fieldType?.id), canBeEmpty: f.canBeEmpty === true, defaults, values });
   }
   return { fields, priorityOrder: youtrackPriorityOrder(list) ?? [] };
 }

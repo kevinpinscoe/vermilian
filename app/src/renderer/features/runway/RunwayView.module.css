@@ -426,3 +426,25 @@
   gap: 8px;
   margin-top: 16px;
 }
+
+/* The Affected host filter bar (VERM-228). */
+.filterBar {
+  padding: 8px 24px 0;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.filterCount {
+  font-size: 12px;
+  color: var(--secondary-text-color, #676879);
+}
+
+.filterNotice {
+  padding: 6px 24px 0;
+  font-size: 12px;
+  color: var(--secondary-text-color, #676879);
+  flex-shrink: 0;
+}

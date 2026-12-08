@@ -123,3 +123,23 @@ describe('selectEditorState (VERM-117 review)', () => {
     expect(selectEditorState(vermLike, 'Simulated field read failure', 'affectedHost', 'host-a', true).mode).toBe('error');
   });
 });
+
+describe('fields by prototype ID (VERM-228)', () => {
+  it('lists each field under its prototype ID with value IDs, whatever its name now', () => {
+    const v = projectFieldValuesFromMetadata(parseYouTrackProjectFields([
+      { field: { id: '91-7', name: 'Impacted host' }, $type: 'EnumProjectCustomField', bundle: { values: [{ id: '92-a', name: 'host-a', ordinal: 0 }, { id: '92-old', name: 'old', ordinal: 1, archived: true }, { name: 'no-id', ordinal: 2 }] } },
+      { field: { id: '91-900', name: 'Affected host' }, $type: 'EnumProjectCustomField', bundle: { values: [{ id: '93-z', name: 'decoy', ordinal: 0 }] } },
+      { field: { id: '__proto__', name: 'Odd' }, $type: 'EnumProjectCustomField', bundle: { values: [] } },
+    ]));
+    expect(v.byPrototype?.['91-7']).toEqual({
+      name: 'Impacted host',
+      values: [{ id: '92-a', name: 'host-a', archived: false }, { id: '92-old', name: 'old', archived: true }, { id: null, name: 'no-id', archived: false }],
+    });
+    expect(v.byPrototype?.['91-900']?.values.map((x) => x.name)).toEqual(['decoy']);
+    expect(Object.keys(v.byPrototype ?? {})).toEqual(['91-7', '91-900']);
+  });
+
+  it('is absent when the metadata carried no field IDs', () => {
+    expect(vermLike.byPrototype).toBeUndefined();
+  });
+});

@@ -82,6 +82,11 @@ export interface AppConfig {
   // Local only, like allTasksSorts. No entry means today's card order.
   kanbanSorts: Record<string, RunwaySort>;
 
+  // The Runway's Affected host filter each workspace remembers on this
+  // computer (VERM-228), by workspace ID. A local view setting only — never in
+  // a Runway snapshot, never written to the tracker. No entry means All hosts.
+  runwayHostFilters: Record<string, import('./affectedHostFilter').AffectedHostFilter>;
+
   modelForCreate: string;
   modelForStandup: string;
   // No Settings UI field yet (VERM-8 scope trim, PLAN.md "Trims made under
@@ -136,6 +141,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   defaultAssignees: {},
   allTasksSorts: {},
   kanbanSorts: {},
+  runwayHostFilters: {},
   modelForCreate: 'claude-haiku-4-5-20251001',
   modelForStandup: 'claude-sonnet-4-6',
   modelForRecommendation: 'claude-sonnet-4-6',

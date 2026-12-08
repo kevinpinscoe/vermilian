@@ -28,8 +28,29 @@ export interface ProjectFieldChoices {
   canBeEmpty: boolean;
 }
 
+/** One bundle value with its identity (VERM-228). */
+export interface IdentifiedValue {
+  /** The bundle element's ID; null when the tracker did not return one. */
+  id: string | null;
+  name: string;
+  archived: boolean;
+}
+
+/** A field found by its prototype ID rather than its name (VERM-228). */
+export interface FieldByPrototype {
+  /** Its name on this project now; it may have been renamed. */
+  name: string;
+  values: IdentifiedValue[];
+}
+
 export interface ProjectFieldValues {
   fields: Partial<Record<FieldKey, ProjectFieldChoices>>;
+  /**
+   * The project's fields by prototype ID, with value IDs (VERM-228): the
+   * Runway's Affected host filter reads the pinned field here, never by name.
+   * Absent when the metadata carried no IDs.
+   */
+  byPrototype?: Record<string, FieldByPrototype>;
   /** Priority values, most urgent first (VERM-92); [] when there is none. */
   priorityOrder: string[];
 }
@@ -50,7 +71,12 @@ export function projectFieldValuesFromMetadata(meta: YouTrackProjectMetadata): P
         }
       : { ...ABSENT };
   }
-  return { fields, priorityOrder: [...meta.priorityOrder] };
+  const byPrototype: Record<string, FieldByPrototype> = {};
+  for (const f of meta.fields) {
+    if (!f.prototypeId || f.prototypeId === '__proto__') continue;
+    byPrototype[f.prototypeId] = { name: f.name, values: f.values.map((v) => ({ id: v.id ?? null, name: v.name, archived: v.archived })) };
+  }
+  return { fields, priorityOrder: [...meta.priorityOrder], ...(Object.keys(byPrototype).length ? { byPrototype } : {}) };
 }
 
 /** One field's choices for a project; absent when unknown or not on the project. */

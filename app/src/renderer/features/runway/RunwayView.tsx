@@ -79,6 +79,8 @@ import {
   type RunwayRow,
 } from './rows';
 import { affectedHostText, type AffectedHostCell } from '../../../shared/affectedHost';
+import { RunwayHostFilter } from './RunwayHostFilter';
+import { useRunwayHostFilter } from './useRunwayHostFilter';
 import styles from './RunwayView.module.css';
 
 export interface RunwayViewProps {
@@ -160,6 +162,17 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
     () => buildRunwayRows(stored, tickets.data?.ok ? tickets.data.tickets : null, readError),
     [stored, tickets.data, readError],
   );
+  // The Affected host filter (VERM-228): hides ticket rows only; the order,
+  // numbering, headings and notes are the Runway's own.
+  const hostFilter = useRunwayHostFilter(
+    workspaceId,
+    tracker,
+    rows,
+    tickets.data?.ok ? tickets.data.affectedHostField : undefined,
+    searchScope.kind === 'youtrack' ? searchScope.projectShortNames : [],
+  );
+  const filtering = hostFilter.applied !== null;
+  const shownRows = hostFilter.visible;
   const prerequisiteTypes = usePrerequisiteTypes(workspaceId, tracker);
   const deskSlots = useDeskSlots(workspaceId, tracker);
   const blockers = useMemo(() => runwayBlockers(rows, prerequisiteTypes), [rows, prerequisiteTypes]);
@@ -265,6 +278,41 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
         />
       )}
 
+      {hostFilter.available && items.data?.ok && rows.length > 0 && (
+        <div className={styles.filterBar}>
+          <RunwayHostFilter
+            filter={hostFilter.saved}
+            options={hostFilter.options}
+            unavailable={hostFilter.unavailable}
+            loading={hostFilter.loading}
+            readErrors={hostFilter.readErrors}
+            onChange={hostFilter.save}
+          />
+          {filtering && (
+            <>
+              <span className={styles.filterCount} data-testid="runway-host-filter-count">
+                {`Showing ${hostFilter.shownTickets} of ${hostFilter.totalTickets} tickets`}
+              </span>
+              <button type="button" className={styles.control} data-testid="runway-host-filter-reset" onClick={() => hostFilter.save(null)}>
+                Reset filter
+              </button>
+            </>
+          )}
+          {hostFilter.saved && !filtering && hostFilter.unavailable && (
+            <span className={styles.filterCount} data-testid="runway-host-filter-not-applied">
+              The saved Affected host filter is not applied: {hostFilter.unavailable}
+            </span>
+          )}
+        </div>
+      )}
+      {filtering && hostFilter.hiddenUnknown > 0 && (
+        <div className={styles.filterNotice} data-testid="runway-host-filter-unknown">
+          {hostFilter.hiddenUnknown === 1
+            ? '1 ticket is hidden because its Affected host is unavailable or not read yet. It is not counted as No affected host.'
+            : `${hostFilter.hiddenUnknown} tickets are hidden because their Affected host is unavailable or not read yet. They are not counted as No affected host.`}
+        </div>
+      )}
+
       {items.data?.ok && <RunwayRestoreNotice workspaceId={workspaceId} items={stored} ready={!edit.pending} />}
 
       <RunwayAddBox key={workspaceId} workspaceId={workspaceId} tracker={tracker} searchScope={searchScope} />
@@ -296,20 +344,29 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
             <Text type="text1">This workspace’s Runway is empty.</Text>
           </div>
         )}
+        {filtering && hostFilter.totalTickets > 0 && hostFilter.shownTickets === 0 && (
+          <div className={styles.empty} data-testid="runway-host-filter-empty">
+            <Text type="text1">No tickets on this Runway match the Affected host filter.</Text>
+            <Button size="small" kind="secondary" data-testid="runway-host-filter-empty-reset" onClick={() => hostFilter.save(null)}>
+              Reset filter
+            </Button>
+          </div>
+        )}
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
           {tracker === 'youtrack' && rows.length > 0 && (
             <div className={styles.columnHeader} data-testid="runway-column-header">
               <span className={styles.hostCell} data-testid="runway-affected-host-header">Affected host</span>
             </div>
           )}
-          <SortableContext items={rows.map((r) => r.itemId)} strategy={verticalListSortingStrategy}>
-            {rows.map((row, index) => (
+          <SortableContext items={shownRows.map((r) => r.itemId)} strategy={verticalListSortingStrategy}>
+            {shownRows.map((row, index) => (
               <RunwayRowView
                 key={row.itemId}
                 row={row}
                 first={index === 0}
-                last={index === rows.length - 1}
+                last={index === shownRows.length - 1}
                 busy={edit.pending}
+                reorderLocked={filtering}
                 mode={mode?.itemId === row.itemId ? mode.kind : null}
                 setMode={(kind) => {
                   setInputError(null);
@@ -339,6 +396,12 @@ interface RowProps {
   first: boolean;
   last: boolean;
   busy: boolean;
+  /**
+   * A host filter hides rows (VERM-228): moving a row among the visible ones
+   * would not say where it lands among the hidden ones, so reordering waits
+   * until All hosts is shown. Removing a row is still allowed.
+   */
+  reorderLocked: boolean;
   mode: 'remove' | 'move-to' | 'number' | null;
   setMode(kind: 'remove' | 'move-to' | 'number' | null): void;
   onEdit(change: RunwayEdit): void;
@@ -366,12 +429,13 @@ const own = (fn: () => void) => (e: React.SyntheticEvent) => {
 };
 
 function RunwayRowView({
-  row, first, last, busy, mode, setMode, onEdit, onMoveToTyped, onOpenTicket, onOpenUnreadable, blocker, deskSlot, onAddBlocker, onMovePrerequisiteAbove,
+  row, first, last, busy, reorderLocked, mode, setMode, onEdit, onMoveToTyped, onOpenTicket, onOpenUnreadable, blocker, deskSlot, onAddBlocker, onMovePrerequisiteAbove,
   affectedHostColumn, affectedHost,
 }: RowProps) {
   // The column's cell, kept in every row so the column lines up (VERM-227).
   const hostCell = affectedHostColumn ? <AffectedHostView cell={affectedHost} /> : null;
-  const sortable = useSortable({ id: row.itemId, disabled: busy || mode !== null });
+  const sortable = useSortable({ id: row.itemId, disabled: busy || reorderLocked || mode !== null });
+  const lockedTitle = reorderLocked ? 'Show All hosts to reorder the Runway' : undefined;
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(sortable.transform),
     transition: sortable.transition,
@@ -401,7 +465,8 @@ function RunwayRowView({
       className={styles.handle}
       aria-label={row.kind === 'ticket' ? `Drag ${row.ticketId}` : `Drag this ${row.kind === 'section' ? 'heading' : 'note'}`}
       data-testid="runway-drag-handle"
-      disabled={busy || mode !== null}
+      title={lockedTitle}
+      disabled={busy || reorderLocked || mode !== null}
       onClick={(e) => e.stopPropagation()}
       {...sortable.attributes}
       {...sortable.listeners}
@@ -446,17 +511,17 @@ function RunwayRowView({
         />
       ) : (
         <>
-          <button type="button" className={styles.control} aria-label="Move up" title="Move up" data-testid="runway-move-up"
-            disabled={busy || first} onClick={own(() => onEdit({ op: 'moveUp', itemId: row.itemId }))}>
+          <button type="button" className={styles.control} aria-label="Move up" title={lockedTitle ?? 'Move up'} data-testid="runway-move-up"
+            disabled={busy || reorderLocked || first} onClick={own(() => onEdit({ op: 'moveUp', itemId: row.itemId }))}>
             ↑
           </button>
-          <button type="button" className={styles.control} aria-label="Move down" title="Move down" data-testid="runway-move-down"
-            disabled={busy || last} onClick={own(() => onEdit({ op: 'moveDown', itemId: row.itemId }))}>
+          <button type="button" className={styles.control} aria-label="Move down" title={lockedTitle ?? 'Move down'} data-testid="runway-move-down"
+            disabled={busy || reorderLocked || last} onClick={own(() => onEdit({ op: 'moveDown', itemId: row.itemId }))}>
             ↓
           </button>
           {row.kind === 'ticket' && (
-            <button type="button" className={styles.control} title="Move to Runway #…" data-testid="runway-move-to"
-              disabled={busy} onClick={own(() => setMode('move-to'))}>
+            <button type="button" className={styles.control} title={lockedTitle ?? 'Move to Runway #…'} data-testid="runway-move-to"
+              disabled={busy || reorderLocked} onClick={own(() => setMode('move-to'))}>
               Move to #
             </button>
           )}
@@ -498,10 +563,10 @@ function RunwayRowView({
       <button
         type="button"
         className={styles.number}
-        title="Type a Runway # to move this ticket"
+        title={lockedTitle ?? 'Type a Runway # to move this ticket'}
         aria-label={`Runway #${row.runwayNumber}. Type a number to move ${row.ticketId}`}
         data-testid="runway-number"
-        disabled={busy}
+        disabled={busy || reorderLocked}
         onClick={own(() => setMode('number'))}
       >
         {row.runwayNumber}
