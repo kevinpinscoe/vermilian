@@ -4,13 +4,15 @@
 
 import type { AppConfig } from './config';
 import { sanitiseRunwaySorts, withRunwaySort, type RunwaySort } from './runwaySort';
+import { parseHostFilter, withHostFilter, type AffectedHostFilter } from './affectedHostFilter';
 
 export type WorkspaceSettingChange =
   | { setting: 'defaultAssignees'; workspaceId: string; value: string } // '' removes it
   | { setting: 'defaultAssignees'; reset: true } // Settings' Reset: every workspace
-  | { setting: 'allTasksSorts' | 'kanbanSorts'; workspaceId: string; value: RunwaySort | null };
+  | { setting: 'allTasksSorts' | 'kanbanSorts'; workspaceId: string; value: RunwaySort | null }
+  | { setting: 'runwayHostFilters'; workspaceId: string; value: AffectedHostFilter | null }; // null: All hosts
 
-type WorkspaceSettings = Pick<AppConfig, 'defaultAssignees' | 'allTasksSorts' | 'kanbanSorts'>;
+type WorkspaceSettings = Pick<AppConfig, 'defaultAssignees' | 'allTasksSorts' | 'kanbanSorts' | 'runwayHostFilters'>;
 
 /** The saved map with one workspace's value set, or removed when blank. */
 export function withDefaultAssignee(
@@ -44,6 +46,10 @@ export function applyWorkspaceSettings(current: WorkspaceSettings, changes: read
       const sort = c.value === null ? null : sanitiseRunwaySorts({ [id]: c.value })[id];
       if (sort === undefined) throw invalid;
       next[c.setting] = withRunwaySort(next[c.setting] ?? current[c.setting], id, sort);
+    } else if (c.setting === 'runwayHostFilters') {
+      const filter = parseHostFilter(c.value);
+      if (filter === undefined) throw invalid;
+      next.runwayHostFilters = withHostFilter(next.runwayHostFilters ?? current.runwayHostFilters ?? {}, id, filter);
     } else {
       throw invalid;
     }

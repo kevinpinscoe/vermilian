@@ -1,0 +1,78 @@
+/* The Runway's Affected host filter (VERM-228). */
+.filter {
+  position: relative;
+}
+
+.button {
+  padding: 4px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 4px;
+  background: var(--surface-main-background-color, #fff);
+  color: var(--primary-text-color, #323338);
+  cursor: pointer;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.active {
+  border-color: var(--primary-color, #0073ea);
+}
+
+.panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  width: 260px;
+  padding: 8px;
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 6px;
+  background: var(--surface-main-background-color, #fff);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.search {
+  padding: 4px 6px;
+  font-size: 12px;
+  font-family: inherit;
+  border: 1px solid var(--border-color, #e0e0e0);
+  border-radius: 4px;
+  background: var(--surface-main-background-color, #fff);
+  color: var(--primary-text-color, #323338);
+}
+
+.values {
+  max-height: 260px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-top: 1px solid var(--border-color, #e0e0e0);
+  padding-top: 4px;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--primary-text-color, #323338);
+  cursor: pointer;
+}
+
+.note {
+  font-size: 12px;
+  color: var(--secondary-text-color, #676879);
+}

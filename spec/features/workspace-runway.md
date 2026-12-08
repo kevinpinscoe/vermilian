@@ -87,6 +87,22 @@ Approved design: VERM-74. Epic: VERM-75. This spec uses synthetic keys (`READ`, 
       closed: if it cannot be read, the column shows *Unavailable* and nothing is re-pinned (see the
       RUNBOOK). An Affected host edit in the detail panel or on the board re-reads the Runway's
       tickets; the Runway order is never written.
+- [ ] On a YouTrack workspace, an **Affected host** filter (VERM-228) above the list offers a
+      searchable multi-select: *All hosts*, *No affected host*, and the hosts the pinned Affected
+      host field offers on the workspace's projects and the Runway's tickets' projects. The values
+      are read from the projects, never a fixed list, and are matched by value ID where the tracker
+      reports one, so a renamed value stays selected; a same-name field that is not the pinned one is
+      never offered. The filter hides non-matching ticket rows only: headings, notes, the order and
+      every Runway # stay as they are, and it shows "Showing N of M tickets" with **Reset filter**.
+      A ticket whose Affected host is *Unavailable* (or not read yet) is never counted as *No
+      affected host*: it is hidden while a filter is on, and the Runway says how many are hidden for
+      that reason. When nothing matches, the list says so and offers **Reset filter**. Moving rows
+      waits until *All hosts* is shown; removing a row does not. Each workspace remembers its own
+      selection on this computer (`runwayHostFilters` in app-config.json), through a switch and a
+      restart. With no pinned field the control is disabled with the reason, and a saved selection
+      is shown as not applied. Filtering never changes the Runway's membership or order and never
+      writes to the tracker. A Jira workspace has no filter.
+      ![Affected host filter](screenshots/verm-228-runway-host-filter.png)
 
 ### Adding a ticket
 

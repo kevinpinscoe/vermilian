@@ -301,7 +301,14 @@ export async function getLinkTypes(_url: string, _token: string): Promise<Tracke
 // (VERM-227): a prototype ID that stays put when the field is renamed. IDs
 // are synthetic. e2e hooks rename a field, or add a decoy field with the same
 // name and type but its own prototype, which a pinned Runway must ignore.
-const FAKE_PROTOTYPE_IDS: Record<string, string> = {};
+/** A field's synthetic prototype ID, the same in issues and project metadata; null when the fake has no such field key. */
+function fakePrototypeId(ytName: string): string | null {
+  const n = FIELD_KEYS.findIndex((k) => getFieldDef(k).ytName === ytName);
+  return n < 0 ? null : `91-${n + 1}`;
+}
+/** A bundle value's synthetic ID, the same in issues and project metadata. */
+const fakeValueId = (value: string) => `92-${value}`;
+const FAKE_DECOY_PROTOTYPE = '91-900';
 const fieldRenames = new Map<string, string>();
 let affectedHostDecoy: string | null = null;
 export function renameFakeFieldForTests(field: string, newName: string | null): void {
@@ -318,21 +325,20 @@ function fakeFieldRefs(i: FakeIssue): IssueFieldRef[] {
   const project = projectById(i.projectId)?.shortName ?? '';
   const configured = fakeCreateFields(project);
   const refs: IssueFieldRef[] = [];
-  FIELD_KEYS.forEach((key, n) => {
+  FIELD_KEYS.forEach((key) => {
     const def = getFieldDef(key);
     if (def.$type !== 'SingleEnumIssueCustomField') return;
     if (configured[def.ytName] === null) return; // not on this project
     const v = (i.fields as unknown as Record<string, unknown>)[key];
-    FAKE_PROTOTYPE_IDS[def.ytName] ??= `91-${n + 1}`;
     refs.push({
       name: fieldRenames.get(def.ytName) ?? def.ytName,
       type: def.$type,
-      prototypeId: FAKE_PROTOTYPE_IDS[def.ytName],
-      value: typeof v === 'string' ? { id: `92-${v}`, name: v } : null,
+      prototypeId: fakePrototypeId(def.ytName),
+      value: typeof v === 'string' ? { id: fakeValueId(v), name: v } : null,
     });
   });
   if (affectedHostDecoy !== null) {
-    refs.push({ name: 'Affected host', type: 'SingleEnumIssueCustomField', prototypeId: '91-900', value: { id: null, name: affectedHostDecoy } });
+    refs.push({ name: 'Affected host', type: 'SingleEnumIssueCustomField', prototypeId: FAKE_DECOY_PROTOTYPE, value: { id: null, name: affectedHostDecoy } });
   }
   return refs;
 }
@@ -832,16 +838,18 @@ async function readFakeFieldMetadata(url: string, token: string, projectIdOrShor
   const seeded = fakeCreateFields(projectShortName);
   const priority = await getPriorityOrder(url, token, projectShortName);
   const raw: unknown[] = [];
-  const add = (name: string, $type: string, f: FakeCreateField, extra: (v: string) => Record<string, unknown> = () => ({})) =>
+  // Field and value IDs as the real endpoint returns them (VERM-228); a
+  // renamed field keeps its prototype ID, as it does on the server.
+  const add = (name: string, $type: string, f: FakeCreateField, extra: (v: string) => Record<string, unknown> = () => ({}), id = fakePrototypeId(name)) =>
     raw.push({
-      field: { name },
+      field: { name: fieldRenames.get(name) ?? name, ...(id ? { id } : {}) },
       $type,
       canBeEmpty: f.canBeEmpty ?? name !== 'Status',
       defaultValues: f.default ? [{ name: f.default }] : [],
       bundle: {
         values: [
-          ...f.values.map((v, ordinal) => ({ name: v, ordinal, ...extra(v) })),
-          ...(f.archived ?? []).map((v, i) => ({ name: v, ordinal: f.values.length + i, archived: true, ...extra(v) })),
+          ...f.values.map((v, ordinal) => ({ id: fakeValueId(v), name: v, ordinal, ...extra(v) })),
+          ...(f.archived ?? []).map((v, i) => ({ id: fakeValueId(v), name: v, ordinal: f.values.length + i, archived: true, ...extra(v) })),
         ],
       },
     });
@@ -854,6 +862,11 @@ async function readFakeFieldMetadata(url: string, token: string, projectIdOrShor
   if (seeded.Category !== null) add('Category', 'StateProjectCustomField', seeded.Category ?? { values: FAKE_CATEGORY_VALUES, default: null });
   for (const [name, f] of Object.entries(FAKE_OTHER_SELECT_FIELDS)) {
     if (seeded[name] !== null) add(name, f.$type, seeded[name] ?? { values: f.values, default: null });
+  }
+  if (affectedHostDecoy !== null) {
+    // A second field named Affected host with its own prototype; never renamed with the real one.
+    add('Affected host', 'EnumProjectCustomField', { values: [affectedHostDecoy], default: null }, () => ({ id: `93-${affectedHostDecoy}` }), FAKE_DECOY_PROTOTYPE);
+    (raw[raw.length - 1] as { field: { name: string } }).field.name = 'Affected host';
   }
   if (seeded.dateTimeEntered !== null) {
     raw.push({ field: { name: 'Date time entered', fieldType: { id: seeded.dateTimeEntered ?? 'date and time' } }, $type: 'SimpleProjectCustomField', canBeEmpty: true });

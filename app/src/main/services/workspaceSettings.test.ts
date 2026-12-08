@@ -15,7 +15,12 @@ beforeEach(() => { st.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verm167-ws-')
 afterEach(() => fs.rmSync(st.dir, { recursive: true, force: true }));
 const change = (...c: unknown[]) => writeConfig((current) => applyWorkspaceSettings(current, c));
 const up = { key: 'priority', direction: 'asc' };
-const SETTINGS = [['defaultAssignees', 'me', 'you'], ['allTasksSorts', up, { ...up, direction: 'desc' }], ['kanbanSorts', up, { ...up, direction: 'desc' }]] as const;
+const hostA = { hosts: [{ name: 'host-a', ids: ['92-host-a'] }], noHost: false };
+const SETTINGS = [
+  ['defaultAssignees', 'me', 'you'], ['allTasksSorts', up, { ...up, direction: 'desc' }], ['kanbanSorts', up, { ...up, direction: 'desc' }],
+  // The Runway's Affected host filter (VERM-228), per workspace like the sorts.
+  ['runwayHostFilters', hostA, { hosts: [], noHost: true }],
+] as const;
 
 describe.each(SETTINGS)('%s', (setting, one, two) => {
   it('a whole list from a stale copy undoes another workspace (the risk)', async () => {
@@ -47,4 +52,11 @@ it('Reset removes every default assignee and keeps the sorts', async () => {
   await change({ setting: 'defaultAssignees', workspaceId: 'a', value: 'me' }, { setting: 'kanbanSorts', workspaceId: 'a', value: up });
   await change({ setting: 'defaultAssignees', reset: true });
   expect(await readConfig()).toMatchObject({ defaultAssignees: {}, kanbanSorts: { a: up } });
+});
+
+it('a malformed saved host filter is dropped when the settings are read; the others are kept (VERM-228)', async () => {
+  fs.writeFileSync(path.join(st.dir, 'app-config.json'), JSON.stringify({
+    runwayHostFilters: { a: hostA, b: { hosts: 'host-a', noHost: false }, c: { hosts: [{ name: 'x' }], noHost: true } },
+  }));
+  expect((await readConfig()).runwayHostFilters).toEqual({ a: hostA });
 });

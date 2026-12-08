@@ -546,9 +546,10 @@ export function registerIpc(): void {
     const {
       credentialSources: _ignored, openbaoScopes: _ignoredBao,
       defaultAssignees: _ignoredAssignees, allTasksSorts: _ignoredSorts, kanbanSorts: _ignoredKanban,
+      runwayHostFilters: _ignoredHostFilters,
       ...rest
     } = (patch ?? {}) as Partial<AppConfig>;
-    void [_ignored, _ignoredBao, _ignoredAssignees, _ignoredSorts, _ignoredKanban];
+    void [_ignored, _ignoredBao, _ignoredAssignees, _ignoredSorts, _ignoredKanban, _ignoredHostFilters];
     const changes = Array.isArray(entries) ? entries : [];
     const credentialFields = ['youtrackUrl', 'youtrackTokenCommand', 'youtrackTokenFile', 'jiraTokenCommand', 'jiraTokenFile'] as const;
     const before = await readConfig();

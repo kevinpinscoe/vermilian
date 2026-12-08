@@ -75,6 +75,20 @@ export function resolveAffectedHostPin(
   return { pin: null, isNew: false, ambiguous: ids.length > 1 };
 }
 
+/**
+ * The server's Affected host field as a Runway read found it (VERM-228): the
+ * pin, or why there is none. The filter offers values only from a pinned field.
+ */
+export type AffectedHostField =
+  | { state: 'pinned'; pin: AffectedHostPin }
+  | { state: 'unavailable'; reason: string };
+
+/** The field for these reads, from the same pin and ambiguity the cells use. */
+export function affectedHostField(pin: AffectedHostPin | null, ambiguous: boolean): AffectedHostField {
+  if (pin) return { state: 'pinned', pin };
+  return { state: 'unavailable', reason: ambiguous ? AMBIGUOUS : NO_FIELD };
+}
+
 const AMBIGUOUS =
   'Unavailable: two different fields are called Affected host on this server, so Vermilian cannot tell which one is meant.';
 const NO_FIELD = 'Unavailable: no Affected host field was found on this server’s tickets.';

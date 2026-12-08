@@ -22,7 +22,7 @@
 // writes runway_item, so a later refresh can restore the ticket's details.
 
 import type { BoardIssue } from './workspace';
-import type { AffectedHostCell } from './affectedHost';
+import type { AffectedHostCell, AffectedHostField } from './affectedHost';
 
 export type RunwayTicketState = 'resolved' | 'missing-or-unreadable' | 'not-readable' | 'missing' | 'wrong-tracker';
 
@@ -58,5 +58,10 @@ export type RunwayTicketsErrorCode =
   | 'workspace-unavailable';
 
 export type RunwayTicketsResult =
-  | { ok: true; tickets: RunwayTicketRead[] }
+  | {
+      ok: true;
+      tickets: RunwayTicketRead[];
+      /** The server's Affected host field (VERM-228); YouTrack only, absent for Jira. */
+      affectedHostField?: AffectedHostField;
+    }
   | { ok: false; error: string; code: RunwayTicketsErrorCode };
