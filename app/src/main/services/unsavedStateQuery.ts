@@ -8,20 +8,33 @@
 // doing, so the answer includes the edit that has just been typed.
 //
 // The question has no timeout. When the renderer cannot answer (its window is
-// destroyed, its process has gone or it stops responding), the caller settles
-// every outstanding question with the state it already holds.
+// destroyed, its process has gone, it stops responding or its page reloads,
+// which loses a question in flight), the caller settles every outstanding
+// question with the state it already holds, and marks the renderer
+// unanswerable until it can answer again: a question asked meanwhile resolves
+// at once with that state. The renderer's events fire on a change, so one
+// that is already unresponsive would otherwise never settle a new question.
 //
 // Pure TypeScript: no Electron.
 
 import type { UnsavedState } from '../../shared/quitGuard';
 
 export interface UnsavedStateQuery {
-  /** Sends a question through `send` and resolves with the renderer's answer. */
-  ask(send: (id: number) => void): Promise<UnsavedState>;
+  /**
+   * Sends a question through `send` and resolves with the renderer's answer,
+   * or at once with `fallback()` while the renderer cannot answer.
+   */
+  ask(send: (id: number) => void, fallback: () => UnsavedState): Promise<UnsavedState>;
   /** The renderer's answer to question `id`; false when no such question is open. */
   answer(id: unknown, state: UnsavedState): boolean;
   /** Settles every open question with `state`: the renderer cannot answer. */
   settleAll(state: UnsavedState): void;
+  /**
+   * Whether the renderer can answer now. While it cannot, `ask` sends nothing
+   * and resolves with `fallback()`. Starts answerable.
+   */
+  setAnswerable(answerable: boolean): void;
+  readonly answerable: boolean;
   /** How many questions are open. */
   readonly open: number;
 }
@@ -29,8 +42,10 @@ export interface UnsavedStateQuery {
 export function createUnsavedStateQuery(): UnsavedStateQuery {
   let next = 0;
   const pending = new Map<number, (s: UnsavedState) => void>();
+  let answerable = true;
   return {
-    ask(send) {
+    ask(send, fallback) {
+      if (!answerable) return Promise.resolve(fallback());
       const id = ++next;
       const answered = new Promise<UnsavedState>((resolve) => pending.set(id, resolve));
       send(id);
@@ -48,6 +63,12 @@ export function createUnsavedStateQuery(): UnsavedStateQuery {
       const all = [...pending.values()];
       pending.clear();
       for (const resolve of all) resolve(state);
+    },
+    setAnswerable(a) {
+      answerable = a;
+    },
+    get answerable() {
+      return answerable;
     },
     get open() {
       return pending.size;

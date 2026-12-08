@@ -107,6 +107,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The editor's report of a change reaches the main process asynchronously, so a close or quit
   could arrive first and go ahead without asking. When the last report says nothing is
   unsaved, the main process now asks the window what is unsaved before it closes or quits.
+  It does not wait on a page that cannot answer: one already unresponsive, or one reloading,
+  which loses a question in flight. It goes on with the state it already holds, so an edit it
+  knows about still asks.
 
 - **The Mac preview's data restore no longer brings timer time back** (VERM-221).
   `mac-preview.sh --restore-data` now refuses, changing nothing, while the current data or the
