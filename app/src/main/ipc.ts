@@ -2753,6 +2753,7 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.runwayClear, (_e, args) => runwayItems.clear(args));
   ipcMain.handle(IPC.runwayClearRecovery, (_e, args) => runwayItems.clearRecovery(args));
   ipcMain.handle(IPC.runwayClearRestore, (_e, args) => runwayItems.clearRestore(args));
+  ipcMain.handle(IPC.runwayClearDismiss, (_e, args) => runwayItems.clearDismiss(args));
 
   // Work in ConTower (VERM-126): the optional ConTower API client. The
   // workspace's tracker and instance are resolved here from its configuration
@@ -3066,12 +3067,23 @@ export function registerIpc(): void {
     identify: identifyRunwayImport,
     connectionKey: applyConnectionKey,
     gate: runwayGate,
-    store: openRunwayItemStore,
+    store: () => {
+      const items = openRunwayItemStore();
+      // e2e only: the rows cannot be written, so a failed Apply can be tested (VERM-225).
+      if (IS_E2E && process.env.VERMILIAN_E2E_RUNWAY_APPLY_FAIL_WRITE === '1') {
+        return { list: (id: string) => items.list(id), appendImport: () => { throw new Error('the Runway database refused the write (e2e)'); } };
+      }
+      return items;
+    },
     backup: async () => {
       const dir = runwayBackupDir();
       const written = await writeRunwayBackup(openJiraRunwayStore().db, dir);
       pruneRunwayBackups(dir, RUNWAY_BACKUP_KEEP, [written, ...runwayClearRecovery().protectedBackups()]);
       return written;
+    },
+    // Replace existing Runway (VERM-225) records its recovery copy as Clear Runway does.
+    get recovery() {
+      return runwayClearRecovery();
     },
     // e2e only: hold before verification, so the dialog's frozen state can be tested.
     beforeVerify: async () => {

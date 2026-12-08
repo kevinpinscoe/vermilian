@@ -11,6 +11,8 @@
 // The record is a small JSON file beside the Runway database, replaced
 // atomically (write to a temporary file, then rename). A workspace's record
 // is replaced by its next Clear Runway and removed by a successful Restore.
+// A Markdown import in Replace existing Runway mode (VERM-225) writes the same
+// record, with cause `replace`, for the Runway it replaces.
 // Backups a record names are protected from the automatic backup retention,
 // so a later import cannot remove the copy a Restore needs.
 //
@@ -27,7 +29,9 @@ import type { RunwayRestoreRow } from './runwayItemStore';
 export const RUNWAY_CLEAR_RECOVERY_FILENAME = 'runway-clear-recovery.json';
 
 /** One workspace's recovery record. */
-export interface RunwayClearRecord extends RunwayClearRecovery {
+export interface RunwayClearRecord extends Omit<RunwayClearRecovery, 'cause'> {
+  /** Absent for records written before VERM-225: Clear Runway. */
+  cause?: RunwayClearRecovery['cause'];
   /** File name of the backup in the backup directory. */
   backup: string;
 }
@@ -53,12 +57,13 @@ function isRecord(v: unknown): v is RunwayClearRecord {
     r.backup.length > 0 &&
     basename(r.backup) === r.backup &&
     typeof r.clearedAt === 'string' &&
+    (r.cause === undefined || r.cause === 'clear' || r.cause === 'replace') &&
     [r.tickets, r.sections, r.notes].every((n) => Number.isInteger(n) && (n as number) >= 0)
   );
 }
 
 /** Counts of a Runway's rows by kind, for the confirmation and the record. */
-export function runwayCounts(items: readonly Pick<RunwayItem, 'kind'>[]): Omit<RunwayClearRecovery, 'clearedAt'> {
+export function runwayCounts(items: readonly Pick<RunwayItem, 'kind'>[]): Omit<RunwayClearRecovery, 'clearedAt' | 'cause'> {
   return {
     tickets: items.filter((i) => i.kind === 'issue').length,
     sections: items.filter((i) => i.kind === 'section').length,

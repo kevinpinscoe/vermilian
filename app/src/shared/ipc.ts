@@ -88,6 +88,7 @@ export const IPC = {
   runwayClear: 'runway:clear',
   runwayClearRecovery: 'runway:clear-recovery',
   runwayClearRestore: 'runway:clear-restore',
+  runwayClearDismiss: 'runway:clear-dismiss',
   runwayItemsResolve: 'runway-items:resolve',
   // Each YouTrack project's Priority bundle order (VERM-92), read-only.
   youtrackPriorityOrders: 'youtrack:priorityOrders',
@@ -551,12 +552,26 @@ export interface RunwayClearArgs {
   /** The row order the person confirmed; anything else is refused (runway-changed). */
   expectedItemIds: string[];
 }
-/** What a workspace's recovery copy holds: the Runway as it was when it was cleared. */
+/**
+ * What a workspace's recovery copy holds: the Runway as it was when it was
+ * cleared, or replaced by a Markdown import (VERM-225).
+ */
 export interface RunwayClearRecovery {
   clearedAt: string; // ISO 8601
   tickets: number;
   sections: number;
   notes: number;
+  /** What emptied or replaced it: Clear Runway, or a Markdown import in Replace existing Runway mode. */
+  cause: 'clear' | 'replace';
+}
+export interface RunwayClearRestoreArgs {
+  workspaceId: string;
+  /**
+   * After a replace only: the rows, in order, the person saw when they chose
+   * Restore. They are replaced by the recovery copy; anything else is refused
+   * (runway-changed). Without it, Restore needs an empty Runway.
+   */
+  expectedItemIds?: string[];
 }
 export type RunwayClearRecoveryResult =
   | { ok: true; recovery: RunwayClearRecovery | null }
@@ -1106,8 +1121,10 @@ export interface VermilianAPI {
   runwayClear(args: RunwayClearArgs): Promise<RunwayItemsResult>;
   /** The workspace's recovery copy from its last Clear Runway, or null. Read-only. */
   runwayClearRecovery(args: RunwayItemsListArgs): Promise<RunwayClearRecoveryResult>;
-  /** Puts the cleared Runway back exactly; refused unless the Runway is empty. */
-  runwayClearRestore(args: RunwayItemsListArgs): Promise<RunwayItemsResult>;
+  /** Puts the cleared Runway back exactly; refused unless the Runway is empty (or, after a replace, is still the rows the person saw). */
+  runwayClearRestore(args: RunwayClearRestoreArgs): Promise<RunwayItemsResult>;
+  /** Keeps a replaced Runway: removes the workspace's replace recovery record, so Restore is no longer offered (VERM-225). */
+  runwayClearDismiss(args: RunwayItemsListArgs): Promise<RunwayItemsResult>;
   // Each Runway ticket's tracker data, read on the workspace's own connection
   // only (VERM-84). Read-only: any configured workspace. See
   // shared/runwayTicket.ts for the states and errors.

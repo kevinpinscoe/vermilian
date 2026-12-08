@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseRunwaySchedule } from '../../../shared/runwaySchedule';
 import type { RunwayImportCandidateMatch, RunwayImportMatchArgs, RunwayImportMatchResult } from '../../../shared/runwayImport';
 import { createImportSession, type ImportSession } from './importCorrections';
-import { addsNothing, appliedSummary, applyBlockers, applyPlan, canApply, groupAppend, runwayNumbers, type DestinationView } from './importApply';
+import { addsNothing, appliedSummary, applyBlockers, applyPlan, canApply, groupAppend, groupReplace, replaces, runwayNumbers, type DestinationView } from './importApply';
 import { groupPreview } from './importCorrections';
 import type { RunwayDestinationRow, RunwaySavedIdentity } from '../../../shared/runwayImportAppend';
 import type { ImportWorkspaceOption } from './importPreview';
@@ -306,10 +306,79 @@ describe('a repeat import into a Runway that has rows (VERM-105)', () => {
   });
 });
 
+describe('Replace existing Runway (VERM-225)', () => {
+  const FILE = '## Reader App\n- READ-12\n- READ-20\n\n### Later\n\nLook again.';
+  const existing = [dIssue('yt:READ-20'), dIssue('yt:READ-12'), dSec('Later', 's1'), dNote('Look again.', 'n1')];
+  const REPLACE = { g0: 'replace' as const };
+
+  it('is the default only when chosen, and only for an existing destination', async () => {
+    const s = open(FILE + '\n\n## Brand new\n- READ-30');
+    await flush();
+    const { groups } = st(s);
+    expect(replaces(groups[0], {})).toBe(false);
+    expect(replaces(groups[0], REPLACE)).toBe(true);
+    expect(replaces(groups[1], { g1: 'replace' })).toBe(false);
+  });
+
+  it('the plan replaces the Runway with the file: kept rows, the new ticket, and what is removed', async () => {
+    const s = open('## Reader App\n- READ-12\n- PLAT-1\n\n### Later');
+    await flush();
+    const { groups, checks } = st(s);
+    const dest = { 'ws-reader': ready(existing) };
+    const r = groupReplace(groups[0], checks.g0, dest);
+    expect(r?.plan).toMatchObject({ keep: ['yt:READ-12', null, 'sec:s1'], retained: ['READ-12'], added: ['PLAT-1'], removed: ['READ-20'], removedNotes: 1 });
+    const blockers = applyBlockers(groups, checks, WS, dest, REPLACE);
+    expect(blockers.g0).toEqual([]);
+    expect(canApply(groups, blockers, checks, dest, REPLACE)).toBe(true);
+    expect(applyPlan(groups, checks, dest, REPLACE)?.groups[0]).toMatchObject({
+      mode: 'replace',
+      target: { kind: 'existing', workspaceId: 'ws-reader' },
+      destination: { rows: existing, append: [], keep: ['yt:READ-12', null, 'sec:s1'] },
+    });
+    // Add mode is unchanged: it appends PLAT-1 and nothing more.
+    expect(applyPlan(groups, checks, dest)?.groups[0]).toMatchObject({ destination: { rows: existing, append: [1] } });
+    expect(applyPlan(groups, checks, dest)?.groups[0].mode).toBeUndefined();
+  });
+
+  it('a file that only reorders is something to apply in Replace mode, though Add has nothing new', async () => {
+    const s = open(FILE);
+    await flush();
+    const { groups, checks } = st(s);
+    const dest = { 'ws-reader': ready(existing) };
+    expect(addsNothing(groups[0], checks.g0, dest)).toBe(true);
+    expect(addsNothing(groups[0], checks.g0, dest, REPLACE)).toBe(false);
+    expect(groupReplace(groups[0], checks.g0, dest)?.plan.reordered).toEqual(['READ-12']);
+    expect(canApply(groups, applyBlockers(groups, checks, WS, dest, REPLACE), checks, dest, REPLACE)).toBe(true);
+  });
+
+  it('nothing to change when the Runway already is the file', async () => {
+    const s = open('## Reader App\n- READ-20\n- READ-12\n\n### Later\n\nLook again.');
+    await flush();
+    const { groups, checks } = st(s);
+    const dest = { 'ws-reader': ready(existing) };
+    expect(addsNothing(groups[0], checks.g0, dest, REPLACE)).toBe(true);
+    expect(canApply(groups, applyBlockers(groups, checks, WS, dest, REPLACE), checks, dest, REPLACE)).toBe(false);
+  });
+
+  it('a saved ticket that cannot be read blocks Replace, even with no new ticket', async () => {
+    const s = open('## Reader App\n- READ-12');
+    await flush();
+    const { groups, checks } = st(s);
+    const dest = { 'ws-reader': ready([dIssue('yt:READ-12'), dIssue('yt:READ-101')], { 'yt:READ-101': { itemId: 'yt:READ-101', state: 'unverified', key: 'READ-101', reason: 'gone' } }) };
+    expect(applyBlockers(groups, checks, WS, dest).g0).toEqual([]);
+    expect(applyBlockers(groups, checks, WS, dest, REPLACE).g0).toEqual(['replace-unable-to-verify']);
+    expect(canApply(groups, applyBlockers(groups, checks, WS, dest, REPLACE), checks, dest, REPLACE)).toBe(false);
+  });
+});
+
 describe('appliedSummary', () => {
   it('names what was created and what was added to', () => {
     expect(appliedSummary([{ name: 'Ship the offline reader', created: true }, { name: 'Reader App', created: false }])).toBe(
       'Import applied: created Ship the offline reader; added to the Runway of Reader App.',
     );
+  });
+
+  it('names a replaced Runway (VERM-225)', () => {
+    expect(appliedSummary([{ name: 'Reader App', created: false, replaced: true }])).toBe('Import applied: replaced the Runway of Reader App.');
   });
 });

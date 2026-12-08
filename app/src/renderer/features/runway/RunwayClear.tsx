@@ -136,49 +136,100 @@ export function RunwayClearButton({ workspaceId, workspaceName, items, ready }: 
   );
 }
 
-/** The Restore notice for a workspace whose Runway was cleared. */
-export function RunwayRestoreNotice({ workspaceId, empty }: { workspaceId: string; empty: boolean }) {
+/**
+ * The Restore notice for a workspace whose Runway was cleared, or replaced by
+ * a Markdown import (VERM-225). After Clear Runway, Restore needs an empty
+ * Runway. After a replace, Restore puts the earlier Runway back in place of
+ * the rows shown — after a confirmation, and only if they are still those
+ * rows — and Keep this Runway dismisses the notice.
+ */
+export function RunwayRestoreNotice({ workspaceId, items, ready = true }: { workspaceId: string; items: readonly RunwayItem[]; ready?: boolean }) {
   const queryClient = useQueryClient();
   const recovery = useRunwayClearRecovery(workspaceId);
-  const [restoring, setRestoring] = useState(false);
+  const [busy, setBusy] = useState<'restore' | 'keep' | null>(null);
+  const [confirming, setConfirming] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const rec = recovery.data?.ok ? recovery.data.recovery : null;
   if (!rec) return null;
+  const empty = items.length === 0;
+  const replaced = rec.cause === 'replace';
 
-  async function restore() {
-    setRestoring(true);
+  async function done(r: Awaited<ReturnType<typeof window.vermilian.runwayClearRestore>>) {
+    if (!r.ok) {
+      setError(r.error);
+      void queryClient.invalidateQueries({ queryKey: RUNWAY_ITEMS_QUERY_KEY(workspaceId) });
+      return;
+    }
+    setConfirming(null);
+    queryClient.setQueryData(RUNWAY_ITEMS_QUERY_KEY(workspaceId), r);
+    void queryClient.invalidateQueries({ queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) });
+    void queryClient.invalidateQueries({ queryKey: RUNWAY_CLEAR_RECOVERY_QUERY_KEY(workspaceId) });
+  }
+
+  async function restore(expectedItemIds?: string[]) {
+    setBusy('restore');
     setError(null);
     try {
-      const r = await window.vermilian.runwayClearRestore({ workspaceId });
-      if (!r.ok) {
-        setError(r.error);
-        void queryClient.invalidateQueries({ queryKey: RUNWAY_ITEMS_QUERY_KEY(workspaceId) });
-        return;
-      }
-      queryClient.setQueryData(RUNWAY_ITEMS_QUERY_KEY(workspaceId), r);
-      void queryClient.invalidateQueries({ queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) });
-      void queryClient.invalidateQueries({ queryKey: RUNWAY_CLEAR_RECOVERY_QUERY_KEY(workspaceId) });
+      await done(await window.vermilian.runwayClearRestore(expectedItemIds ? { workspaceId, expectedItemIds } : { workspaceId }));
     } finally {
-      setRestoring(false);
+      setBusy(null);
+    }
+  }
+
+  async function keep() {
+    setBusy('keep');
+    setError(null);
+    try {
+      await done(await window.vermilian.runwayClearDismiss({ workspaceId }));
+    } finally {
+      setBusy(null);
     }
   }
 
   const when = new Date(rec.clearedAt).toLocaleString();
+  const text = replaced
+    ? `Replaced ${when}. Before the import it had ${runwayCountsText(rec)}.`
+    : `Cleared ${when}: ${runwayCountsText(rec)}.${empty ? '' : ' Restore needs an empty Runway; clear the rows added since first.'}`;
   return (
-    <div className={styles.banner} data-testid="runway-restore-notice">
-      <AttentionBox
-        type="primary"
-        title="This Runway was cleared"
-        text={`Cleared ${when}: ${runwayCountsText(rec)}.${empty ? '' : ' Restore needs an empty Runway; clear the rows added since first.'}`}
-      />
+    <div className={styles.banner} data-testid="runway-restore-notice" data-cause={rec.cause}>
+      <AttentionBox type="primary" title={replaced ? 'This Runway was replaced by a Markdown import' : 'This Runway was cleared'} text={text} />
       {error && (
         <div className={styles.editError} role="alert" data-testid="runway-restore-error">
           {error}
         </div>
       )}
-      <Button size="small" kind="secondary" data-testid="runway-restore" disabled={!empty} loading={restoring} onClick={() => void restore()}>
-        Restore cleared Runway
-      </Button>
+      {replaced && confirming ? (
+        <div className={styles.clearActions} data-testid="runway-restore-confirm-box">
+          <Text type="text2" element="p">
+            Restore removes the {confirming.length} {confirming.length === 1 ? 'row' : 'rows'} on this Runway now and puts back the Runway from before the import.
+            A backup of the Runway as it is now is written first.
+          </Text>
+          <Button size="small" kind="secondary" color="negative" data-testid="runway-restore-confirm" loading={busy === 'restore'} onClick={() => void restore(confirming)}>
+            Restore earlier Runway
+          </Button>
+          <Button size="small" kind="tertiary" data-testid="runway-restore-cancel" disabled={busy !== null} onClick={() => setConfirming(null)}>
+            Cancel
+          </Button>
+        </div>
+      ) : (
+        <div className={styles.clearActions}>
+          <Button
+            size="small"
+            kind="secondary"
+            data-testid="runway-restore"
+            disabled={(!replaced && !empty) || !ready || busy !== null}
+            loading={busy === 'restore'}
+            onClick={() => (replaced && !empty ? setConfirming(items.map((i) => i.itemId)) : void restore())}
+          >
+            {replaced ? 'Restore earlier Runway…' : 'Restore cleared Runway'}
+          </Button>
+          {replaced && (
+            <Button size="small" kind="tertiary" data-testid="runway-restore-keep" disabled={busy !== null} loading={busy === 'keep'} onClick={() => void keep()}>
+              Keep this Runway
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

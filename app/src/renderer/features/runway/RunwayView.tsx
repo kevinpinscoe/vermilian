@@ -263,7 +263,7 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
         />
       )}
 
-      {items.data?.ok && <RunwayRestoreNotice workspaceId={workspaceId} empty={stored.length === 0} />}
+      {items.data?.ok && <RunwayRestoreNotice workspaceId={workspaceId} items={stored} ready={!edit.pending} />}
 
       <RunwayAddBox key={workspaceId} workspaceId={workspaceId} tracker={tracker} searchScope={searchScope} />
 

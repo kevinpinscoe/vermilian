@@ -122,6 +122,13 @@ export interface RunwayItemStore {
    * by ID, kind, stored text and depth, in order — before anything is written:
    * if any differs, nothing at all is written and the error (runway-changed)
    * names those workspaces. A new or empty Runway expects [].
+   *
+   * An entry with `replace: true` (Replace existing Runway, VERM-225) instead
+   * makes that workspace's Runway exactly `rows`, in that order, in the same
+   * transaction: a `keep` row is the stored row with that ID, retained with its
+   * ID, kind, text and the date it was added (a section or note takes the
+   * given depth; a ticket keeps its own), and every stored row not kept is
+   * removed. Only that workspace's rows are touched.
    */
   appendImport(appends: readonly RunwayAppend[]): Record<string, RunwayItem[]>;
   /**
@@ -138,8 +145,13 @@ export interface RunwayItemStore {
    * Refused, writing nothing, when the workspace's Runway has any row
    * (runway-not-empty) or `rows` is not a dense 1..N order of valid rows
    * (invalid-restore).
+   *
+   * `replacing` (after Replace existing Runway, VERM-225): the item IDs, in
+   * order, the person saw when they chose Restore. The Runway must have
+   * exactly those rows (runway-changed otherwise); they are removed and the
+   * recovery rows written in their place, in the same transaction.
    */
-  restore(workspaceId: string, rows: readonly RunwayRestoreRow[]): RunwayItem[];
+  restore(workspaceId: string, rows: readonly RunwayRestoreRow[], replacing?: readonly string[]): RunwayItem[];
 }
 
 /** One stored row as Clear Runway saved it, for restore. */
@@ -154,11 +166,13 @@ export interface RunwayRestoreRow {
 }
 
 /** One workspace's rows for appendImport, in order, and the rows it must have now. */
-export interface RunwayAppend {
-  workspaceId: string;
-  expected: readonly RunwayDestinationRow[];
-  rows: readonly RunwayFillRow[];
-}
+export type RunwayAppend =
+  | { workspaceId: string; expected: readonly RunwayDestinationRow[]; replace?: false; rows: readonly RunwayFillRow[] }
+  /** Replace existing Runway (VERM-225): the Runway becomes exactly `rows`. */
+  | { workspaceId: string; expected: readonly RunwayDestinationRow[]; replace: true; rows: readonly RunwayReplaceRow[] };
+
+/** A row of a replaced Runway: a stored row retained, or a new one. */
+export type RunwayReplaceRow = RunwayFillRow | { kind: 'keep'; itemId: string; depth: number };
 
 export type RunwayFillRow =
   | { kind: 'issue'; issueId: string }
@@ -416,13 +430,19 @@ export function createRunwayItemStore(
       return removed;
     },
 
-    restore(workspaceId, restoreRows) {
+    restore(workspaceId, restoreRows, replacing) {
       requireWorkspace(workspaceId);
       const invalid = Array.isArray(restoreRows) ? validRestore(restoreRows) : 'the rows are not a list';
       if (invalid) throw new RunwayItemStoreError('invalid-restore', `The recovery copy is not a valid Runway: ${invalid}. Nothing was restored.`);
       db.exec('BEGIN IMMEDIATE');
       try {
-        if (rows(workspaceId).length > 0) {
+        const current = rows(workspaceId);
+        if (replacing !== undefined) {
+          if (current.length !== replacing.length || !current.every((r, i) => r.item_id === replacing[i])) {
+            throw new RunwayItemStoreError('runway-changed', `Workspace ${workspaceId}'s Runway changed after Restore was chosen, so nothing was restored.`, [workspaceId]);
+          }
+          removeAll.run(workspaceId);
+        } else if (current.length > 0) {
           throw new RunwayItemStoreError(
             'runway-not-empty',
             `Workspace ${workspaceId}'s Runway is not empty, so nothing was restored. Restore needs an empty Runway.`,
@@ -489,7 +509,17 @@ export function createRunwayItemStore(
         }
         seen.add(fill.workspaceId);
         const tickets = new Set<string>();
-        const rows = fill.rows.map((row): NewRow => {
+        const kept = new Set<string>();
+        const rows = (fill.rows as readonly RunwayReplaceRow[]).map((row): NewRow & { keep?: true } => {
+          if (row.kind === 'keep') {
+            if (!fill.replace) throw new RunwayItemStoreError('invalid-workspace', `Only a replaced Runway can keep rows (workspace ${fill.workspaceId})`);
+            if (typeof row.itemId !== 'string' || row.itemId === '' || kept.has(row.itemId)) {
+              throw new RunwayItemStoreError('already-on-runway', `${String(row.itemId)} is kept twice in workspace ${fill.workspaceId}'s rows`);
+            }
+            requireDepth(row.depth);
+            kept.add(row.itemId);
+            return { id: row.itemId, kind: 'issue', depth: row.depth, text: null, keep: true };
+          }
           if (row.kind === 'issue') {
             requireTicketId(row.issueId);
             if (tickets.has(row.issueId)) {
@@ -502,7 +532,9 @@ export function createRunwayItemStore(
           requireDepth(row.depth);
           return { id: `${row.kind === 'section' ? 'sec' : 'note'}:${newId()}`, kind: row.kind, depth: row.depth, text: row.text };
         });
-        return { workspaceId: fill.workspaceId, expected: fill.expected, rows };
+        const twice = [...tickets].find((id) => kept.has(id));
+        if (twice) throw new RunwayItemStoreError('already-on-runway', `${twice} is both kept and added in workspace ${fill.workspaceId}'s rows`);
+        return { workspaceId: fill.workspaceId, expected: fill.expected, replace: fill.replace === true, rows };
       });
       db.exec('BEGIN IMMEDIATE');
       try {
@@ -517,11 +549,30 @@ export function createRunwayItemStore(
         }
         for (const p of planned) {
           const present = new Set((current.get(p.workspaceId) ?? []).map((r) => r.item_id));
+          const missing = p.rows.find((r) => r.keep && !present.has(r.id));
+          if (missing) throw new RunwayItemStoreError('runway-changed', `${missing.id} is no longer on workspace ${p.workspaceId}'s Runway`, [p.workspaceId]);
+          if (p.replace) continue; // its new tickets were checked against the kept ones above
           const twice = p.rows.find((r) => r.kind === 'issue' && present.has(r.id));
           if (twice) throw new RunwayItemStoreError('already-on-runway', `${twice.id} is already on workspace ${p.workspaceId}'s Runway`);
         }
         const stamp = now().toISOString();
         for (const p of planned) {
+          if (p.replace) {
+            // The Runway becomes exactly these rows: every row is written again at its new place.
+            const stored = new Map((current.get(p.workspaceId) ?? []).map((r) => [r.item_id, r]));
+            removeAll.run(p.workspaceId);
+            p.rows.forEach((r, i) => {
+              const old = r.keep ? stored.get(r.id) : undefined;
+              if (!old) {
+                insert.run(p.workspaceId, r.id, r.kind, i + 1, r.depth, r.text, stamp, stamp);
+                return;
+              }
+              const depth = old.kind === 'issue' ? Number(old.depth) : r.depth;
+              const same = Number(old.position) === i + 1 && Number(old.depth) === depth;
+              insert.run(p.workspaceId, old.item_id, old.kind, i + 1, depth, old.text, old.added_at, same ? old.updated_at : stamp);
+            });
+            continue;
+          }
           const after = (current.get(p.workspaceId) ?? []).length;
           p.rows.forEach((r, i) => insert.run(p.workspaceId, r.id, r.kind, after + i + 1, r.depth, r.text, stamp, stamp));
         }

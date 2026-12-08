@@ -174,11 +174,19 @@ export interface RunwayImportApplyGroup {
   /** Every row the file gives the group, in preview order. */
   rows: RunwayImportApplyRow[];
   /**
+   * An existing destination only: Add to existing Runway (the default,
+   * append-only, VERM-105) or Replace existing Runway (VERM-225), which makes
+   * the Runway exactly `rows`.
+   */
+  mode?: 'add' | 'replace';
+  /**
    * An existing destination only (VERM-105): its rows as the preview compared
    * them, and which of `rows` the preview showed being appended (indices, in
-   * order). Apply refuses when either differs from what it finds.
+   * order). Apply refuses when either differs from what it finds. In Replace
+   * mode `append` is empty and `keep` is, per row, the stored row the preview
+   * showed it retaining, or null for a row it adds (shared/runwayImportReplace.ts).
    */
-  destination?: { rows: RunwayDestinationRow[]; append: number[] };
+  destination?: { rows: RunwayDestinationRow[]; append: number[]; keep?: (string | null)[] };
 }
 
 export interface RunwayImportApplyArgs {
@@ -212,6 +220,8 @@ export type RunwayImportIdentifyResult =
  *   unable-to-verify    a ticket already on the Runway could not be read, so a
  *                       new ticket might be the same one
  *   append-changed      the rows to append are not the ones the preview showed
+ *   replace-changed     Replace: the rows retained, added or removed are not
+ *                       the ones the preview showed (VERM-225)
  */
 export type RunwayImportApplyReason =
   | 'tickets-changed'
@@ -223,7 +233,8 @@ export type RunwayImportApplyReason =
   | 'same-destination'
   | 'runway-changed'
   | 'unable-to-verify'
-  | 'append-changed';
+  | 'append-changed'
+  | 'replace-changed';
 
 export interface RunwayImportApplyProblem {
   groupKey: string;
@@ -236,6 +247,8 @@ export interface RunwayImportAppliedWorkspace {
   workspaceId: string;
   name: string;
   created: boolean;
+  /** Its Runway was replaced (VERM-225): `rows` is then how many it has now. */
+  replaced?: boolean;
   rows: number;
 }
 
