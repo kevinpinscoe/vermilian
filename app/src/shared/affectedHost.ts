@@ -77,7 +77,8 @@ export function resolveAffectedHostPin(
 
 const AMBIGUOUS =
   'Unavailable: two different fields are called Affected host on this server, so Vermilian cannot tell which one is meant.';
-const NO_FIELD = 'Unavailable: this ticket’s project has no Affected host field.';
+const NO_FIELD = 'Unavailable: no Affected host field was found on this server’s tickets.';
+const NOT_PINNED_FIELD = 'Unavailable: this ticket’s project does not have the pinned Affected host field.';
 const NOT_READ = 'Unavailable: the ticket’s fields could not be read.';
 
 /** One ticket's cell, from its field refs and the server's pin. */
@@ -86,7 +87,8 @@ export function affectedHostCell(refs: readonly IssueFieldRef[] | undefined, pin
   if (ambiguous) return { state: 'unavailable', reason: AMBIGUOUS };
   if (!pin) return { state: 'unavailable', reason: NO_FIELD };
   const ref = refs.find((r) => r.prototypeId === pin.prototypeId);
-  if (!ref) return { state: 'unavailable', reason: NO_FIELD };
+  // Never another field in its place: not Edit host, not a same-name field.
+  if (!ref) return { state: 'unavailable', reason: NOT_PINNED_FIELD };
   return ref.value ? { state: 'value', name: ref.value.name, valueId: ref.value.id } : { state: 'empty' };
 }
 

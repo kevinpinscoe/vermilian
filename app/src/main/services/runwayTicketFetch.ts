@@ -91,7 +91,15 @@ export interface RunwayTicketFetchDeps {
  */
 export function withAffectedHost(reads: RunwayTicketRead[], serverKey: string, store: FieldIdentityStore): RunwayTicketRead[] {
   const resolved = reads.filter((r): r is Extract<RunwayTicketRead, { state: 'resolved' }> => r.state === 'resolved');
-  const { pin, isNew, ambiguous } = resolveAffectedHostPin(store.read(serverKey), resolved.map((r) => r.issue.fieldRefs));
+  let stored: ReturnType<FieldIdentityStore['read']>;
+  try {
+    stored = store.read(serverKey);
+  } catch (err) {
+    // The saved identity cannot be trusted: pin nothing, rewrite nothing (fails closed).
+    const reason = `Unavailable: ${err instanceof Error ? err.message : 'the saved Affected host field identity could not be read.'}`;
+    return reads.map((r) => (r.state === 'resolved' ? { ...r, affectedHost: { state: 'unavailable', reason } } : r));
+  }
+  const { pin, isNew, ambiguous } = resolveAffectedHostPin(stored, resolved.map((r) => r.issue.fieldRefs));
   if (pin && isNew) {
     try {
       store.write(serverKey, pin);

@@ -585,6 +585,42 @@ separately, through their configuration.
 
 **After "the result did not verify":** import the backup named in the message.
 
+### Runway Affected host field identity (VERM-227)
+
+`field-identity.json`, in the same user-data directory, is local to this computer. It records which
+YouTrack field the Runway's **Affected host** column reads, for each YouTrack server, by the
+field's prototype ID:
+
+```json
+{ "version": 1, "affectedHost": { "youtrack:https://yt.example.test": { "prototypeId": "91-7", "name": "Affected host" } } }
+```
+
+- **Contents.** Server keys (scheme, host, port and path only: any user name, password, query or
+  fragment in a configured URL is dropped), prototype IDs and field names. No credential, token or
+  ticket data. Mode `0600`.
+- **Isolation.** One entry per server. Every workspace and credential on the same server shares
+  it, because a prototype ID belongs to the server. Other servers' entries are never changed.
+- **Writes.** An entry is written once, the first time a Runway read finds exactly one field named
+  Affected host of the expected type, and is never replaced. The write goes to a temporary file in
+  the same directory, which is flushed and then renamed over the old file.
+- **Backups.** Neither the Runway backups (`runway-backups/`, database only) nor the snapshot
+  export include it. It is covered only by whatever backs up the user-data directory as a whole
+  (for example a home-directory backup). Losing it is harmless: the next Runway read pins again.
+- **Failure handling.** If the file is missing, the next read pins again. If the file, or this
+  server's entry, cannot be read or parsed, nothing is pinned or rewritten, and the column shows
+  *Unavailable* with the reason. A ticket whose project lacks the pinned field is *Unavailable*.
+  Edit host, or a newer field given the same name, is never shown in its place.
+
+**Recovery.** Use this when the column shows *Unavailable: The saved Affected host field identity
+could not be read*, or after the server's field was deliberately deleted and recreated:
+
+1. Quit Vermilian.
+2. Remove `field-identity.json` from the user-data directory.
+3. Start Vermilian and open the Runway.
+
+The column pins again by name and type. If two fields answer to the name, it stays *Unavailable*
+until one is renamed on the server.
+
 ---
 
 ## Per-workspace configuration storage (VERM-53)

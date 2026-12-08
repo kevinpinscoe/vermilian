@@ -93,7 +93,7 @@ test.describe('Runway Affected host column (VERM-227)', () => {
     await expect(host(page, 'yt:TEST-2')).toHaveText('No affected host');
     await expect(host(page, 'yt:TEST-2')).toHaveAttribute('data-host-state', 'empty');
     await expect(host(page, 'yt:INB-1')).toHaveText('Unavailable');
-    await expect(host(page, 'yt:INB-1')).toHaveAttribute('title', /no Affected host field/);
+    await expect(host(page, 'yt:INB-1')).toHaveAttribute('title', /does not have the pinned Affected host field/);
     await expect(host(page, 'yt:GONE-1')).toHaveText('Unavailable');
     await expect(rows(page).filter({ has: page.getByTestId('runway-row-text') }).getByTestId('runway-affected-host')).toHaveCount(0);
     // For the pull request: kept where VERM227_SCREENSHOT_DIR says, else in the test's output.

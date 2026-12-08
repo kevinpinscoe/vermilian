@@ -82,8 +82,11 @@ Approved design: VERM-74. Epic: VERM-75. This spec uses synthetic keys (`READ`, 
       once, then pinned per YouTrack server by the prototype ID the tracker reports, so a renamed
       field keeps its column and Edit host, or a later field given the same name, is never shown in
       its place. If two different fields answer to the name before anything is pinned, nothing is
-      pinned and the column shows *Unavailable*. An Affected host edit in the detail panel or on the
-      board re-reads the Runway's tickets; the Runway order is never written.
+      pinned and the column shows *Unavailable*. The pin is kept in `field-identity.json` in the
+      user-data directory. It holds no credentials, is written atomically and only once, and fails
+      closed: if it cannot be read, the column shows *Unavailable* and nothing is re-pinned (see the
+      RUNBOOK). An Affected host edit in the detail panel or on the board re-reads the Runway's
+      tickets; the Runway order is never written.
 
 ### Adding a ticket
 
