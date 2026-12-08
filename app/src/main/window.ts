@@ -1,9 +1,9 @@
 import { BrowserWindow, app, dialog, Menu } from 'electron';
 import path from 'node:path';
 import {
-  clearUnsavedState, getUnsavedState, isQuitProtected, loadYtToken, sendQuitRequested, sendUnsavedQuitRequested, setWindowChoiceHandler, takeQuitChoice,
+  clearUnsavedState, currentUnsavedState, getUnsavedState, isQuitProtected, loadYtToken, sendQuitRequested, sendUnsavedQuitRequested, setWindowChoiceHandler, takeQuitChoice,
 } from './ipc';
-import { hasUnsaved, nextQuitStep, type QuitChoice } from '../shared/quitGuard';
+import { hasUnsaved, nextQuitStep, type QuitChoice, type UnsavedState } from '../shared/quitGuard';
 import { windowCloseQuits } from './windowClose';
 import * as articleConfig from './services/articleConfig';
 import { readConfig } from './services/config';
@@ -120,12 +120,26 @@ async function closeWindowSteps(win: BrowserWindow): Promise<void> {
     sendQuitRequested();
     return;
   }
-  if (hasUnsaved(getUnsavedState())) {
-    sendUnsavedQuitRequested({ kind: 'unsaved', scope: 'window', state: getUnsavedState() });
+  // A clean cached state can lag an edit just typed (VERM-230): ask first.
+  if (checkingClose.has(win)) return;
+  checkingClose.add(win);
+  let state: UnsavedState;
+  try {
+    state = hasUnsaved(getUnsavedState()) ? getUnsavedState() : await currentUnsavedState();
+  } finally {
+    checkingClose.delete(win);
+  }
+  if (win.isDestroyed()) return;
+  if (hasUnsaved(state)) {
+    sendUnsavedQuitRequested({ kind: 'unsaved', scope: 'window', state });
     return;
   }
   await flushThenCloseWindow(win);
 }
+
+// Windows whose close is waiting on the renderer's answer; a repeated close
+// while it waits starts nothing new.
+const checkingClose = new Set<BrowserWindow>();
 
 // Pending automatic writes are flushed while the window is still here to ask
 // in; after it closes there would be no one to tell if they failed.
@@ -169,32 +183,47 @@ export function registerQuitProtection(): void {
   app.on('before-quit', (e) => {
     if (finalPass) return;
     e.preventDefault();
-    if (flushing) return;
+    if (flushing || checkingQuit) return;
     const timerProtected = isQuitProtected();
-    const step = nextQuitStep({
-      timerProtected,
-      choice: timerProtected ? null : takeQuitChoice(),
-      state: getUnsavedState(),
-    });
-    if (step === 'ask-timer') {
-      sendQuitRequested();
+    const choice = timerProtected ? null : takeQuitChoice();
+    // A clean cached state can lag an edit just typed (VERM-230): with no
+    // answer given yet and a window to ask, ask the renderer first.
+    if (!timerProtected && choice === null && !hasUnsaved(getUnsavedState()) && BrowserWindow.getAllWindows().length > 0) {
+      checkingQuit = true;
+      void currentUnsavedState().then(
+        (state) => { checkingQuit = false; quitStep(isQuitProtected(), null, state); },
+        () => { checkingQuit = false; quitStep(isQuitProtected(), null, getUnsavedState()); },
+      );
       return;
     }
-    if (step === 'ask-unsaved') {
-      if (BrowserWindow.getAllWindows().length > 0) {
-        sendUnsavedQuitRequested({ kind: 'unsaved', scope: 'quit', state: getUnsavedState() });
-      } else {
-        // Nothing left that could hold an unsaved editor: carry on.
-        flushStep();
-      }
-      return;
-    }
-    if (step === 'quit') {
-      finishQuit();
-      return;
-    }
-    flushStep();
+    quitStep(timerProtected, choice, getUnsavedState());
   });
+}
+
+// Set while the quit waits on the renderer's answer; a repeated quit while it
+// waits starts nothing new.
+let checkingQuit = false;
+
+function quitStep(timerProtected: boolean, choice: QuitChoice | null, state: UnsavedState): void {
+  const step = nextQuitStep({ timerProtected, choice, state });
+  if (step === 'ask-timer') {
+    sendQuitRequested();
+    return;
+  }
+  if (step === 'ask-unsaved') {
+    if (BrowserWindow.getAllWindows().length > 0) {
+      sendUnsavedQuitRequested({ kind: 'unsaved', scope: 'quit', state });
+    } else {
+      // Nothing left that could hold an unsaved editor: carry on.
+      flushStep();
+    }
+    return;
+  }
+  if (step === 'quit') {
+    finishQuit();
+    return;
+  }
+  flushStep();
 }
 
 // The last step: flush pending automatic writes, then quit. A failure asks in
