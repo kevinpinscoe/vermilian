@@ -1,7 +1,7 @@
 import { BrowserWindow, app, dialog, Menu } from 'electron';
 import path from 'node:path';
 import {
-  clearUnsavedState, currentUnsavedState, getUnsavedState, isQuitProtected, loadYtToken, sendQuitRequested, sendUnsavedQuitRequested, setWindowChoiceHandler, takeQuitChoice,
+  clearUnsavedState, currentUnsavedState, getUnsavedState, watchUnsavedAnswers, isQuitProtected, loadYtToken, sendQuitRequested, sendUnsavedQuitRequested, setWindowChoiceHandler, takeQuitChoice,
 } from './ipc';
 import { hasUnsaved, nextQuitStep, type QuitChoice, type UnsavedState } from '../shared/quitGuard';
 import { windowCloseQuits } from './windowClose';
@@ -20,6 +20,8 @@ export function createWindow(): BrowserWindow {
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
+  // Before the page loads, so a question asked while it loads is not lost (VERM-230).
+  watchUnsavedAnswers(win);
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     win.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);

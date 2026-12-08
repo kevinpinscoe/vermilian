@@ -299,22 +299,41 @@ export function clearUnsavedState(): void {
 // The cached state can lag the renderer (VERM-230): ask it before acting on a
 // clean one. Settled with the cached state when the window cannot answer.
 const unsavedQuery = createUnsavedStateQuery();
-const watchedForAnswers = new WeakSet<BrowserWindow>();
+
+/**
+ * Follows whether `win`'s page can answer a question about unsaved state.
+ * Called as the window is created, before its page loads: a renderer that is
+ * already unresponsive, or a page still loading, never answers, and the
+ * events that say so have fired before the question is asked.
+ */
+export function watchUnsavedAnswers(win: BrowserWindow): void {
+  let unresponsive = false;
+  let loading = false;
+  const update = () => unsavedQuery.setAnswerable(!unresponsive && !loading);
+  const cannotAnswer = () => {
+    update();
+    unsavedQuery.settleAll(unsavedState);
+  };
+  win.on('unresponsive', () => { unresponsive = true; cannotAnswer(); });
+  win.on('responsive', () => { unresponsive = false; update(); });
+  // A new page loses a question in flight; it can answer once it has loaded.
+  win.webContents.on('did-start-navigation', (details) => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    loading = true;
+    cannotAnswer();
+  });
+  win.webContents.on('did-finish-load', () => { loading = false; update(); });
+  win.on('closed', cannotAnswer);
+  win.webContents.on('render-process-gone', cannotAnswer);
+  win.webContents.on('destroyed', cannotAnswer);
+}
 
 export function currentUnsavedState(): Promise<UnsavedState> {
   const win = BrowserWindow.getAllWindows()[0];
   if (!win || win.isDestroyed() || win.webContents.isDestroyed() || win.webContents.isCrashed()) {
     return Promise.resolve(unsavedState);
   }
-  if (!watchedForAnswers.has(win)) {
-    watchedForAnswers.add(win);
-    const cannotAnswer = () => unsavedQuery.settleAll(unsavedState);
-    win.on('unresponsive', cannotAnswer);
-    win.on('closed', cannotAnswer);
-    win.webContents.on('render-process-gone', cannotAnswer);
-    win.webContents.on('destroyed', cannotAnswer);
-  }
-  return unsavedQuery.ask((id) => win.webContents.send('quit:unsaved-query', id));
+  return unsavedQuery.ask((id) => win.webContents.send('quit:unsaved-query', id), () => unsavedState);
 }
 
 export function takeQuitChoice(): QuitChoice | null {

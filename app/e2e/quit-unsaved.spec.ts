@@ -79,6 +79,23 @@ async function delayUnsavedReports(app: ElectronApplication, ms: number) {
   expect(wrapped).toBe(true);
 }
 
+// Drops main's questions to the page about unsaved state, as a page reload or
+// a hung renderer would: nothing ever answers them (VERM-230).
+async function dropUnsavedQuestions(app: ElectronApplication) {
+  await app.evaluate(({ BrowserWindow }) => {
+    const wc = BrowserWindow.getAllWindows()[0].webContents;
+    const send = wc.send.bind(wc);
+    wc.send = (channel: string, ...args: unknown[]) => {
+      if (channel !== 'quit:unsaved-query') send(channel, ...args);
+    };
+  });
+}
+
+// The window's hang monitor reporting the page unresponsive (VERM-230).
+async function reportUnresponsive(app: ElectronApplication) {
+  await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].emit('unresponsive'); });
+}
+
 async function clickAndExit(app: ElectronApplication, page: Page, testId: string) {
   const closed = app.waitForEvent('close');
   await page.locator(`[data-testid="${testId}"]`).click().catch(() => undefined);
@@ -135,6 +152,42 @@ test.describe('Quitting with unsaved changes (VERM-123)', () => {
     await page.locator('[data-testid="unsaved-quit-cancel"]').click();
     await expect(dialog(page)).toBeHidden();
     await expect(page.getByPlaceholder(LOGIN)).toHaveValue('typed-not-saved');
+    expect(exited).toBe(false);
+  });
+
+  test('a quit whose question is lost in a page reload still finishes (VERM-230)', async () => {
+    await dropUnsavedQuestions(app);
+    await requestQuit(app);
+    // The quit waits on an answer that will not come; the app is still here.
+    await expect(page.locator('[data-testid="topbar-settings-btn"]')).toBeVisible();
+    expect(exited).toBe(false);
+    const closed = app.waitForEvent('close');
+    await page.reload().catch(() => undefined);
+    await closed;
+  });
+
+  test('a quit while the page is unresponsive does not wait on it (VERM-230)', async () => {
+    await dropUnsavedQuestions(app);
+    await reportUnresponsive(app);
+    const closed = app.waitForEvent('close');
+    await requestQuit(app);
+    await closed;
+  });
+
+  test('an edit already reported still asks while the page is unresponsive (VERM-230)', async () => {
+    await openSettings(page);
+    await page.getByPlaceholder(LOGIN).fill('typed-not-saved');
+    // The first quit asks, so main now holds the edit.
+    await requestQuit(app);
+    await expect(dialog(page)).toBeVisible();
+    await page.locator('[data-testid="unsaved-quit-cancel"]').click();
+    await expect(dialog(page)).toBeHidden();
+    await dropUnsavedQuestions(app);
+    await reportUnresponsive(app);
+    await requestQuit(app);
+    await expect(dialog(page)).toBeVisible();
+    await expect(page.locator('[data-testid="unsaved-quit-message"]')).toHaveText('You have unsaved changes in Settings.');
+    await page.locator('[data-testid="unsaved-quit-cancel"]').click();
     expect(exited).toBe(false);
   });
 
