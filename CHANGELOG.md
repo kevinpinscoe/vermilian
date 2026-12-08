@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Affected host column on the Runway** (VERM-227). A YouTrack workspace's Runway shows each
+  ticket's Affected host, read-only: the value, *No affected host*, or *Unavailable* with the
+  reason. The field is pinned per server by the identity YouTrack reports for it, so a rename
+  keeps the column and Edit host is never shown in its place. An Affected host edit in the detail
+  panel or on the board refreshes the column; the Runway order is unchanged. Jira workspaces show
+  no column. The fake YouTrack's host values are now generic (`host-a`…).
+
 - **Replace existing Runway** in **Import from Markdown…** (VERM-225). A group mapped to an
   existing workspace can now replace that workspace's Runway instead of adding to it; **Add to
   existing Runway** stays the default and is unchanged. The preview lists the tickets retained,

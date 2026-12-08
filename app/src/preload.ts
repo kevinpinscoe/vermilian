@@ -195,6 +195,8 @@ const api: VermilianAPI = {
   ...(__VERMILIAN_E2E_BUILD__
     ? {
         debugGetProcessLaunches: () => ipcRenderer.invoke('e2e:getProcessLaunches'),
+        debugRenameField: (field: string, newName: string | null) => ipcRenderer.invoke('e2e:renameField', field, newName),
+        debugAffectedHostDecoy: (value: string | null) => ipcRenderer.invoke('e2e:affectedHostDecoy', value),
         debugGetRequiredTokenReads: () => ipcRenderer.invoke('e2e:getRequiredTokenReads'),
         debugGetContowerCalls: () => ipcRenderer.invoke('e2e:getContowerCalls'),
         debugGetIssueWrites: () => ipcRenderer.invoke('e2e:getIssueWrites'),

@@ -256,6 +256,7 @@ import {
   youtrackRunwayReader,
   type RunwayReaderResult,
 } from './services/runwayTicketFetch';
+import { createFieldIdentityStore, youtrackServerKey } from './services/fieldIdentity';
 import { jiraRunwayLookup, readAdmittedJiraIssue, type JiraAdmissionScope } from './providers/jiraAdmission';
 import type { NamespacedIssueId, TrackerKind } from '../shared/tracker';
 import { defaultBoardConfig, dismissalKey, type BoardConfig, type Dismissals, type NotThisWeekDismissal } from '../shared/boardConfig';
@@ -1531,6 +1532,9 @@ export function registerIpc(): void {
     // Compiled out of a release package (__VERMILIAN_E2E_BUILD__ is false there).
     if (__VERMILIAN_E2E_BUILD__) {
       ipcMain.handle('e2e:getProcessLaunches', () => e2eProcessLaunches());
+      // VERM-227: rename a fake field (same prototype), or add a same-name decoy field.
+      ipcMain.handle('e2e:renameField', (_e, field: string, newName: string | null) => fakeYouTrackForE2E.renameFakeFieldForTests(field, newName));
+      ipcMain.handle('e2e:affectedHostDecoy', (_e, value: string | null) => fakeYouTrackForE2E.setAffectedHostDecoyForTests(value));
       ipcMain.handle('e2e:getRequiredTokenReads', () => fakeYouTrackForE2E.requiredTokenReadsForTests());
       ipcMain.handle('e2e:getContowerCalls', () => contowerCalls);
       // VERM-204: how many ticket writes reached the fake YouTrack.
@@ -2833,7 +2837,7 @@ export function registerIpc(): void {
         : await trackerConnection(cfg);
     if (workspaceStorageMode() === 'per-workspace') trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)]);
     if (!yt.ok) return { ok: false, code: 'credential', error: yt.error };
-    return { ok: true, reader: youtrackRunwayReader(youtrackTracker(yt.url, yt.token)) };
+    return { ok: true, reader: youtrackRunwayReader(youtrackTracker(yt.url, yt.token)), serverKey: youtrackServerKey(yt.url) };
   }
   // The context is checked again once the connection is open, before any
   // ticket is read (VERM-204).
@@ -2847,6 +2851,7 @@ export function registerIpc(): void {
           ensure();
           return opened;
         },
+        fieldIdentity: createFieldIdentityStore(app.getPath('userData')),
       })(args),
     ).catch((e: unknown) => {
       throw trackerIpcError(e);

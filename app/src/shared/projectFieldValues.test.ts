@@ -15,14 +15,14 @@ const vermLike = projectFieldValuesFromMetadata(parseYouTrackProjectFields([
     { name: 'Not yet started' }, { name: 'In Progress' }, { name: 'Consider' },
     { name: 'Done', isResolved: true }, { name: 'Wont do', isResolved: true }, { name: 'Legacy', archived: true },
   ], false),
-  field('Edit host', 'EnumProjectCustomField', [{ name: 'FLDW' }, { name: 'core' }], false),
+  field('Edit host', 'EnumProjectCustomField', [{ name: 'host-a' }, { name: 'host-b' }], false),
   field('Priority', 'EnumProjectCustomField', [{ name: 'Urgent' }, { name: 'Later' }]),
-  field('Affected host', 'EnumProjectCustomField', [{ name: 'FLDW' }, { name: 'retired-vm', archived: true }]),
+  field('Affected host', 'EnumProjectCustomField', [{ name: 'host-a' }, { name: 'retired-vm', archived: true }]),
 ]));
 
 const otherProject = projectFieldValuesFromMetadata(parseYouTrackProjectFields([
   field('Status', 'StateProjectCustomField', [{ name: 'Triage' }, { name: 'Fixed', isResolved: true }, { name: 'Consider', isResolved: true }]),
-  field('Affected host', 'EnumProjectCustomField', [{ name: 'web1' }, { name: 'FLDW' }]),
+  field('Affected host', 'EnumProjectCustomField', [{ name: 'host-e' }, { name: 'host-a' }]),
 ]));
 
 describe('projectFieldValuesFromMetadata (VERM-117)', () => {
@@ -41,7 +41,7 @@ describe('projectFieldValuesFromMetadata (VERM-117)', () => {
       resolved: ['Done', 'Wont do'],
       canBeEmpty: false,
     });
-    expect(fieldChoices(vermLike, 'affectedHost').values).toEqual(['FLDW']);
+    expect(fieldChoices(vermLike, 'affectedHost').values).toEqual(['host-a']);
     expect(fieldChoices(vermLike, 'affectedHost').archived).toEqual(['retired-vm']);
     expect(vermLike.priorityOrder).toEqual(['Urgent', 'Later']);
   });
@@ -54,11 +54,11 @@ describe('projectFieldValuesFromMetadata (VERM-117)', () => {
 
 describe('dropdownOptions', () => {
   it('keeps a saved archived value as the current value, offering active values as replacements', () => {
-    expect(dropdownOptions(fieldChoices(vermLike, 'affectedHost'), 'retired-vm')).toEqual({ options: ['retired-vm', 'FLDW'], currentInactive: true });
+    expect(dropdownOptions(fieldChoices(vermLike, 'affectedHost'), 'retired-vm')).toEqual({ options: ['retired-vm', 'host-a'], currentInactive: true });
   });
   it('offers only active values when the current one is active or empty', () => {
-    expect(dropdownOptions(fieldChoices(vermLike, 'affectedHost'), 'FLDW')).toEqual({ options: ['FLDW'], currentInactive: false });
-    expect(dropdownOptions(fieldChoices(vermLike, 'affectedHost'), null)).toEqual({ options: ['FLDW'], currentInactive: false });
+    expect(dropdownOptions(fieldChoices(vermLike, 'affectedHost'), 'host-a')).toEqual({ options: ['host-a'], currentInactive: false });
+    expect(dropdownOptions(fieldChoices(vermLike, 'affectedHost'), null)).toEqual({ options: ['host-a'], currentInactive: false });
   });
   it('keeps the current value visible when the values are not known', () => {
     expect(dropdownOptions(fieldChoices(null, 'status'), 'In Progress')).toEqual({ options: ['In Progress'], currentInactive: true });
@@ -77,7 +77,7 @@ describe('isResolvedStatus', () => {
 
 describe('mergedValueOrder', () => {
   it('merges projects in first-seen order, each in its own bundle order', () => {
-    expect(mergedValueOrder([vermLike, otherProject], 'affectedHost')).toEqual(['FLDW', 'retired-vm', 'web1']);
+    expect(mergedValueOrder([vermLike, otherProject], 'affectedHost')).toEqual(['host-a', 'retired-vm', 'host-e']);
     expect(mergedValueOrder([otherProject, undefined, vermLike], 'status').slice(0, 4)).toEqual(['Triage', 'Fixed', 'Consider', 'Not yet started']);
   });
 });
@@ -85,7 +85,7 @@ describe('mergedValueOrder', () => {
 describe('selectEditorState (VERM-117 review)', () => {
   it('disables editing after a failed refresh even though earlier choices are cached', () => {
     // The hook returns both: cached values from the earlier read, and the new error.
-    const state = selectEditorState(vermLike, 'Simulated field read failure', 'affectedHost', 'FLDW');
+    const state = selectEditorState(vermLike, 'Simulated field read failure', 'affectedHost', 'host-a');
     expect(state.mode).toBe('error');
     expect(state.options).toEqual([]);
     expect(state.clearable).toBe(false);
@@ -100,26 +100,26 @@ describe('selectEditorState (VERM-117 review)', () => {
   });
 
   it('offers clearing only where the project allows an empty value', () => {
-    const required = selectEditorState(vermLike, null, 'editHost', 'FLDW');
-    const optional = selectEditorState(vermLike, null, 'affectedHost', 'FLDW');
-    expect(required).toMatchObject({ mode: 'editable', clearable: false, options: ['FLDW', 'core'] });
-    expect(optional).toMatchObject({ mode: 'editable', clearable: true, options: ['FLDW'] });
+    const required = selectEditorState(vermLike, null, 'editHost', 'host-a');
+    const optional = selectEditorState(vermLike, null, 'affectedHost', 'host-a');
+    expect(required).toMatchObject({ mode: 'editable', clearable: false, options: ['host-a', 'host-b'] });
+    expect(optional).toMatchObject({ mode: 'editable', clearable: true, options: ['host-a'] });
   });
 
   it('marks an archived current value, offering the active values as replacements', () => {
     expect(selectEditorState(vermLike, null, 'affectedHost', 'retired-vm')).toMatchObject({
-      mode: 'editable', options: ['retired-vm', 'FLDW'], currentInactive: true, currentArchived: true,
+      mode: 'editable', options: ['retired-vm', 'host-a'], currentInactive: true, currentArchived: true,
     });
     expect(selectEditorState(vermLike, null, 'affectedHost', 'gone')).toMatchObject({ currentInactive: true, currentArchived: false });
   });
 
   it("holds editing while that project's values are being re-read, even with choices cached", () => {
-    expect(selectEditorState(vermLike, null, 'affectedHost', 'FLDW', true)).toMatchObject({ mode: 'loading', options: [] });
+    expect(selectEditorState(vermLike, null, 'affectedHost', 'host-a', true)).toMatchObject({ mode: 'loading', options: [] });
     // Another project not being re-read stays editable.
-    expect(selectEditorState(otherProject, null, 'affectedHost', 'web1', false).mode).toBe('editable');
+    expect(selectEditorState(otherProject, null, 'affectedHost', 'host-e', false).mode).toBe('editable');
   });
 
   it('keeps showing Retry while a retry is in flight', () => {
-    expect(selectEditorState(vermLike, 'Simulated field read failure', 'affectedHost', 'FLDW', true).mode).toBe('error');
+    expect(selectEditorState(vermLike, 'Simulated field read failure', 'affectedHost', 'host-a', true).mode).toBe('error');
   });
 });

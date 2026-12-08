@@ -100,6 +100,11 @@ export interface BoardIssue {
   // (Jira until VERM-95), which the blocker states treat as Unknown, never as
   // "no prerequisites".
   links?: import('./issueLink').IssueLink[];
+  // Its single-value enum fields with the identity the tracker reports
+  // (VERM-227, shared/affectedHost.ts). YouTrack only; absent when not read
+  // (Jira), which the Runway shows as Unavailable or Not applicable, never
+  // as an empty value.
+  fieldRefs?: import('./affectedHost').IssueFieldRef[];
 }
 
 /** What a status means to Vermilian, whatever the workflow calls it. */

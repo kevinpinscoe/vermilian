@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { IssueDetail } from '../../../shared/workspace';
 import { useToastStore } from '../../stores/toast';
-import { RUNWAY_TICKETS_QUERY_KEY } from '../runway/api';
+import { RUNWAY_TICKETS_QUERY_KEY, editRefreshesRunway } from '../runway/api';
 import { readTracker } from '../../../shared/ticketAvailability';
 import { retryTrackerRead, useTrackerContext } from '../tracker-context/trackerContext';
 
@@ -23,9 +23,10 @@ export function useIssueDetail(issueId: string | null) {
 
 /**
  * `runwayWorkspaceId`, when given, is the workspace whose Runway tickets are
- * re-read after a successful status edit (VERM-98): the edited ticket and its
- * dependents then show their new blocker state. The re-read never writes the
- * Runway order.
+ * re-read after a successful edit of a field the Runway shows: a status edit
+ * (VERM-98), so the edited ticket and its dependents show their new blocker
+ * state, or an Affected host edit (VERM-227), for its column. The re-read
+ * never writes the Runway order.
  */
 export function usePatchIssue(issueId: string, projectShortName: string | null, runwayWorkspaceId: string | null = null) {
   const queryClient = useQueryClient();
@@ -41,7 +42,7 @@ export function usePatchIssue(issueId: string, projectShortName: string | null, 
       }
       showToast('positive', 'Saved.', 2000);
       void queryClient.invalidateQueries({ queryKey: ['youtrack', 'issue', issueId] });
-      if (runwayWorkspaceId && args.field === 'status') {
+      if (runwayWorkspaceId && editRefreshesRunway(args.field)) {
         void queryClient.invalidateQueries({ queryKey: RUNWAY_TICKETS_QUERY_KEY(runwayWorkspaceId) });
       }
       if (projectShortName) {

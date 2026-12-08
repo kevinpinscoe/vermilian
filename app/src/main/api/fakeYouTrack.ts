@@ -9,7 +9,8 @@ import { refFromE2eFakeYouTrackToken } from '../../shared/e2eFakeCredentials';
 import type { ArticleFetch } from '../services/masterPlan';
 import type { BoardIssue, BoardIssueFields, IssueDetail, ParentEpic } from '../../shared/workspace';
 import type { IssueLink } from '../../shared/issueLink';
-import { FIELD_KEYS, type FieldKey } from '../../shared/fields';
+import { FIELD_KEYS, getFieldDef, type FieldKey } from '../../shared/fields';
+import type { IssueFieldRef } from '../../shared/affectedHost';
 import { parseYouTrackProjectFields, type YouTrackProjectMetadata } from '../../shared/youtrackProjectFields';
 import { buildStandupQuery, standupGroupFor, type StandupPlan } from '../../shared/youtrackStandup';
 import type {
@@ -296,6 +297,46 @@ export async function getLinkTypes(_url: string, _token: string): Promise<Tracke
   return mapYouTrackLinkTypes(FAKE_LINK_TYPE_LIST);
 }
 
+// Each single-value enum field's identity as the real server reports it
+// (VERM-227): a prototype ID that stays put when the field is renamed. IDs
+// are synthetic. e2e hooks rename a field, or add a decoy field with the same
+// name and type but its own prototype, which a pinned Runway must ignore.
+const FAKE_PROTOTYPE_IDS: Record<string, string> = {};
+const fieldRenames = new Map<string, string>();
+let affectedHostDecoy: string | null = null;
+export function renameFakeFieldForTests(field: string, newName: string | null): void {
+  if (typeof field !== 'string') return;
+  if (typeof newName === 'string' && newName) fieldRenames.set(field, newName);
+  else fieldRenames.delete(field);
+}
+/** A second field named Affected host on every issue, holding `value`; null removes it. */
+export function setAffectedHostDecoyForTests(value: string | null): void {
+  affectedHostDecoy = typeof value === 'string' ? value : null;
+}
+
+function fakeFieldRefs(i: FakeIssue): IssueFieldRef[] {
+  const project = projectById(i.projectId)?.shortName ?? '';
+  const configured = fakeCreateFields(project);
+  const refs: IssueFieldRef[] = [];
+  FIELD_KEYS.forEach((key, n) => {
+    const def = getFieldDef(key);
+    if (def.$type !== 'SingleEnumIssueCustomField') return;
+    if (configured[def.ytName] === null) return; // not on this project
+    const v = (i.fields as unknown as Record<string, unknown>)[key];
+    FAKE_PROTOTYPE_IDS[def.ytName] ??= `91-${n + 1}`;
+    refs.push({
+      name: fieldRenames.get(def.ytName) ?? def.ytName,
+      type: def.$type,
+      prototypeId: FAKE_PROTOTYPE_IDS[def.ytName],
+      value: typeof v === 'string' ? { id: `92-${v}`, name: v } : null,
+    });
+  });
+  if (affectedHostDecoy !== null) {
+    refs.push({ name: 'Affected host', type: 'SingleEnumIssueCustomField', prototypeId: '91-900', value: { id: null, name: affectedHostDecoy } });
+  }
+  return refs;
+}
+
 function toBoardIssue(i: FakeIssue): BoardIssue {
   return {
     id: i.id,
@@ -303,6 +344,7 @@ function toBoardIssue(i: FakeIssue): BoardIssue {
     summary: i.summary,
     resolved: i.resolved,
     fields: { ...i.fields },
+    fieldRefs: fakeFieldRefs(i),
     parentEpic: i.parentEpic,
     isEpic: i.isEpic,
     links: fakeLinksOf(i.idReadable),
@@ -657,21 +699,17 @@ const FAKE_CATEGORY_VALUES = [
   'RELEASE', 'FINOPS', 'SECURITY', 'INGEST', 'HACKATHON', 'Playbook',
 ];
 
-// The other select fields' built-in fixture values (VERM-117), mirroring the
+// The other select fields' built-in fixture values (VERM-117), shaped like the
 // live shared bundles as they stood on 2026-11-24.
 const FAKE_OTHER_SELECT_FIELDS: Record<string, { $type: string; values: string[] }> = {
   'Project health': { $type: 'EnumProjectCustomField', values: ['Green', 'Amber', 'Red'] },
   'Reporting cadence': { $type: 'EnumProjectCustomField', values: ['Daily', 'Sprint', 'Monthly', 'Annual', 'On demand'] },
   'Issue domain': { $type: 'EnumProjectCustomField', values: ['Personal', 'Employer work', 'Client work'] },
-  'Edit host': { $type: 'EnumProjectCustomField', values: ['FLDW', 'core', 'mac', 'mac-container'] },
+  // Host names are generic (VERM-227): the fake never carries a real inventory.
+  'Edit host': { $type: 'EnumProjectCustomField', values: ['host-a', 'host-b', 'host-c', 'host-d'] },
   'Affected host': {
     $type: 'EnumProjectCustomField',
-    values: [
-      'FLDW', 'core', 'mac', 'mac-container', 'web1', 'mail1', 'john', 'obs',
-      'postgres', 'wazuh', 'aws-agent-1', 'home-k3s-dev', 'home-k3s-lab',
-      'home-k3s-prod', 'dev-agents-1', 'dev-servers-1', 'lab-agents-1',
-      'lab-agents-2', 'lab-servers-1', 'prod-agents-1', 'prod-servers-1',
-    ],
+    values: ['host-a', 'host-b', 'host-c', 'host-d', 'host-e', 'host-f', 'host-g', 'host-h'],
   },
   Focus: { $type: 'EnumProjectCustomField', values: ['Yes'] },
 };

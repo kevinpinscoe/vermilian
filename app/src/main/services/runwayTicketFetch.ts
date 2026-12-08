@@ -42,6 +42,8 @@ import { runwayWorkspaceTracker, type RunwayItem } from '../../shared/runwayItem
 import type { RunwayTicketRead, RunwayTicketsErrorCode, RunwayTicketsResult } from '../../shared/runwayTicket';
 import { classifyTicketReadError, messageOf, statusOf, type TicketAvailabilityState } from '../../shared/ticketAvailability';
 import type { BoardIssue } from '../../shared/workspace';
+import { affectedHostCell, resolveAffectedHostPin } from '../../shared/affectedHost';
+import type { FieldIdentityStore } from './fieldIdentity';
 import type { RunwayWorkspaces } from './runwayItemIpc';
 import type { YouTrackProvider } from '../providers/youtrackProvider';
 import type { JiraProvider } from '../providers/jiraProvider';
@@ -67,7 +69,8 @@ export interface RunwayTicketReader {
 }
 
 export type RunwayReaderResult =
-  | { ok: true; reader: RunwayTicketReader }
+  /** `serverKey`: the YouTrack server the reader reads, for the Affected host pin (VERM-227). */
+  | { ok: true; reader: RunwayTicketReader; serverKey?: string }
   | { ok: false; code: 'unauthorized' | 'credential' | 'refresh-failed'; error: string };
 
 export interface RunwayTicketFetchDeps {
@@ -77,6 +80,34 @@ export interface RunwayTicketFetchDeps {
   items: (workspaceId: string) => RunwayItem[];
   /** Opens a reader on this workspace's own connection, for its tracker. */
   reader: (workspaceId: string, tracker: TrackerKind) => Promise<RunwayReaderResult>;
+  /** Where the Affected host field's identity is pinned per server (VERM-227); absent, no column cells. */
+  fieldIdentity?: FieldIdentityStore;
+}
+
+/**
+ * Each resolved YouTrack ticket's Affected host cell, read through the
+ * server's pinned field (VERM-227). The pin is written the first time a read
+ * names exactly one candidate; a failure to write it still shows the cells.
+ */
+export function withAffectedHost(reads: RunwayTicketRead[], serverKey: string, store: FieldIdentityStore): RunwayTicketRead[] {
+  const resolved = reads.filter((r): r is Extract<RunwayTicketRead, { state: 'resolved' }> => r.state === 'resolved');
+  let stored: ReturnType<FieldIdentityStore['read']>;
+  try {
+    stored = store.read(serverKey);
+  } catch (err) {
+    // The saved identity cannot be trusted: pin nothing, rewrite nothing (fails closed).
+    const reason = `Unavailable: ${err instanceof Error ? err.message : 'the saved Affected host field identity could not be read.'}`;
+    return reads.map((r) => (r.state === 'resolved' ? { ...r, affectedHost: { state: 'unavailable', reason } } : r));
+  }
+  const { pin, isNew, ambiguous } = resolveAffectedHostPin(stored, resolved.map((r) => r.issue.fieldRefs));
+  if (pin && isNew) {
+    try {
+      store.write(serverKey, pin);
+    } catch {
+      /* shown this time; pinned on a later read */
+    }
+  }
+  return reads.map((r) => (r.state === 'resolved' ? { ...r, affectedHost: affectedHostCell(r.issue.fieldRefs, pin, ambiguous) } : r));
 }
 
 class WorkspaceFailure extends Error {
@@ -279,7 +310,11 @@ export function createRunwayTicketFetch(deps: RunwayTicketFetchDeps) {
 
       const opened = await deps.reader(workspaceId, tracker);
       if (!opened.ok) return { ok: false, error: opened.error, code: opened.code };
-      return { ok: true, tickets: await readRunwayTickets(tracker, opened.reader, itemIds) };
+      const tickets = await readRunwayTickets(tracker, opened.reader, itemIds);
+      if (tracker === 'youtrack' && opened.serverKey && deps.fieldIdentity) {
+        return { ok: true, tickets: withAffectedHost(tickets, opened.serverKey, deps.fieldIdentity) };
+      }
+      return { ok: true, tickets };
     } catch (err) {
       if (err instanceof WorkspaceFailure) return { ok: false, error: err.message, code: err.code };
       return { ok: false, error: messageOf(err, 'The Runway could not be refreshed'), code: 'refresh-failed' };

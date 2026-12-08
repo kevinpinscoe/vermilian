@@ -56,6 +56,31 @@
   border-bottom: 1px solid var(--layout-border-color, #eeeeee);
 }
 
+/* The Affected host column (VERM-227): a fixed-width cell at the right of
+   every row, so the column lines up whatever each row's controls hold. */
+.columnHeader {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 24px 4px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--secondary-text-color, #676879);
+}
+
+.hostCell {
+  flex: 0 0 140px;
+  width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.hostQuiet {
+  color: var(--secondary-text-color, #676879);
+  font-style: italic;
+}
+
 .structRow,
 .confirmRow {
   min-height: 32px;

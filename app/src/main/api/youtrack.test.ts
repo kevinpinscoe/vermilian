@@ -178,10 +178,34 @@ describe('getIssues', () => {
           focusRank: null,
           whyNow: null,
         },
+        // Single-value enum fields with their reported identity (VERM-227);
+        // no prototype ID was in this response.
+        fieldRefs: [{ name: 'Priority', type: 'SingleEnumIssueCustomField', prototypeId: null, value: { id: null, name: 'Critical' } }],
         parentEpic: null,
         isEpic: false,
       },
     ]);
+  });
+
+  it('reads each enum field with its prototype ID and asks for it (VERM-227)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonRes([
+        {
+          id: '1', idReadable: 'TST-1', summary: 'Hello', resolved: null,
+          customFields: [
+            { name: 'Edit host', $type: 'SingleEnumIssueCustomField', value: { id: '92-2', name: 'host-b' }, projectCustomField: { field: { id: '91-6' } } },
+            { name: 'Affected host', $type: 'SingleEnumIssueCustomField', value: null, projectCustomField: { field: { id: '91-7' } } },
+            { name: 'Notes', $type: 'SimpleIssueCustomField', value: 'not an enum', projectCustomField: { field: { id: '91-1' } } },
+          ],
+        },
+      ]),
+    );
+    const [issue] = await getIssuesByIds(URL, TOKEN, ['TST-1']);
+    expect(issue.fieldRefs).toEqual([
+      { name: 'Edit host', type: 'SingleEnumIssueCustomField', prototypeId: '91-6', value: { id: '92-2', name: 'host-b' } },
+      { name: 'Affected host', type: 'SingleEnumIssueCustomField', prototypeId: '91-7', value: null },
+    ]);
+    expect(decodeURIComponent(String(fetchMock.mock.calls[0][0]))).toContain('projectCustomField(field(id))');
   });
 
   it('resolves the right field when two custom fields share a display name but differ by $type', async () => {

@@ -75,8 +75,10 @@ import {
   parseRunwayNumber,
   removePrompt,
   ticketStateBadge,
+  runwayAffectedHostCell,
   type RunwayRow,
 } from './rows';
+import { affectedHostText, type AffectedHostCell } from '../../../shared/affectedHost';
 import styles from './RunwayView.module.css';
 
 export interface RunwayViewProps {
@@ -295,6 +297,11 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
           </div>
         )}
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+          {tracker === 'youtrack' && rows.length > 0 && (
+            <div className={styles.columnHeader} data-testid="runway-column-header">
+              <span className={styles.hostCell} data-testid="runway-affected-host-header">Affected host</span>
+            </div>
+          )}
           <SortableContext items={rows.map((r) => r.itemId)} strategy={verticalListSortingStrategy}>
             {rows.map((row, index) => (
               <RunwayRowView
@@ -314,6 +321,8 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
                 onOpenUnreadable={onOpenUnreadable}
                 blocker={blockers.get(row.itemId) ?? null}
                 deskSlot={runwayRowDeskSlot(deskSlots, tracker, row)}
+                affectedHostColumn={tracker === 'youtrack'}
+                affectedHost={row.kind === 'ticket' ? runwayAffectedHostCell(row, tracker) : null}
                 onAddBlocker={(key) => addBlocker(row, key)}
                 onMovePrerequisiteAbove={(key) => movePrerequisiteAbove(row, key)}
               />
@@ -340,6 +349,10 @@ interface RowProps {
   blocker: BlockerReport | null;
   /** The ticket's Priority Desk slot (VERM-99); null when it has none. */
   deskSlot: DeskSlot | null;
+  /** Whether the workspace shows the Affected host column (YouTrack only, VERM-227). */
+  affectedHostColumn: boolean;
+  /** This row's Affected host cell; null for a heading or note, or while loading. */
+  affectedHost: AffectedHostCell | null;
   onAddBlocker(key: string): void;
   onMovePrerequisiteAbove(key: string): void;
 }
@@ -354,7 +367,10 @@ const own = (fn: () => void) => (e: React.SyntheticEvent) => {
 
 function RunwayRowView({
   row, first, last, busy, mode, setMode, onEdit, onMoveToTyped, onOpenTicket, onOpenUnreadable, blocker, deskSlot, onAddBlocker, onMovePrerequisiteAbove,
+  affectedHostColumn, affectedHost,
 }: RowProps) {
+  // The column's cell, kept in every row so the column lines up (VERM-227).
+  const hostCell = affectedHostColumn ? <AffectedHostView cell={affectedHost} /> : null;
   const sortable = useSortable({ id: row.itemId, disabled: busy || mode !== null });
   const style: React.CSSProperties = {
     transform: CSS.Transform.toString(sortable.transform),
@@ -410,6 +426,7 @@ function RunwayRowView({
             Cancel
           </Button>
         </span>
+        {hostCell}
       </div>
     );
   }
@@ -460,6 +477,7 @@ function RunwayRowView({
           {row.text}
         </span>
         {controls}
+        {hostCell}
       </div>
     );
   }
@@ -534,7 +552,27 @@ function RunwayRowView({
         <BlockerView report={blocker} busy={busy} onAddBlocker={onAddBlocker} onMovePrerequisiteAbove={onMovePrerequisiteAbove} />
       )}
       {controls}
+      {hostCell}
     </div>
+  );
+}
+
+/**
+ * The Affected host cell (VERM-227), read-only: the value, No affected host,
+ * or Unavailable with why. Empty for a heading, a note, or a ticket still
+ * loading, so the column stays aligned.
+ */
+function AffectedHostView({ cell }: { cell: AffectedHostCell | null }) {
+  if (!cell) return <span className={styles.hostCell} aria-hidden="true" />;
+  return (
+    <span
+      className={`${styles.hostCell} ${cell.state === 'value' ? '' : styles.hostQuiet}`}
+      data-testid="runway-affected-host"
+      data-host-state={cell.state}
+      title={cell.state === 'unavailable' ? cell.reason : `Affected host: ${affectedHostText(cell)}`}
+    >
+      {affectedHostText(cell)}
+    </span>
   );
 }
 
