@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Replace existing Runway** in **Import from Markdown…** (VERM-225). A group mapped to an
+  existing workspace can now replace that workspace's Runway instead of adding to it; **Add to
+  existing Runway** stays the default and is unchanged. The preview lists the tickets retained,
+  added, removed and reordered and the sections and notes the Runway ends with, and offers
+  **Export Runway snapshot…**. Apply makes the Runway exactly the file's rows in one transaction,
+  keeping the rows it retains, after writing a recovery copy; **Restore earlier Runway…** puts the
+  previous Runway back, and **Keep this Runway** dismisses the offer. Tracker issues, workspace
+  projects and other workspaces are not touched.
+
 - **Clear Runway…** (VERM-224).
   Clears the selected workspace's Runway after a confirmation that names the workspace and how
   many tickets, sections and notes it removes; the confirmation offers **Export Runway

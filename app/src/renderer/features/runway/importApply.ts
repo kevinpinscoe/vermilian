@@ -27,9 +27,16 @@
 // out. A note deeper than the store's limit is kept at that limit. An
 // existing destination's plan also carries the rows it was compared with and
 // which rows it appends, so Apply can refuse when either has changed.
+//
+// Replace existing Runway (VERM-225) is a per-group mode for an existing
+// destination; Add to existing Runway stays the default. A replaced group's
+// plan is shared/runwayImportReplace.ts: the Runway becomes exactly its rows.
+// It is blocked while a saved ticket cannot be read (Unable to verify), and it
+// changes nothing when the Runway already has exactly those rows.
 
 import type { RunwayImportApplyArgs, RunwayImportApplyGroup, RunwayImportApplyRow } from '../../../shared/runwayImport';
 import { planRunwayAppend, type RunwayAppendPlan, type RunwayDestinationRow, type RunwaySavedIdentity } from '../../../shared/runwayImportAppend';
+import { planRunwayReplace, type RunwayReplacePlan } from '../../../shared/runwayImportReplace';
 import { groupPreview, type WorkingGroup } from './importCorrections';
 import type { GroupCheck, ImportWorkspaceOption } from './importPreview';
 
@@ -48,6 +55,8 @@ export type ApplyBlocker =
   | 'identity-checking'
   | 'identity-failed'
   | 'unable-to-verify'
+  | 'replace-unable-to-verify'
+  | 'replace-conflict'
   | 'waiting'
   | 'checking'
   | 'check-failed';
@@ -62,10 +71,24 @@ export const BLOCKER_MESSAGE: Record<ApplyBlocker, string> = {
   'identity-checking': 'Checking the tickets already on this Runway…',
   'identity-failed': 'The tickets already on this Runway could not be checked. Retry, or check this workspace’s connection.',
   'unable-to-verify': 'Unable to verify: some tickets already on this Runway could not be read, so a new ticket might be one of them. Nothing can be added until they can be read.',
+  'replace-unable-to-verify':
+    'Unable to verify: some tickets on this Runway could not be read, so they might be tickets in this file under another key. Nothing can be replaced until they can be read.',
+  'replace-conflict': 'Two rows in this file are the same ticket on this Runway. Remove one from the file, then import it again.',
   waiting: 'Choose a workspace to check these tickets.',
   checking: 'Waiting for the tickets to be checked.',
   'check-failed': 'The tickets could not be checked. Retry, or choose another connection.',
 };
+
+/** How a group goes to an existing workspace's Runway (VERM-225). */
+export type ImportMode = 'add' | 'replace';
+
+/** Each group's chosen mode, by group key; absent is Add to existing Runway. */
+export type ImportModes = Readonly<Record<string, ImportMode | undefined>>;
+
+/** Whether a group replaces its destination's Runway: chosen, and going to an existing workspace. */
+export function replaces(g: WorkingGroup, modes: ImportModes): boolean {
+  return modes[g.groupKey] === 'replace' && destinationOf(g) !== null;
+}
 
 /** The existing workspace a group goes to, if any. */
 export function destinationOf(g: WorkingGroup): string | null {
@@ -136,6 +159,21 @@ export function groupAppend(
   return { ...built, plan: planRunwayAppend(built.rows, built.aliases, view.rows, view.identity.items), destination: view.rows };
 }
 
+/** What replacing a group's destination does (VERM-225); null until it can be known or for a new workspace. */
+export function groupReplace(
+  g: WorkingGroup,
+  check: GroupCheck | undefined,
+  destinations: Readonly<Record<string, DestinationView | undefined>>,
+): { rows: RunwayImportApplyRow[]; previewIndex: number[]; plan: RunwayReplacePlan; destination: RunwayDestinationRow[] } | null {
+  const d = destinationOf(g);
+  if (!d) return null;
+  const built = planRows(g, check);
+  if (!built) return null;
+  const view = destinations[d];
+  if (view?.state !== 'ready' || view.identity.state !== 'ready') return null;
+  return { ...built, plan: planRunwayReplace(built.rows, built.aliases, view.rows, view.identity.items), destination: view.rows };
+}
+
 /**
  * For an existing destination, the Runway # each of the preview's ticket
  * numbers stands for there: the ticket's existing number, or the one it will
@@ -170,6 +208,7 @@ export function applyBlockers(
   checks: Readonly<Record<string, GroupCheck | undefined>>,
   workspaces: readonly ImportWorkspaceOption[],
   destinations: Readonly<Record<string, DestinationView | undefined>>,
+  modes: ImportModes = {},
 ): Record<string, ApplyBlocker[]> {
   const included = groups.filter((g) => !g.skipped);
   const shared = new Map<string, number>();
@@ -199,7 +238,11 @@ export function applyBlockers(
         else if (view.identity.state === 'failed') out.push('identity-failed');
         // Read on another connection than the preview's (it is read again): not yet comparable.
         else if (check?.state === 'done' && check.match.ok && view.identity.connectionKey !== check.match.connectionKey) out.push('identity-checking');
-        else if (groupAppend(g, check, destinations)?.plan.unableToVerify) out.push('unable-to-verify');
+        else if (replaces(g, modes)) {
+          const r = groupReplace(g, check, destinations)?.plan;
+          if (r?.unableToVerify) out.push('replace-unable-to-verify');
+          else if (r && r.conflicts.length > 0) out.push('replace-conflict');
+        } else if (groupAppend(g, check, destinations)?.plan.unableToVerify) out.push('unable-to-verify');
       }
       if (g.connectionId === null) out.push('waiting');
       else if (!check || check.state === 'pending') out.push('checking');
@@ -209,9 +252,18 @@ export function applyBlockers(
   );
 }
 
-/** Whether a ready group adds nothing: an existing destination that already has every row. */
-export function addsNothing(g: WorkingGroup, check: GroupCheck | undefined, destinations: Readonly<Record<string, DestinationView | undefined>>): boolean {
+/**
+ * Whether a ready group changes nothing: an existing destination that already
+ * has every row, or, replacing, already has exactly these rows.
+ */
+export function addsNothing(
+  g: WorkingGroup,
+  check: GroupCheck | undefined,
+  destinations: Readonly<Record<string, DestinationView | undefined>>,
+  modes: ImportModes = {},
+): boolean {
   if (!destinationOf(g)) return false;
+  if (replaces(g, modes)) return groupReplace(g, check, destinations)?.plan.unchanged === true;
   const a = groupAppend(g, check, destinations);
   return a !== null && a.plan.append.length === 0;
 }
@@ -225,10 +277,11 @@ export function canApply(
   blockers: Readonly<Record<string, ApplyBlocker[]>>,
   checks: Readonly<Record<string, GroupCheck | undefined>> = {},
   destinations: Readonly<Record<string, DestinationView | undefined>> = {},
+  modes: ImportModes = {},
 ): boolean {
   const included = groups.filter((g) => !g.skipped);
   if (included.length === 0 || !included.every((g) => (blockers[g.groupKey] ?? []).length === 0)) return false;
-  return included.some((g) => !addsNothing(g, checks[g.groupKey], destinations));
+  return included.some((g) => !addsNothing(g, checks[g.groupKey], destinations, modes));
 }
 
 const ticketNote = (text: string, hint: string | null) => (hint ? `${text} ${hint}` : text);
@@ -238,6 +291,7 @@ export function applyPlan(
   groups: readonly WorkingGroup[],
   checks: Readonly<Record<string, GroupCheck | undefined>>,
   destinations: Readonly<Record<string, DestinationView | undefined>> = {},
+  modes: ImportModes = {},
 ): RunwayImportApplyArgs | null {
   const out: RunwayImportApplyGroup[] = [];
   for (const g of groups) {
@@ -247,7 +301,11 @@ export function applyPlan(
     // The connection the preview checked travels with the plan; Apply requires the same one.
     const connectionKey = check.match.connectionKey;
     const d = destinationOf(g);
-    if (d) {
+    if (d && replaces(g, modes)) {
+      const r = groupReplace(g, check, destinations);
+      if (!r) return null;
+      out.push({ groupKey: g.groupKey, target: { kind: 'existing', workspaceId: d }, connectionKey, rows: r.rows, mode: 'replace', destination: { rows: r.destination, append: [], keep: r.plan.keep } });
+    } else if (d) {
       const a = groupAppend(g, check, destinations);
       if (!a || !a.destination) return null;
       out.push({ groupKey: g.groupKey, target: { kind: 'existing', workspaceId: d }, connectionKey, rows: a.rows, destination: { rows: a.destination, append: a.plan.append } });
@@ -261,12 +319,14 @@ export function applyPlan(
 }
 
 /** A short line for the confirmation after Apply. */
-export function appliedSummary(workspaces: readonly { name: string; created: boolean }[]): string {
+export function appliedSummary(workspaces: readonly { name: string; created: boolean; replaced?: boolean }[]): string {
   const created = workspaces.filter((w) => w.created).map((w) => w.name);
-  const filled = workspaces.filter((w) => !w.created).map((w) => w.name);
+  const filled = workspaces.filter((w) => !w.created && !w.replaced).map((w) => w.name);
+  const replaced = workspaces.filter((w) => !w.created && w.replaced).map((w) => w.name);
   const parts = [];
   if (created.length > 0) parts.push(`created ${created.join(', ')}`);
   if (filled.length > 0) parts.push(`added to the Runway of ${filled.join(', ')}`);
+  if (replaced.length > 0) parts.push(`replaced the Runway of ${replaced.join(', ')}`);
   return parts.length > 0 ? `Import applied: ${parts.join('; ')}.` : 'Import applied.';
 }
 

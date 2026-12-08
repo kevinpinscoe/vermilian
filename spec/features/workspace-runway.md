@@ -405,6 +405,36 @@ Approved design: VERM-74. Epic: VERM-75. This spec uses synthetic keys (`READ`, 
       end with the new tickets, in file order. Importing the same file twice leaves the Runway
       unchanged (VERM-105).
 - [x] **Apply** is one transaction, taken after a pre-apply snapshot in `runway-backups` (VERM-104).
+- [ ] **Replace existing Runway** (VERM-225). A group mapped to an existing workspace offers **Add
+      to existing Runway** (the append-only import above, unchanged, and the default) or **Replace
+      existing Runway**. A new workspace has no Runway to replace, so it has no choice. Existing
+      Markdown files import the same way in both modes.
+- [ ] Replace validates the whole file under the same contract as Add before anything changes:
+      duplicates, invalid keys, unreadable or missing tickets, other-tracker keys, References and
+      notes are handled exactly as above. Its preview lists the tickets **retained**, **added**,
+      **removed** and **reordered** (the fewest retained tickets whose relative order changes),
+      the sections and notes the Runway ends with and those it removes, and marks each row
+      **Kept** or **Added**. It offers **Export Runway snapshot…**.
+- [ ] Replace makes the Runway exactly the file's rows, in file order: its ticket membership and
+      order, and its sections and notes. A ticket matches as in Add (any of its IDs, either side);
+      a section or note by kind, text and occurrence. A retained row is the same stored row, keeping
+      its ID and the date it was added; a retained section or note takes the file's depth. No
+      manual clear is needed. A Runway that already has exactly these rows has **Nothing to
+      change**. While a saved ticket cannot be read it is **Unable to verify** and Replace is
+      refused, since it might be a ticket in the file under another key.
+- [ ] Apply re-plans under the Runway write gate and refuses, writing nothing, if the Runway or
+      the plan changed since the preview. It then writes the pre-apply backup and, before any row
+      changes, records it as that workspace's recovery copy (Clear Runway's mechanism, cause
+      `replace`). The replacement is written in Apply's single transaction; if it fails, the Runway
+      and the previous recovery record are unchanged and the dialog says so. Cancel and invalid
+      input change nothing.
+- [ ] After a replace the Runway view offers **Restore earlier Runway…**: after a confirmation, and
+      only if the Runway still has exactly the rows shown, it backs up the Runway as it is and puts
+      the earlier one back exactly, in one transaction. **Keep this Runway** dismisses the offer
+      (a Clear Runway's offer cannot be dismissed). A later Clear Runway or replace takes the
+      record's place.
+- [ ] Replace never changes tracker issues, workspace project membership, other workspaces'
+      Runways, the Jira Desk, Focus, dismissals, stand-up data or unrelated configuration.
 
 ### ConTower boundary
 

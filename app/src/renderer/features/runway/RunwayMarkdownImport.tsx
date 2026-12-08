@@ -27,6 +27,13 @@
 // current workspace stays active. While Apply runs, the preview is frozen:
 // no correction, Undo, Reset or way to close the dialog until it returns, so
 // what is written is what stays on screen.
+//
+// A group mapped to an existing workspace offers Add to existing Runway (the
+// default, above) or Replace existing Runway (VERM-225). Replace shows, before
+// Apply, the tickets retained, added, removed and reordered and the sections
+// and notes the Runway ends with, and offers Export Runway snapshot…; Apply
+// then writes a recovery copy and makes the Runway exactly the file's rows, in
+// one transaction, and Restore is offered above the Runway afterwards.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQueryClient } from '@tanstack/react-query';
@@ -63,12 +70,17 @@ import {
   canApply,
   destinationOf,
   groupAppend,
+  groupReplace,
+  replaces,
   runwayNumbers,
   type ApplyBlocker,
   type DestinationView,
+  type ImportMode,
 } from './importApply';
+import type { RunwayReplacePlan } from '../../../shared/runwayImportReplace';
 import { destinationRows, type RunwayAppendPlan } from '../../../shared/runwayImportAppend';
 import { IMPORT_IDENTITY_QUERY_KEY, RUNWAY_ITEMS_QUERY_KEY } from './api';
+import { RUNWAY_CLEAR_RECOVERY_QUERY_KEY } from './RunwayClear';
 import { ACTIVE_WORKSPACE_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY } from '../workspace-nav/api';
 import { useToastStore } from '../../stores/toast';
 import modalLayout from '../../components/ModalLayout.module.css';
@@ -136,8 +148,10 @@ export function RunwayMarkdownImport({ fileName, text, activeWorkspaceId, worksp
   const [applying, setApplying] = useState(false);
   const [problems, setProblems] = useState<Record<string, string[]>>({});
   const [applyError, setApplyError] = useState<Exclude<RunwayImportApplyResult, { ok: true }> | null>(null);
+  // Add to or Replace existing Runway, per group (VERM-225); Add is the default.
+  const [modes, setModes] = useState<Record<string, ImportMode>>({});
   // Problems from the last Apply are cleared by the next edit.
-  useEffect(() => setProblems({}), [edits]);
+  useEffect(() => setProblems({}), [edits, modes]);
   const destinations = useMemo(
     () => [...new Set((groups ?? []).filter((g) => !g.skipped).flatMap((g) => destinationOf(g) ?? []))].sort(),
     [groups],
@@ -198,12 +212,12 @@ export function RunwayMarkdownImport({ fileName, text, activeWorkspaceId, worksp
     if (i >= 0) void identities[i]?.refetch();
     if (i >= 0 && destinationViews[id]?.state === 'failed') void runwayLists[i]?.refetch();
   };
-  const blockers = groups && state ? applyBlockers(groups, state.checks, options, destinationViews) : {};
-  const ready = Boolean(groups && state && canApply(groups, blockers, state.checks, destinationViews));
+  const blockers = groups && state ? applyBlockers(groups, state.checks, options, destinationViews, modes) : {};
+  const ready = Boolean(groups && state && canApply(groups, blockers, state.checks, destinationViews, modes));
 
   async function runApply() {
     if (!groups || !state) return;
-    const plan = applyPlan(groups, state.checks, destinationViews);
+    const plan = applyPlan(groups, state.checks, destinationViews, modes);
     if (!plan) return;
     applyingRef.current = true;
     setApplying(true);
@@ -214,7 +228,10 @@ export function RunwayMarkdownImport({ fileName, text, activeWorkspaceId, worksp
       if (result.ok) {
         await queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
         await queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
-        for (const w of result.workspaces) await queryClient.invalidateQueries({ queryKey: RUNWAY_ITEMS_QUERY_KEY(w.workspaceId) });
+        for (const w of result.workspaces) {
+          await queryClient.invalidateQueries({ queryKey: RUNWAY_ITEMS_QUERY_KEY(w.workspaceId) });
+          if (w.replaced) await queryClient.invalidateQueries({ queryKey: RUNWAY_CLEAR_RECOVERY_QUERY_KEY(w.workspaceId) });
+        }
         showToast('positive', `${appliedSummary(result.workspaces)} Backup: ${result.backupPath}`, 8000);
         onClose();
         return;
@@ -282,9 +299,14 @@ export function RunwayMarkdownImport({ fileName, text, activeWorkspaceId, worksp
                 frozen={applying}
                 blockers={blockers[g.groupKey] ?? []}
                 problems={problems[g.groupKey] ?? []}
-                append={destinationOf(g) ? (groupAppend(g, state?.checks[g.groupKey], destinationViews) ?? null) : null}
-                nothingNew={!g.skipped && Boolean(state) && addsNothing(g, state?.checks[g.groupKey], destinationViews)}
-                runwayNumberOf={runwayNumbers(g, state?.checks[g.groupKey], destinationViews)}
+                mode={replaces(g, modes) ? 'replace' : 'add'}
+                onMode={(m) => {
+                  if (!applyingRef.current) setModes((prev) => ({ ...prev, [g.groupKey]: m }));
+                }}
+                append={destinationOf(g) && !replaces(g, modes) ? (groupAppend(g, state?.checks[g.groupKey], destinationViews) ?? null) : null}
+                replace={replaces(g, modes) ? (groupReplace(g, state?.checks[g.groupKey], destinationViews) ?? null) : null}
+                nothingNew={!g.skipped && Boolean(state) && addsNothing(g, state?.checks[g.groupKey], destinationViews, modes)}
+                runwayNumberOf={replaces(g, modes) ? null : runwayNumbers(g, state?.checks[g.groupKey], destinationViews)}
                 onRetryRunway={() => {
                   const d = destinationOf(g);
                   if (d && !applyingRef.current) retryIdentity(d);
@@ -351,8 +373,13 @@ interface GroupSectionProps {
   blockers: readonly ApplyBlocker[];
   /** Why the last Apply sent this group back. */
   problems: readonly string[];
+  /** Add to or Replace existing Runway (VERM-225); offered only for an existing destination. */
+  mode: ImportMode;
+  onMode(mode: ImportMode): void;
   /** An existing destination's append plan (VERM-105), once its Runway and saved tickets are read. */
   append: { previewIndex: number[]; plan: RunwayAppendPlan } | null;
+  /** Replacing: the replace plan (VERM-225), once the destination's Runway and saved tickets are read. */
+  replace: { previewIndex: number[]; plan: RunwayReplacePlan } | null;
   /** Every row is already on the destination's Runway. */
   nothingNew: boolean;
   /** An existing destination's Runway # for each preview ticket number (runwayNumbers); null for a new workspace. */
@@ -364,7 +391,7 @@ interface GroupSectionProps {
 /** Blockers already shown another way (the choose and checking lines). */
 const SHOWN_ELSEWHERE: readonly ApplyBlocker[] = ['waiting', 'checking'];
 
-function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen, blockers, problems, append, nothingNew, runwayNumberOf, onRetryRunway }: GroupSectionProps) {
+function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen, blockers, problems, mode, onMode, append, replace, nothingNew, runwayNumberOf, onRetryRunway }: GroupSectionProps) {
   const numberOf: NumberOf = useMemo(
     () =>
       runwayNumberOf
@@ -377,10 +404,11 @@ function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen
   );
   // Each preview row's place on the destination's Runway: already there, or added at the end.
   const placement = useMemo(() => {
-    const m = new Map<number, { present: boolean; runwayNumber: number | null; uncertain?: true }>();
+    const m = new Map<number, NonNullable<Placement>>();
     append?.previewIndex.forEach((p, i) => m.set(p, append.plan.rows[i]));
+    replace?.previewIndex.forEach((p, i) => m.set(p, { kept: replace.plan.keep[i] !== null }));
     return m;
-  }, [append]);
+  }, [append, replace]);
   const labels = useMemo(() => workspaceOptionLabels(workspaces), [workspaces]);
   const results = check?.state === 'done' && check.match.ok ? check.match.candidates : null;
   const preview = useMemo(() => groupPreview(group, results), [group, results]);
@@ -544,6 +572,19 @@ function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen
         </Button>
       </div>
 
+      {destinationOf(group) && (
+        <div className={styles.mode} role="radiogroup" aria-label="How this group goes to the Runway" data-testid="import-mode" data-mode={mode}>
+          <label>
+            <input type="radio" name={`import-mode-${key}`} checked={mode === 'add'} onChange={() => onMode('add')} data-testid="import-mode-add" />
+            Add to existing Runway
+          </label>
+          <label>
+            <input type="radio" name={`import-mode-${key}`} checked={mode === 'replace'} onChange={() => onMode('replace')} data-testid="import-mode-replace" />
+            Replace existing Runway
+          </label>
+        </div>
+      )}
+
       {group.target.kind === 'new' && group.name === null && renaming === null && (
         <Text type="text2" className={styles.status} data-testid="import-needs-name">
           This new workspace needs a name: choose Rename…
@@ -578,16 +619,20 @@ function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen
           <Text key={b} type="text2" className={styles.tagWarn} data-testid="import-group-blocker" data-reason={b}>
             {BLOCKER_MESSAGE[b]}
             {b === 'unable-to-verify' && append && append.plan.unverified.length > 0 ? ` Not readable: ${append.plan.unverified.join(', ')}.` : ''}
+            {b === 'replace-unable-to-verify' && replace && replace.plan.unverified.length > 0 ? ` Not readable: ${replace.plan.unverified.join(', ')}.` : ''}
+            {b === 'replace-conflict' && replace ? ` Same ticket: ${replace.plan.conflicts.join(', ')}.` : ''}
           </Text>
         ))}
-      {(blockers.includes('identity-failed') || blockers.includes('runway-failed') || blockers.includes('unable-to-verify')) && (
+      {(blockers.includes('identity-failed') || blockers.includes('runway-failed') || blockers.includes('unable-to-verify') || blockers.includes('replace-unable-to-verify')) && (
         <Button size="small" kind="tertiary" onClick={onRetryRunway} data-testid="import-runway-retry">
           Retry
         </Button>
       )}
       {nothingNew && (
         <Text type="text2" className={styles.status} data-testid="import-group-nothing-new">
-          Nothing new to add: every ticket, section and note here is already on this Runway.
+          {mode === 'replace'
+            ? 'Nothing to change: this Runway already has exactly these tickets, sections and notes, in this order.'
+            : 'Nothing new to add: every ticket, section and note here is already on this Runway.'}
         </Text>
       )}
       {hasTickets && waiting && (
@@ -617,12 +662,14 @@ function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen
           <RowItem
             key={`${row.line}-${row.kind}-${row.kind === 'ticket' ? (row.refId ?? '') : ''}`}
             row={row}
-            placement={append ? (placement.get(i) ?? null) : null}
+            placement={append || replace ? (placement.get(i) ?? null) : null}
             numberOf={numberOf}
             onSplit={(segment, line) => apply({ op: 'split', groupKey: key, segment, line })}
           />
         ))}
       </ol>
+
+      {replace && <ReplaceSummary plan={replace.plan} />}
 
       {append && append.plan.absent.length > 0 && (
         <div className={styles.references} data-testid="import-not-in-file">
@@ -680,11 +727,18 @@ function checkboxText(box: string | null): string | null {
   return box === ' ' ? '[ ]' : `[${box}]`;
 }
 
-type Placement = { present: boolean; runwayNumber: number | null; uncertain?: true } | null;
+type Placement = { present: boolean; runwayNumber: number | null; uncertain?: true } | { kept: boolean } | null;
 
-/** Where a row lands on an existing destination's Runway (VERM-105). */
+/** Where a row lands on an existing destination's Runway (VERM-105), or, replacing, whether it is kept (VERM-225). */
 function PlacementTag({ placement }: { placement: Placement }) {
   if (!placement) return null;
+  if ('kept' in placement) {
+    return (
+      <span className={placement.kept ? styles.tag : styles.tagNew} data-testid="import-row-placement" data-state={placement.kept ? 'kept' : 'added'}>
+        {placement.kept ? 'Kept' : 'Added'}
+      </span>
+    );
+  }
   if (placement.uncertain) {
     return (
       <span className={styles.tagWarn} data-testid="import-row-placement" data-state="uncertain">
@@ -814,5 +868,70 @@ function ReferenceItem({ reference: r, numberOf, onTick }: { reference: PreviewR
       <span className={styles.muted}>{why}</span>
       <span className={r.status === 'unmatched' ? styles.tagWarn : styles.summary}>{result}</span>
     </li>
+  );
+}
+
+/** What Replace existing Runway does to this Runway (VERM-225), shown before Apply. */
+function ReplaceSummary({ plan }: { plan: RunwayReplacePlan }) {
+  const showToast = useToastStore((t) => t.show);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  async function exportSnapshot() {
+    setExporting(true);
+    setExportError(null);
+    try {
+      const r = await window.vermilian.runwayExportSnapshot();
+      if (!r.ok) setExportError(`Runway snapshot not exported: ${r.error}`);
+      else if (!r.canceled) showToast('positive', `Exported Runway snapshot to ${r.snapshot.path}`);
+    } finally {
+      setExporting(false);
+    }
+  }
+  const list = (testid: string, title: string, keys: readonly string[], empty: string) => (
+    <div data-testid={testid}>
+      <h5 className={styles.replaceTitle}>
+        {title} ({keys.length})
+      </h5>
+      {keys.length === 0 ? (
+        <Text type="text2" className={styles.muted}>
+          {empty}
+        </Text>
+      ) : (
+        <ul className={styles.replaceKeys}>
+          {keys.map((k) => (
+            <li key={k} data-testid={`${testid}-key`}>
+              {k}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  return (
+    <div className={styles.references} data-testid="import-replace-summary">
+      <h4 className={styles.referencesTitle}>Replace existing Runway</h4>
+      <Text type="text2">
+        Applying makes this Runway exactly the rows above, in this order. Before it does, a recovery copy of the Runway as it is now is written,
+        and Restore is offered above the Runway afterwards. Nothing is written to the tracker, and no project is added or removed.
+      </Text>
+      <div className={styles.replaceLists}>
+        {list('import-replace-retained', 'Retained', plan.retained, 'No ticket on this Runway is in the file.')}
+        {list('import-replace-added', 'Added', plan.added, 'No new tickets.')}
+        {list('import-replace-removed', 'Removed', plan.removed, 'No ticket is removed.')}
+        {list('import-replace-reordered', 'Reordered', plan.reordered, 'The retained tickets keep their order.')}
+      </div>
+      <Text type="text2" data-testid="import-replace-structure">
+        Afterwards: {plural(plan.sections, 'section', 'sections')} and {plural(plan.notes, 'note', 'notes')}, as in the file
+        {plan.removedSections + plan.removedNotes > 0
+          ? `; ${plural(plan.removedSections, 'section', 'sections')} and ${plural(plan.removedNotes, 'note', 'notes')} now on this Runway are removed`
+          : ''}
+        .
+      </Text>
+      {exportError && <AttentionBox className={modalLayout.attention} type="negative" text={exportError} data-testid="import-replace-export-error" />}
+      <Button size="small" kind="secondary" loading={exporting} onClick={() => void exportSnapshot()} data-testid="import-replace-export">
+        Export Runway snapshot…
+      </Button>
+    </div>
   );
 }

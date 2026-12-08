@@ -135,7 +135,7 @@ describe('Clear Runway handlers', () => {
     expect(snapshot(B)).toEqual(beforeB);
     expect(otherTables()).toEqual(others);
     const rec = await handlers.clearRecovery({ workspaceId: A });
-    expect(rec).toEqual({ ok: true, recovery: { clearedAt: '2026-12-07T12:00:00.000Z', tickets: 2, sections: 1, notes: 1 } });
+    expect(rec).toEqual({ ok: true, recovery: { clearedAt: '2026-12-07T12:00:00.000Z', tickets: 2, sections: 1, notes: 1, cause: 'clear' } });
     expect(await handlers.clearRecovery({ workspaceId: B })).toEqual({ ok: true, recovery: null });
   });
 

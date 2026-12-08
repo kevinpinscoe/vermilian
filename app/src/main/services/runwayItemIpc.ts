@@ -47,6 +47,7 @@ import type {
   RunwayItemsResult,
   RunwayClearArgs,
   RunwayClearRecoveryResult,
+  RunwayClearRestoreArgs,
 } from '../../shared/ipc';
 import { runwayTicketRefusal, runwayWorkspaceTracker, type RunwayItem } from '../../shared/runwayItem';
 import type { ActiveBackendContext } from '../../shared/activeWorkspace';
@@ -132,8 +133,17 @@ export interface RunwayItemHandlers {
    * Restore after Clear Runway (VERM-224). Rules 1–3, 5 and 6. Reads the
    * workspace's rows from its recovery backup and writes them back exactly,
    * in one transaction, only into an empty Runway; then removes the record.
+   * After a Markdown import replaced the Runway (VERM-225), it also restores
+   * over the rows the person saw (`expectedItemIds`), after writing a backup of
+   * the Runway as it is; any other rows are refused (runway-changed).
    */
-  clearRestore(args: RunwayItemsListArgs): Promise<RunwayItemsResult>;
+  clearRestore(args: RunwayClearRestoreArgs): Promise<RunwayItemsResult>;
+  /**
+   * Keeps a Runway a Markdown import replaced (VERM-225): removes the
+   * workspace's replace record, so Restore is no longer offered. Rules 1–3
+   * and 5. A Clear Runway record is never dismissed.
+   */
+  clearDismiss(args: RunwayItemsListArgs): Promise<RunwayItemsResult>;
 }
 
 export interface RunwayItemsAddOnceArgs {
@@ -345,7 +355,7 @@ export function createRunwayItemHandlers(deps: RunwayItemIpcDeps): RunwayItemHan
         const record = clearDeps?.recovery.read(workspaceId) ?? null;
         if (!record || !clearDeps?.recovery.backupPath(record)) return { ok: true, recovery: null };
         const { clearedAt, tickets, sections, notes } = record;
-        return { ok: true, recovery: { clearedAt, tickets, sections, notes } };
+        return { ok: true, recovery: { clearedAt, tickets, sections, notes, cause: record.cause ?? 'clear' } };
       } catch (err) {
         const f = failure(err);
         return f.ok ? { ok: true, recovery: null } : f;
@@ -358,11 +368,17 @@ export function createRunwayItemHandlers(deps: RunwayItemIpcDeps): RunwayItemHan
         const clearDeps = deps.clear;
         if (!clearDeps) throw new Refusal('invalid-args', 'Restore is not available');
         const workspaceId = workspaceIdOf(args);
+        const expected = (args as { expectedItemIds?: unknown }).expectedItemIds;
+        if (expected !== undefined && (!Array.isArray(expected) || !expected.every((id) => typeof id === 'string'))) {
+          throw new Refusal('invalid-args', 'Restore needs the rows that were shown');
+        }
         await resolve(workspaceId, true);
         const items = await deps.gate.run(async () => {
           await resolve(workspaceId, true);
           const record = clearDeps.recovery.read(workspaceId);
           if (!record) throw new Refusal('no-recovery', 'There is no cleared Runway to restore for this workspace.');
+          // Only a replaced Runway is restored over its rows; a cleared one needs an empty Runway.
+          const replacing = record.cause === 'replace' && expected !== undefined && (expected as string[]).length > 0 ? (expected as string[]) : undefined;
           if (!clearDeps.recovery.backupPath(record)) {
             throw new Refusal('recovery-unreadable', `The recovery copy ${record.backup} no longer exists, so nothing was restored.`);
           }
@@ -377,12 +393,40 @@ export function createRunwayItemHandlers(deps: RunwayItemIpcDeps): RunwayItemHan
           if (counts.tickets !== record.tickets || counts.sections !== record.sections || counts.notes !== record.notes) {
             throw new Refusal('recovery-unreadable', 'The recovery copy does not hold the Runway that was cleared, so nothing was restored.');
           }
+          if (replacing) {
+            const current = deps.store().list(workspaceId).map((r) => r.itemId);
+            if (current.length !== replacing.length || !current.every((id, i) => id === replacing[i])) {
+              throw new RunwayItemStoreError('runway-changed', 'This Runway changed after Restore was chosen, so nothing was restored. Review it, then Restore again.', [workspaceId]);
+            }
+            // The rows Restore removes are backed up first, like any other replacement.
+            await clearDeps.backup();
+          }
           if (deps.generation() !== startGeneration) {
             throw new Refusal('cancelled', 'Restore was cancelled because the active workspace was switched while it was waiting.');
           }
-          const restored = deps.store().restore(workspaceId, rows);
+          const restored = deps.store().restore(workspaceId, rows, replacing);
           clearDeps.recovery.write(workspaceId, null);
           return restored;
+        });
+        return { ok: true, items };
+      } catch (err) {
+        return failure(err);
+      }
+    },
+
+    async clearDismiss(args) {
+      try {
+        const clearDeps = deps.clear;
+        if (!clearDeps) throw new Refusal('invalid-args', 'Restore is not available');
+        const workspaceId = workspaceIdOf(args);
+        await resolve(workspaceId, true);
+        const items = await deps.gate.run(async () => {
+          await resolve(workspaceId, true);
+          const record = clearDeps.recovery.read(workspaceId);
+          if (!record) throw new Refusal('no-recovery', 'There is no replaced Runway to keep for this workspace.');
+          if (record.cause !== 'replace') throw new Refusal('invalid-args', 'A cleared Runway’s Restore cannot be dismissed.');
+          clearDeps.recovery.write(workspaceId, null);
+          return deps.store().list(workspaceId);
         });
         return { ok: true, items };
       } catch (err) {

@@ -43,6 +43,17 @@
 //      workspaces this Apply created are removed.
 // Cleanup removes only the workspaces this attempt created, by ID. When some
 // cannot be removed, the result names them with the backup path.
+//
+// Replace existing Runway (VERM-225), per existing destination: the same
+// steps, with the replace plan (shared/runwayImportReplace.ts) in place of the
+// append plan. Under the gate it is worked out again and must be what the
+// preview showed (the rows retained and added); a saved ticket that cannot be
+// read refuses it (Unable to verify). After the backup, and before any row is
+// written, each replaced workspace's recovery record (Clear Runway's,
+// runwayClear.ts) names that backup, so Restore can put the Runway back as it
+// was; the replacement itself is written in step 6's single transaction, and
+// if that fails the previous records are put back. Nothing else changes: no
+// other workspace's rows, no projects, nothing on the tracker.
 
 import {
   RUNWAY_IMPORT_MAX_APPLY_ROWS,
@@ -61,7 +72,9 @@ import {
   type RunwayImportMatchResult,
 } from '../../shared/runwayImport';
 import { destinationRows, planRunwayAppend, sameDestinationRows, type RunwayDestinationRow, type RunwaySavedIdentity } from '../../shared/runwayImportAppend';
+import { planRunwayReplace, type RunwayReplacePlan } from '../../shared/runwayImportReplace';
 import { RUNWAY_MAX_DEPTH, RunwayItemStoreError, type RunwayAppend, type RunwayItemStore } from './runwayItemStore';
+import { runwayCounts, type RunwayClearRecoveryStore } from './runwayClear';
 
 export interface ApplyWorkspace {
   id: string;
@@ -104,6 +117,9 @@ export interface RunwayMarkdownApplyDeps {
   store: () => Pick<RunwayItemStore, 'list' | 'appendImport'>;
   /** Writes a verified backup of the Runway database and returns its path. */
   backup: () => Promise<string>;
+  /** Clear Runway's recovery records (VERM-224); Replace existing Runway needs them (VERM-225). */
+  recovery?: Pick<RunwayClearRecoveryStore, 'read' | 'write'>;
+  now?: () => Date;
 }
 
 const fold = (name: string) => name.trim().toLowerCase();
@@ -155,6 +171,9 @@ export function validateApplyArgs(args: unknown): RunwayImportApplyArgs | string
         rows.push({ kind: r.kind, text: r.text, depth: r.depth as number, line });
       } else return 'Each row must be a ticket, a section or a note';
     }
+    if (g.mode !== undefined && g.mode !== 'add' && g.mode !== 'replace') return 'A group is added to or replaces its Runway';
+    const mode = g.mode === 'replace' ? 'replace' : undefined;
+    if (mode && target.kind !== 'existing') return 'Only an existing workspace’s Runway can be replaced';
     let destination: RunwayImportApplyGroup['destination'];
     if (target.kind === 'existing') {
       const d = g.destination;
@@ -172,14 +191,24 @@ export function validateApplyArgs(args: unknown): RunwayImportApplyArgs | string
         return 'What the preview appends must be rows of the group, in order';
       }
       destination = { rows: saved, append: append as number[] };
+      if (mode) {
+        const keep = d.keep;
+        if (append.length > 0) return 'A replaced Runway appends nothing';
+        if (!Array.isArray(keep) || keep.length !== rows.length || !keep.every((k) => k === null || (typeof k === 'string' && k !== ''))) {
+          return 'A replaced Runway needs, per row, the row the preview showed it keeping';
+        }
+        destination.keep = keep as (string | null)[];
+      } else if (d.keep !== undefined) return 'Only a replaced Runway keeps rows';
     } else if (g.destination !== undefined) return 'A new workspace has no destination rows to compare';
-    groups.push({ groupKey: g.groupKey, target, connectionKey: g.connectionKey, rows, ...(destination ? { destination } : {}) });
+    groups.push({ groupKey: g.groupKey, target, connectionKey: g.connectionKey, rows, ...(mode ? { mode } : {}), ...(destination ? { destination } : {}) });
   }
   return { groups };
 }
 
 const NOTHING_NEW = 'Nothing new to add: every ticket, section and note in this import is already on its Runway.';
-const sameList = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+const NOTHING_TO_CHANGE = 'Nothing to change: each Runway already has exactly what this import would give it.';
+const sameList = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+const replacing = (g: RunwayImportApplyGroup) => g.mode === 'replace';
 
 const connectionOf = (g: RunwayImportApplyGroup) => (g.target.kind === 'existing' ? g.target.workspaceId : g.target.connectionWorkspaceId);
 
@@ -376,7 +405,8 @@ export function createRunwayMarkdownApply(deps: RunwayMarkdownApplyDeps) {
     const plan = validateApplyArgs(args);
     if (typeof plan === 'string') return refused('invalid-args', plan);
     // Nothing new: refused before anything is read, backed up or created (checked again under the gate).
-    if (plan.groups.every((g) => g.destination && g.destination.append.length === 0)) return refused('nothing-new', NOTHING_NEW);
+    if (plan.groups.every((g) => !replacing(g) && g.destination && g.destination.append.length === 0)) return refused('nothing-new', NOTHING_NEW);
+    if (plan.groups.some(replacing) && !deps.recovery) return refused('invalid-args', 'Replace existing Runway is not available.');
 
     let before: ApplyWorkspace[];
     try {
@@ -412,7 +442,7 @@ export function createRunwayMarkdownApply(deps: RunwayMarkdownApplyDeps) {
 
       // What each group appends, worked out again against its destination as it is now.
       const problems: RunwayImportApplyProblem[] = [];
-      const work = plan.groups.map((g) => {
+      const work = plan.groups.map((g): { g: RunwayImportApplyGroup; expected: RunwayDestinationRow[]; append: number[]; replace?: RunwayReplacePlan } => {
         const aliases = verify.aliases.get(g.groupKey) ?? [];
         if (g.target.kind !== 'existing' || !g.destination) {
           return { g, expected: [] as RunwayDestinationRow[], append: planRunwayAppend(g.rows, aliases, [], {}).append };
@@ -423,6 +453,15 @@ export function createRunwayMarkdownApply(deps: RunwayMarkdownApplyDeps) {
           problems.push(problem(g.groupKey, 'runway-changed', `${name}’s Runway changed since the preview (a row was added, removed, moved or edited); it was kept. Review the preview again, then Apply.`));
           return { g, expected: current, append: [] };
         }
+        if (replacing(g)) {
+          const r = planRunwayReplace(g.rows, aliases, current, saved.identities.get(g.groupKey) ?? {});
+          if (r.unableToVerify) {
+            problems.push(problem(g.groupKey, 'unable-to-verify', `Unable to verify: ${r.unverified.join(', ')} on ${name}’s Runway could not be read, so it might be a ticket in this file under another key. Nothing was replaced.`));
+          } else if (r.conflicts.length > 0 || !sameList(r.keep, g.destination.keep ?? [])) {
+            problems.push(problem(g.groupKey, 'replace-changed', `What would be kept, added or removed on ${name}’s Runway is not what the preview showed. Review the preview again, then Apply.`));
+          }
+          return { g, expected: current, append: [], replace: r };
+        }
         const p = planRunwayAppend(g.rows, aliases, current, saved.identities.get(g.groupKey) ?? {});
         if (p.unableToVerify) {
           problems.push(problem(g.groupKey, 'unable-to-verify', `Unable to verify: ${p.unverified.join(', ')} on ${name}’s Runway could not be read, so a new ticket might be one of them. Nothing was added.`));
@@ -432,7 +471,8 @@ export function createRunwayMarkdownApply(deps: RunwayMarkdownApplyDeps) {
         return { g, expected: current, append: p.append };
       });
       if (problems.length > 0) return refused('review', 'Some groups changed since the preview. Nothing was written.', { problems });
-      if (work.every((w) => w.g.target.kind === 'existing' && w.append.length === 0)) return refused('nothing-new', NOTHING_NEW);
+      const idle = (w: (typeof work)[number]) => w.g.target.kind === 'existing' && (w.replace ? w.replace.unchanged : w.append.length === 0);
+      if (work.every(idle)) return refused('nothing-new', plan.groups.some(replacing) ? NOTHING_TO_CHANGE : NOTHING_NEW);
 
       // 4. The backup.
       let backupPath: string;
@@ -463,17 +503,53 @@ export function createRunwayMarkdownApply(deps: RunwayMarkdownApplyDeps) {
 
       // 6. The new rows, appended in one transaction that first checks every destination is as compared.
       const idOf = (g: RunwayImportApplyGroup) => (g.target.kind === 'existing' ? g.target.workspaceId : (created.find((c) => c.groupKey === g.groupKey)?.workspaceId as string));
-      const appends: RunwayAppend[] = work.map((w) => ({
-        workspaceId: idOf(w.g),
-        expected: w.expected,
-        rows: w.append.map((i) => {
-          const r = w.g.rows[i];
-          return r.kind === 'ticket' ? { kind: 'issue' as const, issueId: r.issueId } : { kind: r.kind, text: r.text, depth: r.depth };
-        }),
-      }));
+      const fill = (r: RunwayImportApplyRow) => (r.kind === 'ticket' ? { kind: 'issue' as const, issueId: r.issueId } : { kind: r.kind, text: r.text, depth: r.depth });
+      const appends: RunwayAppend[] = work
+        .filter((w) => !(w.replace && w.replace.unchanged))
+        .map((w): RunwayAppend => {
+          const r = w.replace;
+          if (r) {
+            return {
+              workspaceId: idOf(w.g),
+              expected: w.expected,
+              replace: true,
+              rows: w.g.rows.map((row, i) => {
+                const kept = r.keep[i];
+                return kept ? { kind: 'keep' as const, itemId: kept, depth: row.kind === 'ticket' ? 0 : row.depth } : fill(row);
+              }),
+            };
+          }
+          return { workspaceId: idOf(w.g), expected: w.expected, rows: w.append.map((i) => fill(w.g.rows[i])) };
+        });
+      // Each replaced Runway's recovery record names this backup before any row is written (VERM-225).
+      const replaced = appends.filter((a) => a.replace).map((a) => a.workspaceId);
+      const previous = new Map<string, ReturnType<RunwayClearRecoveryStore['read']>>();
+      const restoreRecords = () => {
+        for (const [id, rec] of previous) {
+          try {
+            deps.recovery?.write(id, rec);
+          } catch {
+            // The record that failed to go back is reported by the write error below.
+          }
+        }
+      };
+      try {
+        const at = (deps.now ?? (() => new Date()))().toISOString();
+        const name = backupPath.slice(Math.max(backupPath.lastIndexOf('/'), backupPath.lastIndexOf('\\')) + 1);
+        for (const id of replaced) {
+          const w = work.find((x) => idOf(x.g) === id) as (typeof work)[number];
+          previous.set(id, deps.recovery?.read(id) ?? null);
+          deps.recovery?.write(id, { backup: name, clearedAt: at, cause: 'replace', ...runwayCounts(w.expected) });
+        }
+      } catch (err) {
+        restoreRecords();
+        const remaining = await cleanup(deps, created);
+        return refused('write-failed', `The recovery record could not be written, so no rows were: ${messageOf(err, 'unknown error')}`, { backupPath, remaining });
+      }
       try {
         store.appendImport(appends);
       } catch (err) {
+        restoreRecords();
         const remaining = await cleanup(deps, created);
         if (err instanceof RunwayItemStoreError && err.code === 'runway-changed') {
           const changedProblems = plan.groups
@@ -498,7 +574,7 @@ export function createRunwayMarkdownApply(deps: RunwayMarkdownApplyDeps) {
             workspaceId: id,
             name: made ? made.name : (workspaces.find((x) => x.id === id)?.name ?? id),
             created: Boolean(made),
-            rows: w.append.length,
+            ...(w.replace ? { replaced: true, rows: w.g.rows.length } : { rows: w.append.length }),
           };
         }),
       };
