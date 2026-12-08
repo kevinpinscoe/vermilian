@@ -103,7 +103,10 @@ const api: VermilianAPI = {
     ipcRenderer.removeAllListeners('timer:quit-requested');
     ipcRenderer.on('timer:quit-requested', () => callback());
   },
-  quitSetUnsavedState: (state: UnsavedState) => ipcRenderer.invoke(IPC.quitSetUnsavedState, state),
+  quitSetUnsavedState: (state: UnsavedState, queryId?: number) => ipcRenderer.invoke(IPC.quitSetUnsavedState, state, queryId),
+  onUnsavedQuery: (callback: (queryId: number) => void) => {
+    unsavedQueryAnswerer = callback;
+  },
   quitProceed: (choice: QuitChoice) => ipcRenderer.invoke(IPC.quitProceed, choice),
   onUnsavedQuitRequested: (callback: (request: UnsavedQuitRequest) => void) => {
     ipcRenderer.removeAllListeners('quit:unsaved-requested');
@@ -284,5 +287,15 @@ const api: VermilianAPI = {
   debugGetPatchRequests: () => ipcRenderer.invoke('e2e:getPatchRequests'),
   debugSetProjectField: (project: string, field: string, values: string[] | null) => ipcRenderer.invoke('e2e:setProjectField', project, field, values),
 };
+
+// The main process asks what is unsaved before it closes or quits (VERM-230).
+// Listened for from the first moment of the page, so a question asked before
+// the app has mounted its guard is still answered: with no state, which tells
+// the main process to go on with the report it already holds.
+let unsavedQueryAnswerer: ((queryId: number) => void) | null = null;
+ipcRenderer.on('quit:unsaved-query', (_e, queryId: number) => {
+  if (unsavedQueryAnswerer) unsavedQueryAnswerer(queryId);
+  else void ipcRenderer.invoke(IPC.quitSetUnsavedState, null, queryId);
+});
 
 contextBridge.exposeInMainWorld('vermilian', api);

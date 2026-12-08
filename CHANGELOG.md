@@ -103,6 +103,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Closing or quitting right after typing still asks about the unsaved change** (VERM-230).
+  The editor's report of a change reaches the main process asynchronously, so a close or quit
+  could arrive first and go ahead without asking. When the last report says nothing is
+  unsaved, the main process now asks the window what is unsaved before it closes or quits.
+
 - **The Mac preview's data restore no longer brings timer time back** (VERM-221).
   `mac-preview.sh --restore-data` now refuses, changing nothing, while the current data or the
   backup holds a timer checkpoint or recovery file. Restoring an older copy could log time twice,

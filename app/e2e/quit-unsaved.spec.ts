@@ -61,6 +61,24 @@ async function exitAndWait(app: ElectronApplication) {
   await closed;
 }
 
+// Holds each renderer report of unsaved state for `ms` before main stores it,
+// so a close or quit reaches main before the report does: the race CI hit
+// under load (VERM-230). Test-only: replaces the registered handler through
+// Electron's handler table, and fails if that table is not there.
+async function delayUnsavedReports(app: ElectronApplication, ms: number) {
+  const wrapped = await app.evaluate(({ ipcMain }, d) => {
+    const table = (ipcMain as unknown as { _invokeHandlers?: Map<string, (...a: unknown[]) => unknown> })._invokeHandlers;
+    const original = table?.get('quit:setUnsavedState');
+    if (!table || !original) return false;
+    table.set('quit:setUnsavedState', async (...a: unknown[]) => {
+      await new Promise((r) => setTimeout(r, d));
+      return original(...a);
+    });
+    return true;
+  }, ms);
+  expect(wrapped).toBe(true);
+}
+
 async function clickAndExit(app: ElectronApplication, page: Page, testId: string) {
   const closed = app.waitForEvent('close');
   await page.locator(`[data-testid="${testId}"]`).click().catch(() => undefined);
@@ -105,6 +123,19 @@ test.describe('Quitting with unsaved changes (VERM-123)', () => {
     const closed = app.waitForEvent('close');
     await requestQuit(app);
     await closed;
+  });
+
+  test('a quit that reaches main before the renderer reports the edit still asks (VERM-230)', async () => {
+    await openSettings(page);
+    await delayUnsavedReports(app, 1500);
+    await page.getByPlaceholder(LOGIN).fill('typed-not-saved');
+    await requestQuit(app);
+    await expect(dialog(page)).toBeVisible();
+    await expect(page.locator('[data-testid="unsaved-quit-message"]')).toHaveText('You have unsaved changes in Settings.');
+    await page.locator('[data-testid="unsaved-quit-cancel"]').click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(page.getByPlaceholder(LOGIN)).toHaveValue('typed-not-saved');
+    expect(exited).toBe(false);
   });
 
   test('unsaved Settings: Cancel keeps the app and the edit', async () => {
@@ -336,6 +367,19 @@ test.describe('Closing the window without quitting, as on macOS (VERM-123 review
     const closed = app.waitForEvent('close');
     await requestQuit(app);
     await closed;
+  });
+
+  test('a window close that reaches main before the renderer reports the edit still asks (VERM-230)', async () => {
+    await openSettings(page);
+    await delayUnsavedReports(app, 1500);
+    await page.getByPlaceholder(LOGIN).fill('typed-not-saved');
+    await closeWindow(app);
+    await expect(dialog(page)).toBeVisible();
+    await expect(page.getByText('Save changes before closing?')).toBeVisible();
+    await page.locator('[data-testid="unsaved-quit-cancel"]').click();
+    await expect(dialog(page)).toBeHidden();
+    expect(await windowCount()).toBe(1);
+    expect(exited).toBe(false);
   });
 
   test('an unsaved ticket summary edit asks about closing the window; Save and close saves it (VERM-157)', async () => {

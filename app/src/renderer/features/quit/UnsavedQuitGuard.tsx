@@ -43,6 +43,16 @@ export function UnsavedQuitGuard() {
     // labelsKey stands for labels.
   }, [labelsKey, saving]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The main process asks before it closes or quits on a clean report, which
+  // can lag what was just typed (VERM-230). Answered from the stores as they
+  // are now, not from this component's last render.
+  useEffect(() => {
+    window.vermilian.onUnsavedQuery((queryId) => {
+      const now = [...new Set(Object.values(useUnsavedStore.getState().drafts).map((d) => d.label))];
+      void window.vermilian.quitSetUnsavedState({ drafts: now, saving: queryClient.isMutating() }, queryId);
+    });
+  }, [queryClient]);
+
   useEffect(() => {
     window.vermilian.onUnsavedQuitRequested((r) => {
       setError(null);

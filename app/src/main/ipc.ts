@@ -6,6 +6,7 @@ import { createJiraProviderCache } from './services/jiraProviderCache';
 import { createTrackerContext, credentialMaterial } from './services/trackerContext';
 import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
+import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { randomUUID } from 'node:crypto';
 import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection } from './services/workspaceYouTrack';
@@ -293,6 +294,27 @@ export function getUnsavedState(): UnsavedState {
 
 export function clearUnsavedState(): void {
   unsavedState = EMPTY_UNSAVED_STATE;
+}
+
+// The cached state can lag the renderer (VERM-230): ask it before acting on a
+// clean one. Settled with the cached state when the window cannot answer.
+const unsavedQuery = createUnsavedStateQuery();
+const watchedForAnswers = new WeakSet<BrowserWindow>();
+
+export function currentUnsavedState(): Promise<UnsavedState> {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed() || win.webContents.isCrashed()) {
+    return Promise.resolve(unsavedState);
+  }
+  if (!watchedForAnswers.has(win)) {
+    watchedForAnswers.add(win);
+    const cannotAnswer = () => unsavedQuery.settleAll(unsavedState);
+    win.on('unresponsive', cannotAnswer);
+    win.on('closed', cannotAnswer);
+    win.webContents.on('render-process-gone', cannotAnswer);
+    win.webContents.on('destroyed', cannotAnswer);
+  }
+  return unsavedQuery.ask((id) => win.webContents.send('quit:unsaved-query', id));
 }
 
 export function takeQuitChoice(): QuitChoice | null {
@@ -2600,8 +2622,10 @@ export function registerIpc(): void {
     forceQuit();
   });
 
-  ipcMain.handle(IPC.quitSetUnsavedState, (_e, state: unknown): void => {
-    unsavedState = normaliseUnsavedState(state);
+  ipcMain.handle(IPC.quitSetUnsavedState, (_e, state: unknown, queryId?: unknown): void => {
+    // null answers a question without a report: the page has no guard yet.
+    if (state !== null || queryId === undefined) unsavedState = normaliseUnsavedState(state);
+    unsavedQuery.answer(queryId, unsavedState);
   });
 
   ipcMain.handle(IPC.quitProceed, (_e, choice: unknown): void => {

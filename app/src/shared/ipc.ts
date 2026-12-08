@@ -1060,7 +1060,10 @@ export interface VermilianAPI {
   timerProceedQuit(): Promise<void>;
   onQuitRequested(callback: () => void): void;
   // What a quit would lose right now (VERM-123); the main process asks first.
-  quitSetUnsavedState(state: UnsavedState): Promise<void>;
+  // With `queryId`, it answers the main process's question (VERM-230).
+  quitSetUnsavedState(state: UnsavedState, queryId?: number): Promise<void>;
+  // The main process asks what is unsaved right now, before it closes or quits.
+  onUnsavedQuery(callback: (queryId: number) => void): void;
   // The user's answer to the unsaved-changes prompt: quit, saving or not.
   quitProceed(choice: QuitChoice): Promise<void>;
   onUnsavedQuitRequested(callback: (request: UnsavedQuitRequest) => void): void;
