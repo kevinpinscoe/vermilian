@@ -1321,6 +1321,8 @@ export interface VermilianAPI {
   debugGetPatchRequests?(): Promise<Array<{ issueId: string; field: string; value: string | number | null }>>;
   // e2e only (VERM-117): change a fake project's field values while the app runs.
   debugSetProjectField?(project: string, field: string, values: string[] | null): Promise<void>;
+  debugRenameField?(field: string, newName: string | null): Promise<void>;
+  debugAffectedHostDecoy?(value: string | null): Promise<void>;
 }
 
 declare global {

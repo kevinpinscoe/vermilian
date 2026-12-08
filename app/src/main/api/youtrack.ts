@@ -159,6 +159,8 @@ interface RawCustomField {
   name: string;
   $type: string;
   value: unknown;
+  /** The project custom field, for the prototype ID the tracker reports (VERM-227). */
+  projectCustomField?: { field?: { id?: unknown } | null } | null;
 }
 
 // Native YouTrack Epic → Subtask relationship (VERM-7). A "Subtask" issue-link
@@ -183,6 +185,7 @@ interface RawIssue {
 import { mapYouTrackLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import type { ArticleFetch } from '../services/masterPlan';
 import type { BoardIssue, IssueDetail, ParentEpic } from '../../shared/workspace';
+import type { IssueFieldRef } from '../../shared/affectedHost';
 import { buildIssueIdsQuery, buildIssueSearchQuery } from '../../shared/search';
 import { isValidLocalId } from '../../shared/tracker';
 import { WORKSPACE_ARTICLE_PREFIX, workspaceArticleTitle } from '../../shared/workspaceArticle';
@@ -208,7 +211,7 @@ import {
 // can be read for parent-Epic resolution below; its `resolved` and the link
 // type's wording and direction feed the provider-neutral links (VERM-94).
 const ISSUE_FIELDS =
-  'id,idReadable,summary,resolved,customFields(name,$type,value(name,isResolved,login)),' +
+  'id,idReadable,summary,resolved,customFields(name,$type,value(id,name,isResolved,login),projectCustomField(field(id))),' +
   'links(direction,linkType(name,sourceToTarget,targetToSource,directed),' +
   'issues(id,idReadable,summary,resolved,customFields(name,value(name))))';
 
@@ -288,6 +291,23 @@ function resolveParentEpic(links: RawIssueLink[] | undefined): ParentEpic | null
   return epics[0];
 }
 
+// Each single-value enum field with the identity YouTrack reports for it
+// (VERM-227): the Runway's Affected host column finds its field by that ID.
+function fieldRefsOf(fields: RawCustomField[]): IssueFieldRef[] {
+  return fields
+    .filter((f) => f.$type === 'SingleEnumIssueCustomField' && typeof f.name === 'string')
+    .map((f) => {
+      const id = f.projectCustomField?.field?.id;
+      const v = f.value as { id?: unknown; name?: unknown } | null | undefined;
+      return {
+        name: f.name,
+        type: f.$type,
+        prototypeId: typeof id === 'string' && id ? id : null,
+        value: v && typeof v.name === 'string' ? { id: typeof v.id === 'string' ? v.id : null, name: v.name } : null,
+      };
+    });
+}
+
 function rawToBoardIssue(issue: RawIssue): BoardIssue {
   return {
     id: issue.id,
@@ -295,6 +315,7 @@ function rawToBoardIssue(issue: RawIssue): BoardIssue {
     summary: issue.summary,
     resolved: issue.resolved ?? null,
     fields: extractFields(issue.customFields ?? []),
+    fieldRefs: fieldRefsOf(issue.customFields ?? []),
     parentEpic: resolveParentEpic(issue.links),
     // An Epic issue is a container, never itself a Choose-next candidate
     // (VERM-7 review finding, 2026-09-16) — read from the issue's own Type

@@ -75,6 +75,15 @@ Approved design: VERM-74. Epic: VERM-75. This spec uses synthetic keys (`READ`, 
 - [ ] Clicking a resolved ticket opens the active workspace's existing detail panel — the
       YouTrack panel, or the Jira panel for a Jira workspace, including a Jira ticket that is only
       on the Runway. Closing the panel leaves the Runway's order and scroll position unchanged.
+- [ ] On a YouTrack workspace, a read-only **Affected host** column (VERM-227) shows each ticket's
+      Affected host: the value; *No affected host* when the field is there and empty; or
+      *Unavailable*, with why, when the ticket or its field could not be read — never shown as
+      empty. A Jira workspace's Runway has no such column. The field is found by its name and type
+      once, then pinned per YouTrack server by the prototype ID the tracker reports, so a renamed
+      field keeps its column and Edit host, or a later field given the same name, is never shown in
+      its place. If two different fields answer to the name before anything is pinned, nothing is
+      pinned and the column shows *Unavailable*. An Affected host edit in the detail panel or on the
+      board re-reads the Runway's tickets; the Runway order is never written.
 
 ### Adding a ticket
 

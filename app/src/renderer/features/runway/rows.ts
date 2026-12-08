@@ -10,6 +10,7 @@ import { decodeIssueId, encodeIssueId, isValidLocalId, type TrackerKind } from '
 import type { RunwayItem } from '../../../shared/runwayItem';
 import type { RunwayTicketRead } from '../../../shared/runwayTicket';
 import type { BoardIssue } from '../../../shared/workspace';
+import type { AffectedHostCell } from '../../../shared/affectedHost';
 
 /**
  * A ticket row's display state: a tracker read state, 'loading' while the
@@ -37,6 +38,8 @@ export type RunwayRow =
       issue: BoardIssue | null;
       /** Why the row shows no details; null when resolved or loading. */
       reason: string | null;
+      /** The Affected host cell main computed (VERM-227); null when not read. */
+      affectedHost: AffectedHostCell | null;
     };
 
 const MISSING_OR_UNREADABLE =
@@ -76,13 +79,15 @@ export function buildRunwayRows(
     }
     runwayNumber += 1;
     const ticketId = decodeIssueId(item.itemId)?.localId ?? item.itemId;
-    const base = { kind: 'ticket' as const, itemId: item.itemId, depth: item.depth, runwayNumber, ticketId };
+    const base = { kind: 'ticket' as const, itemId: item.itemId, depth: item.depth, runwayNumber, ticketId, affectedHost: null };
     if (readError !== null) {
       return { ...base, state: 'not-refreshed', issue: null, reason: `Not refreshed: ${readError}` };
     }
     const read = byItem.get(item.itemId);
     if (!read) return { ...base, state: 'loading', issue: null, reason: null };
-    if (read.state === 'resolved') return { ...base, ticketId: read.issue.idReadable, state: 'resolved', issue: read.issue, reason: null };
+    if (read.state === 'resolved') {
+      return { ...base, ticketId: read.issue.idReadable, state: 'resolved', issue: read.issue, reason: null, affectedHost: read.affectedHost ?? null };
+    }
     return { ...base, state: read.state, issue: null, reason: readReason(read) };
   });
 }
@@ -284,4 +289,19 @@ export function panelRunwayStatus(
   };
   if (others.every((i) => settled(i.itemId))) return { kind: 'off' };
   return reads.refetching ? { kind: 'checking' } : { kind: 'unverified' };
+}
+
+/**
+ * A ticket row's Affected host cell (VERM-227): null when the workspace shows
+ * no column (Jira, where the field does not exist) or while the first read is
+ * in flight. A ticket that was not read, or whose field could not be read, is
+ * Unavailable — never No affected host.
+ */
+export function runwayAffectedHostCell(row: Extract<RunwayRow, { kind: 'ticket' }>, tracker: TrackerKind): AffectedHostCell | null {
+  if (tracker !== 'youtrack') return null;
+  if (row.state === 'loading') return null;
+  if (row.state === 'resolved') {
+    return row.affectedHost ?? { state: 'unavailable', reason: 'Unavailable: the ticket’s fields could not be read.' };
+  }
+  return { state: 'unavailable', reason: `Unavailable: ${row.reason ?? 'the ticket could not be read.'}` };
 }

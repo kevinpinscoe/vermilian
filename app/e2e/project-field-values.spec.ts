@@ -2,9 +2,9 @@
  * Per-project select-field values through the real IPC (VERM-117, commit 1).
  *
  * Two fake projects are seeded with different configurations:
- *   - TEST: Affected host [FLDW, core] plus an archived "retired-vm"; Status
+ *   - TEST: Affected host [host-a, host-b] plus an archived "retired-vm"; Status
  *     where "Consider" is open work.
- *   - TST2: Affected host [web1, mail1]; Status where "Consider" resolves
+ *   - TST2: Affected host [host-e, host-f]; Status where "Consider" resolves
  *     the issue, and "Fixed" does too.
  * The read must return each project's own values, in its own order, and be
  * refused for a workspace that is not the active one.
@@ -33,8 +33,8 @@ test.describe('Project field values IPC (VERM-117)', () => {
     expect(test1).toMatchObject({ ok: true, project: 'TEST' });
     expect(test2).toMatchObject({ ok: true, project: 'TST2' });
 
-    expect(test1.values?.fields.affectedHost).toEqual({ present: true, values: ['FLDW', 'core'], archived: ['retired-vm'], resolved: [], canBeEmpty: true });
-    expect(test2.values?.fields.affectedHost?.values).toEqual(['web1', 'mail1']);
+    expect(test1.values?.fields.affectedHost).toEqual({ present: true, values: ['host-a', 'host-b'], archived: ['retired-vm'], resolved: [], canBeEmpty: true });
+    expect(test2.values?.fields.affectedHost?.values).toEqual(['host-e', 'host-f']);
 
     expect(test1.values?.fields.status?.resolved).toEqual(['Done', 'Wont do']);
     expect(test2.values?.fields.status?.resolved).toEqual(['Consider', 'Fixed']);

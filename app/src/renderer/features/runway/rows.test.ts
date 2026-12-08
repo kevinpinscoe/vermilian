@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RunwayItem } from '../../../shared/runwayItem';
 import type { RunwayTicketRead } from '../../../shared/runwayTicket';
 import type { BoardIssue } from '../../../shared/workspace';
-import { RUNWAY_ITEMS_QUERY_KEY, RUNWAY_TICKETS_QUERY_KEY } from './api';
+import { RUNWAY_ITEMS_QUERY_KEY, RUNWAY_TICKETS_QUERY_KEY, editRefreshesRunway } from './api';
 import {
   buildRunwayRows,
   dropPosition,
@@ -13,6 +13,7 @@ import {
   panelTicketIds,
   parseRunwayNumber,
   removePrompt,
+  runwayAffectedHostCell,
   ticketStateBadge,
 } from './rows';
 
@@ -344,5 +345,42 @@ describe('panelRunwayStatus (detail panel Add safety, PR 199 review)', () => {
     const structural = [item('sec:a', 'section', 1, 'A'), item('note:b', 'note', 2, 'B')];
     expect(panelRunwayStatus(structural, { state: 'failed' }, jiraTicket)).toEqual({ kind: 'off' });
     expect(panelRunwayStatus([], { state: 'pending' }, jiraTicket)).toEqual({ kind: 'off' });
+  });
+});
+
+describe('Affected host cell per row (VERM-227)', () => {
+  const items = [item('yt:T-1', 'issue', 0), item('yt:T-2', 'issue', 1), item('yt:T-3', 'issue', 2), item('sec:1', 'section', 3, 'Later')];
+  const issueOf = (key: string) => ({ id: key, idReadable: key, summary: key, resolved: null, fields: {}, parentEpic: null, isEpic: false }) as unknown as BoardIssue;
+  const reads: RunwayTicketRead[] = [
+    { itemId: 'yt:T-1', state: 'resolved', issue: issueOf('T-1'), affectedHost: { state: 'value', name: 'host-a', valueId: null } },
+    { itemId: 'yt:T-2', state: 'resolved', issue: issueOf('T-2') },
+    { itemId: 'yt:T-3', state: 'missing' },
+  ];
+  const tickets = () => buildRunwayRows(items, reads).filter((r): r is Extract<ReturnType<typeof buildRunwayRows>[number], { kind: 'ticket' }> => r.kind === 'ticket');
+
+  it('shows the read cell, and Unavailable for a ticket or field that was not read', () => {
+    const [a, b, c] = tickets();
+    expect(runwayAffectedHostCell(a, 'youtrack')).toEqual({ state: 'value', name: 'host-a', valueId: null });
+    expect(runwayAffectedHostCell(b, 'youtrack')?.state).toBe('unavailable');
+    expect(runwayAffectedHostCell(c, 'youtrack')).toMatchObject({ state: 'unavailable', reason: expect.stringMatching(/^Unavailable: Missing/) });
+  });
+
+  it('has no cell for Jira, nor while loading', () => {
+    expect(tickets().map((r) => runwayAffectedHostCell(r, 'jira'))).toEqual([null, null, null]);
+    const [loading] = buildRunwayRows(items, null).filter((r) => r.kind === 'ticket') as Extract<ReturnType<typeof buildRunwayRows>[number], { kind: 'ticket' }>[];
+    expect(runwayAffectedHostCell(loading, 'youtrack')).toBeNull();
+  });
+
+  it('leaves the Runway order as stored', () => {
+    expect(buildRunwayRows(items, reads).map((r) => r.itemId)).toEqual(['yt:T-1', 'yt:T-2', 'yt:T-3', 'sec:1']);
+  });
+});
+
+describe('edits that re-read the Runway (VERM-98, VERM-227)', () => {
+  it('re-reads for Status and Affected host only', () => {
+    expect(editRefreshesRunway('status')).toBe(true);
+    expect(editRefreshesRunway('affectedHost')).toBe(true);
+    expect(editRefreshesRunway('editHost')).toBe(false);
+    expect(editRefreshesRunway('summary')).toBe(false);
   });
 });

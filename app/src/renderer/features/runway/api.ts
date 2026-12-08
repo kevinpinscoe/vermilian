@@ -15,6 +15,14 @@ export const RUNWAY_ITEMS_QUERY_KEY = (workspaceId: string) => ['runway-items', 
 export const IMPORT_IDENTITY_QUERY_KEY = ['runway-import-identity'] as const;
 /** The tracker reads of one workspace's Runway tickets (runwayItemsResolve). */
 export const RUNWAY_TICKETS_QUERY_KEY = (workspaceId: string) => ['runway-tickets', workspaceId] as const;
+/**
+ * Whether a saved edit of this field changes what the Runway shows, so its
+ * tickets are re-read: Status (the blocker states, VERM-98) and Affected host
+ * (its column, VERM-227). The re-read never writes the Runway order.
+ */
+export function editRefreshesRunway(field: string): boolean {
+  return field === 'status' || field === 'affectedHost';
+}
 /** The Runway tickets read itself: under the tracker context (VERM-204), so RUNWAY_TICKETS_QUERY_KEY stays its prefix. */
 export const runwayTicketsKey = (workspaceId: string, context: string | null) => [...RUNWAY_TICKETS_QUERY_KEY(workspaceId), context] as const;
 

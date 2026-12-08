@@ -19,7 +19,7 @@ import { DefaultAssigneeBar, useDefaultAssignee } from '../project-board/Default
 import { defaultAssigneeFilter } from '../project-board/defaultAssignee';
 import { BoardSearch } from '../search/BoardSearch';
 import { useTimerStore, fmtMs, getTotalWorkMs } from '../../stores/timer';
-import { RUNWAY_TICKETS_QUERY_KEY, runwayTicketsKey, useRunwayItems, useRunwayTickets } from '../runway/api';
+import { RUNWAY_TICKETS_QUERY_KEY, editRefreshesRunway, runwayTicketsKey, useRunwayItems, useRunwayTickets } from '../runway/api';
 import { isSuperseded, retryTrackerRead, useTrackerContext } from '../tracker-context/trackerContext';
 import { keepsLastRead, unavailableView } from '../tracker-context/unavailable';
 import { ProjectReadFailures, UnreadableRefs } from '../runway/UnreadableRefs';
@@ -356,12 +356,13 @@ export function WorkspaceBoard({
     // A Runway ticket from outside the projects lives in the Runway's cache:
     // re-read it once the edit is saved, so its row shows the new value.
     // A successful status edit can change any Runway ticket's blocker state —
-    // a dependent's too — so it re-reads the Runway's tickets as well (VERM-98).
+    // a dependent's too — so it re-reads the Runway's tickets as well (VERM-98),
+    // as does an Affected host edit, for the Runway's column (VERM-227).
     const fromRunway = runwayOnlyIds.has(issueId);
     patchMutation.mutate({ issueId, field, value }, {
       onSettled: (result) => {
-        const statusSaved = field === 'status' && Boolean(result && (result as { ok?: boolean }).ok);
-        if (fromRunway || statusSaved) void queryClient.invalidateQueries({ queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) });
+        const shownSaved = editRefreshesRunway(field) && Boolean(result && (result as { ok?: boolean }).ok);
+        if (fromRunway || shownSaved) void queryClient.invalidateQueries({ queryKey: RUNWAY_TICKETS_QUERY_KEY(workspaceId) });
       },
     });
   }

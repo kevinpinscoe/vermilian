@@ -22,11 +22,18 @@
 // writes runway_item, so a later refresh can restore the ticket's details.
 
 import type { BoardIssue } from './workspace';
+import type { AffectedHostCell } from './affectedHost';
 
 export type RunwayTicketState = 'resolved' | 'missing-or-unreadable' | 'not-readable' | 'missing' | 'wrong-tracker';
 
 export type RunwayTicketRead =
-  | { itemId: string; state: 'resolved'; issue: BoardIssue }
+  | {
+      itemId: string;
+      state: 'resolved';
+      issue: BoardIssue;
+      /** The Affected host column's cell (VERM-227); YouTrack only, absent for Jira. */
+      affectedHost?: AffectedHostCell;
+    }
   | { itemId: string; state: 'missing-or-unreadable' }
   | { itemId: string; state: 'not-readable'; reason?: string }
   | { itemId: string; state: 'missing' }
