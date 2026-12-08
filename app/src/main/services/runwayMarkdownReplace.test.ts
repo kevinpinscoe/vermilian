@@ -14,7 +14,7 @@ import { destinationRows, type RunwaySavedIdentity } from '../../shared/runwayIm
 import { planRunwayReplace } from '../../shared/runwayImportReplace';
 import { createRunwayClearRecoveryStore, type RunwayClearRecoveryStore } from './runwayClear';
 import { openRunwayDb } from './runwayDb';
-import { RunwayWriteGate, writeRunwayBackup } from './runwayImport';
+import { pruneRunwayBackups, RunwayWriteGate, writeRunwayBackup } from './runwayImport';
 import { createRunwayItemHandlers, type RunwayItemHandlers } from './runwayItemIpc';
 import { createRunwayItemStore, RunwayItemStoreError, type RunwayItemStore } from './runwayItemStore';
 import { createRunwayMarkdownApply, validateApplyArgs, type RunwayMarkdownApplyDeps } from './runwayMarkdownApply';
@@ -352,5 +352,27 @@ describe('Restore after a replace', () => {
     expect(recovery.read(A)).toBeNull();
     expect(full(A)).toEqual(now);
     expect(await handlers.clearDismiss({ workspaceId: A })).toMatchObject({ ok: false, code: 'no-recovery' });
+  });
+
+  it('Keep this Runway leaves the backup in place; it then follows the normal retention, like any other backup', async () => {
+    await apply()({ groups: [group(A)] });
+    const kept = recovery.read(A)?.backup as string;
+    expect(recovery.protectedBackups()).toEqual([join(backupDir, kept)]);
+    await handlers.clearDismiss({ workspaceId: A });
+    // Not deleted, and no longer protected beyond the normal retention.
+    expect(existsSync(join(backupDir, kept))).toBe(true);
+    expect(recovery.protectedBackups()).toEqual([]);
+    // The normal retention (the newest RUNWAY_BACKUP_KEEP) keeps it while it is among the newest...
+    for (let i = 0; i < 3; i++) {
+      const written = await writeRunwayBackup(db, backupDir, new Date(Date.UTC(2027, 0, 1, 0, 0, i)));
+      pruneRunwayBackups(backupDir, 10, [written, ...recovery.protectedBackups()]);
+    }
+    expect(existsSync(join(backupDir, kept))).toBe(true);
+    // ...and removes it only once ten newer backups exist.
+    for (let i = 3; i < 10; i++) {
+      const written = await writeRunwayBackup(db, backupDir, new Date(Date.UTC(2027, 0, 1, 0, 0, i)));
+      pruneRunwayBackups(backupDir, 10, [written, ...recovery.protectedBackups()]);
+    }
+    expect(existsSync(join(backupDir, kept))).toBe(false);
   });
 });

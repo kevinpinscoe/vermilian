@@ -3070,7 +3070,9 @@ export function registerIpc(): void {
     store: () => {
       const items = openRunwayItemStore();
       // e2e only: the rows cannot be written, so a failed Apply can be tested (VERM-225).
-      if (IS_E2E && process.env.VERMILIAN_E2E_RUNWAY_APPLY_FAIL_WRITE === '1') {
+      // Compiled out of every non-e2e package (__VERMILIAN_E2E_BUILD__ is false there), so no
+      // preview or release session can turn it on, whatever its environment.
+      if (__VERMILIAN_E2E_BUILD__ && IS_E2E && process.env.VERMILIAN_E2E_RUNWAY_APPLY_FAIL_WRITE === '1') {
         return { list: (id: string) => items.list(id), appendImport: () => { throw new Error('the Runway database refused the write (e2e)'); } };
       }
       return items;
