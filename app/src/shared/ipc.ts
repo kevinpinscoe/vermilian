@@ -85,6 +85,9 @@ export const IPC = {
   runwayItemsMoveToNumber: 'runway-items:move-to-number',
   runwayItemsMoveUp: 'runway-items:move-up',
   runwayItemsMoveDown: 'runway-items:move-down',
+  runwayClear: 'runway:clear',
+  runwayClearRecovery: 'runway:clear-recovery',
+  runwayClearRestore: 'runway:clear-restore',
   runwayItemsResolve: 'runway-items:resolve',
   // Each YouTrack project's Priority bundle order (VERM-92), read-only.
   youtrackPriorityOrders: 'youtrack:priorityOrders',
@@ -524,17 +527,39 @@ export type RunwayItemsErrorCode =
   | 'invalid-text'
   | 'not-a-ticket'
   | 'dependent-not-on-runway'
-  | 'runway-changed' // appendImport only (the Markdown import's Apply); never from these handlers
+  | 'runway-changed' // appendImport (the Markdown import's Apply), and Clear Runway when the rows changed after confirming
+  | 'runway-not-empty' // Restore: the Runway has rows (VERM-224)
+  | 'invalid-restore' // Restore: the recovery copy is not a valid Runway order (VERM-224)
   // From the handlers (main/services/runwayItemIpc.ts).
   | 'invalid-args' // not an argument object
   | 'unknown-workspace' // no workspace with this ID in the configuration
   | 'not-active-workspace' // a write to a workspace other than the active one
   | 'wrong-tracker' // the ticket is on the other tracker from the workspace's
   | 'workspace-unavailable' // the workspace configuration could not be read
-  | 'cancelled'; // the active workspace was switched since the request began (addIssueOnce, edits, blocker actions)
+  | 'cancelled' // the active workspace was switched since the request began (addIssueOnce, edits, blocker actions)
+  | 'nothing-to-clear' // Clear Runway: the Runway is already empty (VERM-224)
+  | 'no-recovery' // Restore: no recovery copy for this workspace (VERM-224)
+  | 'recovery-unreadable'; // Restore: the recovery copy is missing or cannot be read (VERM-224)
 
 export type RunwayItemsResult =
   | { ok: true; items: import('./runwayItem').RunwayItem[] }
+  | { ok: false; error: string; code?: RunwayItemsErrorCode };
+
+// Clear Runway and its recovery (VERM-224).
+export interface RunwayClearArgs {
+  workspaceId: string;
+  /** The row order the person confirmed; anything else is refused (runway-changed). */
+  expectedItemIds: string[];
+}
+/** What a workspace's recovery copy holds: the Runway as it was when it was cleared. */
+export interface RunwayClearRecovery {
+  clearedAt: string; // ISO 8601
+  tickets: number;
+  sections: number;
+  notes: number;
+}
+export type RunwayClearRecoveryResult =
+  | { ok: true; recovery: RunwayClearRecovery | null }
   | { ok: false; error: string; code?: RunwayItemsErrorCode };
 
 // Whole-database Runway snapshot export (VERM-50). `canceled` means the user
@@ -1077,6 +1102,12 @@ export interface VermilianAPI {
   runwayItemsMoveToNumber(args: RunwayItemsMoveToNumberArgs): Promise<RunwayItemsResult>;
   runwayItemsMoveUp(args: RunwayItemsItemArgs): Promise<RunwayItemsResult>;
   runwayItemsMoveDown(args: RunwayItemsItemArgs): Promise<RunwayItemsResult>;
+  /** Clear Runway (VERM-224): the active workspace only, after confirmation; writes a recovery copy first. */
+  runwayClear(args: RunwayClearArgs): Promise<RunwayItemsResult>;
+  /** The workspace's recovery copy from its last Clear Runway, or null. Read-only. */
+  runwayClearRecovery(args: RunwayItemsListArgs): Promise<RunwayClearRecoveryResult>;
+  /** Puts the cleared Runway back exactly; refused unless the Runway is empty. */
+  runwayClearRestore(args: RunwayItemsListArgs): Promise<RunwayItemsResult>;
   // Each Runway ticket's tracker data, read on the workspace's own connection
   // only (VERM-84). Read-only: any configured workspace. See
   // shared/runwayTicket.ts for the states and errors.

@@ -242,6 +242,7 @@ import {
 } from './services/runwayStore';
 import { createRunwayItemStore, type RunwayItemStore } from './services/runwayItemStore';
 import { createRunwayItemHandlers } from './services/runwayItemIpc';
+import { createRunwayClearRecoveryStore } from './services/runwayClear';
 import { createRunwayAddByReference } from './services/runwayAddByReference';
 import { createRunwayImportIdentify, createRunwayImportMatch, type RunwayImportConnection } from './services/runwayImportMatch';
 import { readRunwayMarkdownFile } from './services/runwayMarkdownFile';
@@ -2716,11 +2717,26 @@ export function registerIpc(): void {
       workspaces: choices,
     };
   }
+  // Clear Runway recovery copies (VERM-224): records beside the Runway
+  // database, backups in the pre-import backup directory.
+  const runwayClearRecovery = () =>
+    createRunwayClearRecoveryStore(app.getPath('userData'), path.join(app.getPath('userData'), RUNWAY_BACKUP_DIRNAME));
   const runwayItems = createRunwayItemHandlers({
     store: openRunwayItemStore,
     gate: runwayGate,
     workspaces: runwayWorkspaces,
     generation: activeWorkspaceGeneration,
+    clear: {
+      get recovery() {
+        return runwayClearRecovery();
+      },
+      backup: async () => {
+        const dir = path.join(app.getPath('userData'), RUNWAY_BACKUP_DIRNAME);
+        const written = await writeRunwayBackup(openJiraRunwayStore().db, dir);
+        pruneRunwayBackups(dir, RUNWAY_BACKUP_KEEP, [written, ...runwayClearRecovery().protectedBackups()]);
+        return written;
+      },
+    },
   });
   ipcMain.handle(IPC.runwayItemsList, (_e, args) => runwayItems.list(args));
   ipcMain.handle(IPC.runwayItemsAddIssue, (_e, args) => runwayItems.addIssue(args));
@@ -2734,6 +2750,9 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.runwayItemsMoveToNumber, (_e, args) => runwayItems.moveToNumber(args));
   ipcMain.handle(IPC.runwayItemsMoveUp, (_e, args) => runwayItems.moveUp(args));
   ipcMain.handle(IPC.runwayItemsMoveDown, (_e, args) => runwayItems.moveDown(args));
+  ipcMain.handle(IPC.runwayClear, (_e, args) => runwayItems.clear(args));
+  ipcMain.handle(IPC.runwayClearRecovery, (_e, args) => runwayItems.clearRecovery(args));
+  ipcMain.handle(IPC.runwayClearRestore, (_e, args) => runwayItems.clearRestore(args));
 
   // Work in ConTower (VERM-126): the optional ConTower API client. The
   // workspace's tracker and instance are resolved here from its configuration
@@ -3040,6 +3059,7 @@ export function registerIpc(): void {
       return legacyApply.remove(workspaceId, articleIds);
     },
   };
+  const runwayBackupDir = () => path.join(app.getPath('userData'), RUNWAY_BACKUP_DIRNAME);
   const applyRunwayImport = createRunwayMarkdownApply({
     workspaces: applyWorkspaces,
     match: matchRunwayImport,
@@ -3048,9 +3068,9 @@ export function registerIpc(): void {
     gate: runwayGate,
     store: openRunwayItemStore,
     backup: async () => {
-      const dir = path.join(app.getPath('userData'), RUNWAY_BACKUP_DIRNAME);
+      const dir = runwayBackupDir();
       const written = await writeRunwayBackup(openJiraRunwayStore().db, dir);
-      pruneRunwayBackups(dir, RUNWAY_BACKUP_KEEP, written);
+      pruneRunwayBackups(dir, RUNWAY_BACKUP_KEEP, [written, ...runwayClearRecovery().protectedBackups()]);
       return written;
     },
     // e2e only: hold before verification, so the dialog's frozen state can be tested.

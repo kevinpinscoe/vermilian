@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Clear Runway…** (VERM-224).
+  Clears the selected workspace's Runway after a confirmation that names the workspace and how
+  many tickets, sections and notes it removes; the confirmation offers **Export Runway
+  snapshot…**. An automatic recovery copy is written first, and **Restore cleared Runway** puts
+  that workspace's rows, order, sections and notes back exactly. Other workspaces, the Jira Desk,
+  dismissals and the tracker are not touched.
+
 - **Mac local preview** (VERM-210). `pnpm make:preview` now also builds on macOS. VERM-195 Part 1
   removed the native build and the Node headers extraction from the macOS install, which was
   the condition for allowing it. `app/scripts/mac-preview.sh` builds `origin/main` on a Mac with

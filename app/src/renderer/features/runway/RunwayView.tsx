@@ -48,6 +48,7 @@ import type { SearchScope } from '../search/api';
 import { useRunwayEdit, useRunwayItems, useRunwayTickets, type RunwayEdit } from './api';
 import { RunwayAddBox } from './RunwayAddBox';
 import { RunwayMarkdownImport } from './RunwayMarkdownImport';
+import { RunwayClearButton, RunwayRestoreNotice } from './RunwayClear';
 import { workspaceListFromQuery, type ImportWorkspaceList } from './importPreview';
 import { useWorkspaceConfig } from '../workspace-nav/api';
 import {
@@ -243,6 +244,7 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
         >
           Import from Markdown…
         </Button>
+        <RunwayClearButton workspaceId={workspaceId} workspaceName={workspaceName} items={stored} ready={items.data?.ok === true && !edit.pending} />
       </div>
 
       {importError && (
@@ -260,6 +262,8 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
           onClose={() => setImportFile(null)}
         />
       )}
+
+      {items.data?.ok && <RunwayRestoreNotice workspaceId={workspaceId} empty={stored.length === 0} />}
 
       <RunwayAddBox key={workspaceId} workspaceId={workspaceId} tracker={tracker} searchScope={searchScope} />
 
