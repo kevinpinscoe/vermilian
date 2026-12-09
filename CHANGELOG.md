@@ -103,6 +103,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Import from Markdown… is easy to find in every Runway state** (VERM-242). It was always in
+  the Runway header, but as plain text beside Refresh and Clear Runway…, so it was easy to miss.
+  It is now a bordered button, first among the header actions, and an empty Runway, or one whose
+  tickets were all removed, offers its own **Import from Markdown…** button too. Replacing a
+  Runway never needs Clear Runway first, and the Replace summary names the workspace whose Runway
+  it replaces. The import itself, its backups and Restore are unchanged.
+
 - **Closing or quitting right after typing still asks about the unsaved change** (VERM-230).
   The editor's report of a change reaches the main process asynchronously, so a close or quit
   could arrive first and go ahead without asking. When the last report says nothing is

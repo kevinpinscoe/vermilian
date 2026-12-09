@@ -669,7 +669,7 @@ function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen
         ))}
       </ol>
 
-      {replace && <ReplaceSummary plan={replace.plan} />}
+      {replace && <ReplaceSummary plan={replace.plan} workspaceName={labels.get(workspaceValue) ?? workspaces.find((w) => w.id === workspaceValue)?.name ?? null} />}
 
       {append && append.plan.absent.length > 0 && (
         <div className={styles.references} data-testid="import-not-in-file">
@@ -872,7 +872,8 @@ function ReferenceItem({ reference: r, numberOf, onTick }: { reference: PreviewR
 }
 
 /** What Replace existing Runway does to this Runway (VERM-225), shown before Apply. */
-function ReplaceSummary({ plan }: { plan: RunwayReplacePlan }) {
+/** What Replace does, naming the workspace whose Runway it replaces (VERM-242). */
+function ReplaceSummary({ plan, workspaceName }: { plan: RunwayReplacePlan; workspaceName: string | null }) {
   const showToast = useToastStore((t) => t.show);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -910,9 +911,11 @@ function ReplaceSummary({ plan }: { plan: RunwayReplacePlan }) {
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   return (
     <div className={styles.references} data-testid="import-replace-summary">
-      <h4 className={styles.referencesTitle}>Replace existing Runway</h4>
+      <h4 className={styles.referencesTitle} data-testid="import-replace-target">
+        {workspaceName ? `Replace the Runway of workspace “${workspaceName}”` : 'Replace existing Runway'}
+      </h4>
       <Text type="text2">
-        Applying makes this Runway exactly the rows above, in this order. Before it does, a recovery copy of the Runway as it is now is written,
+        Applying makes this Runway exactly the rows above, in this order. Only this workspace’s Runway changes. Before it does, a recovery copy of the Runway as it is now is written,
         and Restore is offered above the Runway afterwards. Nothing is written to the tracker, and no project is added or removed.
       </Text>
       <div className={styles.replaceLists}>

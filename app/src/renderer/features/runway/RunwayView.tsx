@@ -240,24 +240,29 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
           {workspaceName}
         </Text>
         {/* Re-reads the tickets past the one-minute cache; never writes the order (VERM-98). */}
+        {/*
+          Import from Markdown… (VERM-102, VERM-225) is always offered, in every
+          state of the Runway, and stands out from the other header actions
+          (VERM-242): Add to or Replace existing Runway is chosen in the preview.
+        */}
         <Button
           size="small"
-          kind="tertiary"
-          className={styles.refresh}
-          data-testid="runway-refresh"
-          disabled={tickets.isFetching}
-          onClick={() => void tickets.refetch()}
-        >
-          {tickets.isFetching ? 'Refreshing…' : 'Refresh'}
-        </Button>
-        <Button
-          size="small"
-          kind="tertiary"
+          kind="secondary"
+          className={styles.importAction}
           data-testid="runway-import-markdown"
           disabled={choosing || importFile !== null}
           onClick={() => void chooseImportFile()}
         >
           Import from Markdown…
+        </Button>
+        <Button
+          size="small"
+          kind="tertiary"
+          data-testid="runway-refresh"
+          disabled={tickets.isFetching}
+          onClick={() => void tickets.refetch()}
+        >
+          {tickets.isFetching ? 'Refreshing…' : 'Refresh'}
         </Button>
         <RunwayClearButton workspaceId={workspaceId} workspaceName={workspaceName} items={stored} ready={items.data?.ok === true && !edit.pending} />
       </div>
@@ -339,9 +344,24 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
       )}
 
       <div className={styles.list} data-testid="runway-list" aria-busy={edit.pending || undefined}>
-        {items.data?.ok && rows.length === 0 && (
-          <div className={styles.empty} data-testid="runway-empty">
-            <Text type="text1">This workspace’s Runway is empty.</Text>
+        {/*
+          The empty Runway's own import shortcut (VERM-242), the same action as
+          the header's. A Runway whose tickets were all removed, leaving only
+          headings or notes, offers it too.
+        */}
+        {items.data?.ok && !rows.some((r) => r.kind === 'ticket') && (
+          <div className={styles.empty} data-testid={rows.length === 0 ? 'runway-empty' : 'runway-no-tickets'}>
+            <Text type="text1">{rows.length === 0 ? 'This workspace’s Runway is empty.' : 'This workspace’s Runway has no tickets.'}</Text>
+            <Text type="text2">Add tickets above, or import a Runway from a Markdown file.</Text>
+            <Button
+              size="small"
+              kind="primary"
+              data-testid="runway-empty-import"
+              disabled={choosing || importFile !== null}
+              onClick={() => void chooseImportFile()}
+            >
+              Import from Markdown…
+            </Button>
           </div>
         )}
         {filtering && hostFilter.totalTickets > 0 && hostFilter.shownTickets === 0 && (
