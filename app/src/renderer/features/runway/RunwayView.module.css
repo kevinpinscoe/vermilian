@@ -40,6 +40,10 @@
 .empty {
   padding: 24px;
   color: var(--secondary-text-color, #676879);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
 }
 
 /* A row (VERM-87): drag handle, then the row's own content, then its
@@ -366,7 +370,8 @@
 }
 
 /* Blockers (VERM-98). */
-.refresh {
+/* The header's actions start here, at the right (VERM-242). */
+.importAction {
   margin-left: auto;
 }
 
