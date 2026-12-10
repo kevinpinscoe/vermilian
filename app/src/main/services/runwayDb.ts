@@ -26,11 +26,22 @@
 // Uses Node's built-in `node:sqlite` (verified in the packaged app on every
 // release platform by .github/workflows/sqlite-packaged-check.yml). No
 // Electron import, so it runs under vitest; callers pass the file path.
+//
+// The header, migration and verified-copy mechanics are the shared SQLite
+// store utilities (sqliteStore.ts, VERM-173); this file keeps the Runway's
+// schema, file names, error codes and messages.
 
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseIssueId, type NamespacedIssueId } from '../../shared/tracker';
+import {
+  classifyHeader,
+  inImmediateTransaction,
+  isNotADatabaseError,
+  missingTables,
+  verifyCopyAgainstLive,
+  writeVerifiedCopy,
+} from './sqliteStore';
 
 /** File name inside Vermilian's user-data directory. */
 export const RUNWAY_DB_FILENAME = 'runway-metadata.sqlite';
@@ -121,61 +132,38 @@ export class RunwayDbError extends Error {
   }
 }
 
-function pragmaInt(db: DatabaseSync, name: string): number {
-  const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, unknown> | undefined;
-  return Number(row ? Object.values(row)[0] : 0);
-}
-
-function objectCount(db: DatabaseSync): number {
-  const row = db.prepare('SELECT count(*) AS n FROM sqlite_schema').get() as { n: number };
-  return Number(row.n);
-}
-
 type HeaderState = 'empty' | 'v1' | 'current';
 
 // Checks the header of an open database: 'empty' needs the schema, 'v1'
 // needs the v2 migration, 'current' is ready. Throws when it must not be used.
 function checkHeader(db: DatabaseSync, path: string): HeaderState {
-  const appId = pragmaInt(db, 'application_id');
-  const version = pragmaInt(db, 'user_version');
-  if (appId === 0 && version === 0) {
-    if (objectCount(db) > 0) {
+  const header = classifyHeader(db, RUNWAY_APPLICATION_ID, RUNWAY_SCHEMA_VERSION);
+  switch (header.kind) {
+    case 'empty':
+      return 'empty';
+    case 'foreign':
       throw new RunwayDbError('foreign-database', `Not a Vermilian Runway database: ${path}`);
-    }
-    return 'empty';
-  }
-  if (appId !== RUNWAY_APPLICATION_ID) {
-    throw new RunwayDbError('foreign-database', `Not a Vermilian Runway database: ${path}`);
-  }
-  if (version > RUNWAY_SCHEMA_VERSION) {
-    throw new RunwayDbError(
-      'newer-schema',
-      `Runway database schema v${version} is newer than this version of Vermilian supports (v${RUNWAY_SCHEMA_VERSION}): ${path}`,
-    );
-  }
-  if (version < 1) {
-    throw new RunwayDbError('incomplete-schema', `Runway database has no schema version: ${path}`);
-  }
-  if (version === 1) {
-    const missing = RUNWAY_V1_TABLES.filter((t) => !hasTable(db, t));
-    if (missing.length > 0) {
+    case 'newer':
       throw new RunwayDbError(
-        'incomplete-schema',
-        `Runway database v1 is missing ${missing.join(', ')}: ${path}`,
+        'newer-schema',
+        `Runway database schema v${header.version} is newer than this version of Vermilian supports (v${RUNWAY_SCHEMA_VERSION}): ${path}`,
       );
+    case 'unversioned':
+      throw new RunwayDbError('incomplete-schema', `Runway database has no schema version: ${path}`);
+    case 'older': {
+      // Schema v2 has exactly one older version, v1.
+      const missing = missingTables(db, RUNWAY_V1_TABLES);
+      if (missing.length > 0) {
+        throw new RunwayDbError(
+          'incomplete-schema',
+          `Runway database v1 is missing ${missing.join(', ')}: ${path}`,
+        );
+      }
+      return 'v1';
     }
-    return 'v1';
+    case 'current':
+      return 'current';
   }
-  return 'current';
-}
-
-function hasTable(db: DatabaseSync, name: string): boolean {
-  return db.prepare(`SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?`).get(name) !== undefined;
-}
-
-function tableCount(db: DatabaseSync, table: string): number {
-  const row = db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number };
-  return Number(row.n);
 }
 
 // ─── Pre-migration copy ─────────────────────────────────────────────────────
@@ -200,53 +188,25 @@ export function preMigrationFileName(now: Date, sequence = 1): string {
  * table. Throws when it does not.
  */
 export function verifyPreMigrationCopy(copyPath: string, live: DatabaseSync): void {
-  const copy = new DatabaseSync(copyPath, { readOnly: true });
-  try {
-    const integrity = copy.prepare('PRAGMA integrity_check').get() as Record<string, unknown>;
-    if (Object.values(integrity)[0] !== 'ok') throw new Error('integrity_check failed');
-    if (pragmaInt(copy, 'application_id') !== RUNWAY_APPLICATION_ID) {
-      throw new Error('copy has the wrong application_id');
-    }
-    if (pragmaInt(copy, 'user_version') !== 1) {
-      throw new Error('copy is not schema v1');
-    }
-    for (const table of RUNWAY_V1_TABLES) {
-      const want = tableCount(live, table);
-      const got = tableCount(copy, table);
-      if (got !== want) throw new Error(`copy holds ${got} ${table} rows, the database ${want}`);
-    }
-  } finally {
-    copy.close();
-  }
+  verifyCopyAgainstLive(copyPath, live, {
+    applicationId: RUNWAY_APPLICATION_ID,
+    userVersion: 1,
+    tables: RUNWAY_V1_TABLES,
+  });
 }
 
-// Writes a consistent copy of the open v1 database with VACUUM INTO, under a
-// name nothing else holds, and verifies it. VACUUM INTO refuses an existing
-// destination, so a name taken in a race moves on to the next sequence
-// number and nothing is ever overwritten. A copy that fails verification is
-// removed. Any failure is a 'migration-backup-failed' error.
+// Writes a verified VACUUM INTO copy of the open v1 database under a name
+// nothing else holds (sqliteStore.writeVerifiedCopy: never overwrites, removes
+// a copy that fails verification). Any failure is a 'migration-backup-failed'
+// error.
 function writePreMigrationCopy(db: DatabaseSync, path: string, opts: Required<OpenRunwayDbOptions>): string {
   try {
-    mkdirSync(opts.backupDir, { recursive: true });
     const now = opts.now();
-    for (let sequence = 1; sequence <= 1000; sequence++) {
-      const copyPath = join(opts.backupDir, preMigrationFileName(now, sequence));
-      if (existsSync(copyPath)) continue;
-      try {
-        db.prepare('VACUUM INTO ?').run(copyPath);
-      } catch (err) {
-        if (existsSync(copyPath) && /exists/i.test(String(err))) continue;
-        throw err;
-      }
-      try {
-        opts.verifyBackup(copyPath, db);
-      } catch (err) {
-        rmSync(copyPath, { force: true });
-        throw err;
-      }
-      return copyPath;
-    }
-    throw new Error(`no free file name in ${opts.backupDir}`);
+    return writeVerifiedCopy(db, {
+      dir: opts.backupDir,
+      fileName: (sequence) => preMigrationFileName(now, sequence),
+      verify: opts.verifyBackup,
+    });
   } catch (err) {
     throw new RunwayDbError(
       'migration-backup-failed',
@@ -289,8 +249,7 @@ export function openRunwayDb(path: string, options: OpenRunwayDbOptions = {}): D
     if (state !== 'current') {
       // BEGIN IMMEDIATE takes the write lock, then the header is re-checked so
       // two openers cannot both create or migrate the schema.
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      inImmediateTransaction(db, () => {
         const locked = checkHeader(db, path);
         if (locked === 'empty') {
           db.exec(RUNWAY_SCHEMA_V2);
@@ -299,17 +258,13 @@ export function openRunwayDb(path: string, options: OpenRunwayDbOptions = {}): D
           db.exec(RUNWAY_SCHEMA_V2_ADDITIONS);
         }
         if (locked !== 'current') db.exec(`PRAGMA user_version = ${RUNWAY_SCHEMA_VERSION}`);
-        db.exec('COMMIT');
-      } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-      }
+      });
     }
     return db;
   } catch (err) {
     db.close();
     if (err instanceof RunwayDbError) throw err;
-    if (err instanceof Error && /not a database/i.test(err.message)) {
+    if (isNotADatabaseError(err)) {
       throw new RunwayDbError('not-a-database', `Not an SQLite database: ${path}`);
     }
     throw err;
