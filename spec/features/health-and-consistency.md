@@ -94,6 +94,9 @@ checks and post-write verification follow (VERM-183 to VERM-190).
       operation journal. There is no automatic repair and no **Fix all**.
 - [ ] The confirmation names where the change happens: *This changes only this computer's Runway
       database*, or *This writes to the shared YouTrack configuration article for workspace X*.
+      Repairs to shared configuration articles exist only on a legacy installation before ADR-0015
+      migration; after migration, workspace configuration repairs are local. Legacy archive and
+      master-plan article operations follow their own approved requirements.
 - [ ] Removing a reference never deletes or changes the tracker ticket. No repair deletes a tracker
       ticket, overwrites remote configuration, restores a backup or discards data without its own
       confirmation.
@@ -102,17 +105,33 @@ checks and post-write verification follow (VERM-183 to VERM-190).
 
 - [ ] A damaged `vermilian-state.sqlite` is preserved in `state-damaged/<UTC>/` with its `-wal` and
       `-shm` files, never deleted or recreated automatically, and reported as a finding.
-- [ ] While journal integrity cannot be established, membership changes, coordinated imports,
-      consequential configuration writes and repairs refuse to start with a clear message.
-      Reading and local Runway editing continue.
-- [ ] The tab offers three recovery choices, each confirmed: restore the newest verified backup
-      (after showing which operations it holds); salvage readable journal rows into a new
+- [ ] While the state database's or the journal's integrity cannot be established, membership
+      changes, coordinated imports, consequential configuration writes and repairs refuse to start
+      with a clear message.
+- [ ] Read-only access continues wherever the data can still be read.
+- [ ] An ordinary local Runway edit is allowed only when Vermilian can independently establish
+      that the affected workspace is unlocked and the edit cannot interfere with an unfinished
+      coordinated operation (a determination that relies on the damaged journal or lock records
+      does not count). Otherwise the edit is refused, with a message naming the damage.
+- [ ] Workspace locks are never bypassed because the journal is damaged or unavailable; an
+      unreadable lock counts as held.
+- [ ] The tab offers three recovery choices, each confirmed: restore a verified backup the user
+      selects explicitly, the newest offered first, after its preview shows which operations it
+      holds; salvage readable journal rows into a new
       database; or, after explicit confirmation that unresolved records may be lost, start a new
       database. The damaged file is kept in every case.
 - [ ] Interrupted and `unresolved` operations are listed with their classification (ADR-0014
       section 6). Nothing uncertain is replayed; repeating one is a new operation the user starts.
-- [ ] Operations from a state database restored on another computer are shown as **quarantined**,
-      exportable as a report, never replayed.
+- [ ] **Cross-computer disaster recovery** (last resort, not a workspace transfer; VERM-175,
+      VERM-259): the user explicitly selects a backup and sees a preview (source installation,
+      time, schema, workspaces, unfinished operations); its integrity, schema compatibility and
+      journal records are verified first; the destination's existing recoverable state is backed
+      up and verified before anything is replaced; protected backups are kept; source and
+      destination installations are identified by installation ID; restored workspace identities
+      are confirmed explicitly; credential references are resolved and validated against this
+      computer; timer and worklog safeguards apply; nothing is applied without confirmation.
+- [ ] Operations from another installation's backup are shown as **quarantined**, exportable as a
+      report, never replayed.
 
 ### Testing
 

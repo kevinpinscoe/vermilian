@@ -3,8 +3,9 @@
 Date: 2026-12-10
 Status: Accepted (decisions approved 2026-12-04,
 [VERM-171](https://youtrack.kevininscoe.com/issue/VERM-171); amended by
-[ADR-0015](0015-machine-local-workspaces.md), 2026-12-10). Kevin approves this wording when he
-merges it ([VERM-172](https://youtrack.kevininscoe.com/issue/VERM-172)).
+[ADR-0015](0015-machine-local-workspaces.md), 2026-12-10; this wording accepted by Kevin on
+2026-12-10 with the corrections applied in
+[VERM-172](https://youtrack.kevininscoe.com/issue/VERM-172)).
 
 Related: [ADR-0011](0011-workspace-isolation-and-tracker-providers.md) §7 (portable snapshots,
 clarified below), [ADR-0012](0012-workspace-runways.md) (Runway storage),
@@ -13,9 +14,17 @@ clarified below), [ADR-0012](0012-workspace-runways.md) (Runway storage),
 stores workspace configuration in the state database defined here). Specification:
 [Health and Consistency](../../spec/features/health-and-consistency.md).
 
-**Nothing in this ADR is implemented yet** apart from what already exists (the Runway database,
-its snapshots and its backups). The state database, its backups and the operation journal are
-delivered by VERM-173 to VERM-176 and VERM-244, and the diagnostics by VERM-177 onwards.
+**What exists today and what is planned:**
+
+| Implemented (v1.x) | Planned |
+| --- | --- |
+| `runway-metadata.sqlite`, its header checks, migrations, snapshot export and import, and `runway-backups/` | `vermilian-state.sqlite`, its backups, damage preservation and recovery (VERM-173, VERM-175) |
+| Workspace configuration in shared YouTrack articles (ADR-0011, VERM-53) | One process per data directory (VERM-174) |
+| | The operation journal (VERM-176, VERM-244) and the diagnostics (VERM-177 onwards) |
+| | Machine-local workspace configuration, Runway schema 3 and the v2.0.0 rules (ADR-0015) |
+
+The policy in section 1 applies now. Everything else in this ADR describes planned behaviour
+unless it names an existing file.
 
 ## Context
 
@@ -87,12 +96,32 @@ The policy keeps four things apart:
    restore this installation; they are not an exchange format.
 
 **Moving completed files between computers.** A finished snapshot or workspace export is moved by
-any means and imported through the application, which validates and previews it. A verified backup
-may be copied to another computer only to recover that computer by hand, following the RUNBOOK
-(*Local storage policy and the state database*). A state database restored on a different computer
-is detected by the installation ID stored in it, and **every unfinished operation it holds becomes
-`quarantined`**: shown and exportable as a report, never replayed, until Kevin explicitly
-reconciles it.
+any means and imported through the application, which validates and previews it. That is the only
+routine way to move Runway data or workspace configuration.
+
+**Cross-computer disaster recovery (approved 2026-12-10, last resort).** Restoring a verified state
+database backup taken on another computer is a disaster-recovery mechanism, for example after a
+disk loss with no host backup. It is **not** a workspace transfer mechanism. It is done only through
+the planned recovery interface (VERM-175 builds and tests it; VERM-259 covers restores of the
+machine-local workspace store), which must:
+
+1. let the user **explicitly select** the backup to restore and **preview** it (source
+   installation, time, schema, workspaces, unfinished operations); the choice never depends on file
+   names, file times or which backup is newest;
+2. **verify** the backup's integrity, schema compatibility, and journal records and checksums
+   before offering it; a backup that fails is never restored;
+3. take and verify a backup of the destination's existing recoverable state first, and keep it;
+4. preserve every protected backup (section 7); nothing is deleted to make room;
+5. reliably identify the **source and destination installations** by their installation IDs;
+6. mark **every unfinished operation from another installation `quarantined`**: shown and
+   exportable as a report, never replayed, until Kevin explicitly reconciles it;
+7. require explicit confirmation of the **restored workspace identities** before any is used;
+8. **resolve and validate every credential reference against the destination computer**, never
+   trusting the source computer's resolution;
+9. keep the existing timer and historical worklog reconciliation safeguards (ADR-0015 D10): the
+   restore is refused while held or uncertain worklogs exist, worklogs submitted since the backup
+   was taken are listed for confirmation, and a restore never reverses a submitted worklog;
+10. apply nothing until the user confirms the previewed restoration.
 
 ### 3. Runway snapshots are unchanged
 
@@ -109,8 +138,11 @@ neither prohibits nor deprecates it, and changes nothing in its contract:
   storage), which export never reads;
 - snapshot import touches only the Runway database. It never replays a remote operation.
 
-ADR-0012 schema 3 (introduced by ADR-0015) changes the Runway schema itself; this section only
-says that the state database does not.
+The functional contract above is preserved. **Planned compatibility change:** ADR-0015 moves the
+Runway database to schema 3 (its step-marker table, VERM-244), so from v2.0.0 a snapshot is a
+schema 3 file. A v1.x build refuses it with its existing newer-schema error and does not change it.
+ADR-0015 and its children define the schema 3 change and its snapshot compatibility rules; the
+state database itself never changes the Runway schema.
 
 **Clarification of ADR-0011 §7.** ADR-0011 §7 says "a snapshot is always the whole database".
 With a second database, this reads **"a snapshot is always the whole Runway database"**
@@ -165,12 +197,20 @@ remote write and kept until every write is confirmed.
 - **Damage.** If the header, `quick_check` or the journal tables fail on open, the database is
   closed, copied with its `-wal` and `-shm` files to `state-damaged/<UTC>/`, and kept. It is never
   deleted, recreated or overwritten automatically.
-- **Fail closed.** While journal integrity cannot be established, every operation that needs the
-  journal refuses to start with a clear message: membership changes, coordinated imports,
-  consequential configuration writes and repairs. Reading and local Runway editing continue, and
-  the diagnostics still report the damage.
-- **Recovery is Kevin's decision**, each choice confirmed: restore the newest verified backup after
-  showing which operations it holds; salvage readable journal rows into a new database, keeping
+- **Fail closed.** While the state database's or the journal's integrity cannot be established:
+  - every operation that needs the journal refuses to start with a clear message: membership
+    changes, coordinated imports, consequential configuration writes and repairs;
+  - read-only access continues wherever the data can still be read, and the diagnostics report the
+    damage;
+  - an ordinary local Runway edit is permitted **only** when Vermilian can independently establish
+    that the affected workspace is not locked and that the edit cannot interfere with an unfinished
+    coordinated operation. A determination that would rely on the damaged or unavailable journal
+    or lock records is not independent. **If it cannot be made reliably, the edit is refused**;
+  - **workspace locks are never bypassed** because the journal is damaged or unavailable. An
+    unreadable lock counts as held.
+- **Recovery is Kevin's decision**, each choice confirmed: restore a verified backup that the user
+  selects explicitly (the newest is offered first), after its preview shows which operations it
+  holds; salvage readable journal rows into a new database, keeping
   the damaged file; or, after he confirms that unresolved records may be lost, start a new
   database, still keeping the damaged file.
 - **Interrupted operations.** At startup, `pending`, `applying` and `applied-unverified` operations
@@ -211,9 +251,11 @@ time logging, operations with secondary effects) the confirmation warns that a r
 the effect. VERM-176 records, per operation kind, whether it is idempotent and how its effect is
 recognized.
 
-Guarantees: the recovery point for consequential operations' **intent is zero**; for outcomes it is
-the last boundary backup, after which outcomes are classified, not proven; for diagnostic data it is
-the last backup of any kind, the rest being rebuilt by running the checks.
+Guarantees: the recovery point for consequential operations' **intent is zero, provided the
+verified pre-operation boundary backup remains recoverable** (it does not survive, for example, a
+disk failure that also destroys the backups); for outcomes it is the last boundary backup, after
+which outcomes are classified, not proven; for diagnostic data it is the last backup of any kind,
+the rest being rebuilt by running the checks.
 
 ### 7. Retention (approved 2026-12-04)
 
@@ -245,6 +287,10 @@ frees space or resolves the operations.
   longer reports it. A cancelled, failed or partial run resolves nothing.
 - Repairs are separate. Each is authorized individually, revalidated just before it runs and
   recorded in the journal. There is no automatic repair and no *Fix all*.
+- **Where a repair writes.** A repair that writes a shared workspace configuration article applies
+  only to a legacy installation before ADR-0015 migration. After migration, workspace configuration
+  repairs are local to the state database. Operations on the legacy archive and the master-plan
+  article stay governed by their own approved requirements (ADR-0015).
 
 ### 9. Fingerprints are kept separate
 
@@ -286,6 +332,8 @@ under ADR-0015, it keeps using the shared configuration articles exactly as v1.x
   interface in **Settings ▸ Health and Consistency**.
 - Everything here is local to one computer. It is not distributed locking and does not make remote
   writes atomic; races from unconditional YouTrack writes remain.
+- While the state database is damaged, some ordinary Runway edits are refused (section 5). This is
+  deliberate: a lock is never bypassed.
 - Remaining failure scenarios: a disk failure that destroys the live database and every backup
   (only the host backup helps); a crash after a remote call but before its outcome is committed
   (recovered as `applied-unverified`); concurrent remote edits; unobservable effects; storage that

@@ -17,7 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fail-closed behaviour; uncertain operations are classified, never replayed. The Runway snapshot
   contract is unchanged ("the whole Runway database"). Amended by ADR-0015. New specification
   `spec/features/health-and-consistency.md`, a Settings tab entry, a storage-policy cross-reference
-  in the Runway specification, and a RUNBOOK section. Documentation only: nothing is implemented yet.
+  in the Runway specification, and a RUNBOOK section. While the state database or journal cannot be
+  verified, Runway edits are allowed only when the workspace is independently shown to be unlocked,
+  and locks are never bypassed. Restoring another computer's state backup is last-resort disaster
+  recovery through an explicit-selection, previewed and verified restore. The RUNBOOK's
+  `workspace-storage.json` deletion is limited to positively identified legacy installations.
+  Documentation only: nothing is implemented yet.
 - **ADR-0015: machine-local workspaces, the plan for v2.0.0** (VERM-243, VERM-234). Workspace
   configuration will move from shared YouTrack articles to machine-local storage and travel between
   computers only by explicit export and import, with a one-time, previewed migration per computer,
