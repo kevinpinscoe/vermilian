@@ -1,0 +1,316 @@
+# ADR-0014: Local storage policy and the state database
+
+Date: 2026-12-10
+Status: Accepted (decisions approved 2026-12-04,
+[VERM-171](https://youtrack.kevininscoe.com/issue/VERM-171); amended by
+[ADR-0015](0015-machine-local-workspaces.md), 2026-12-10). Kevin approves this wording when he
+merges it ([VERM-172](https://youtrack.kevininscoe.com/issue/VERM-172)).
+
+Related: [ADR-0011](0011-workspace-isolation-and-tracker-providers.md) §7 (portable snapshots,
+clarified below), [ADR-0012](0012-workspace-runways.md) (Runway storage),
+[ADR-0013](0013-non-exclusive-project-membership.md) (referenced, not amended),
+[ADR-0015](0015-machine-local-workspaces.md) (machine-local workspaces, which amends this policy and
+stores workspace configuration in the state database defined here). Specification:
+[Health and Consistency](../../spec/features/health-and-consistency.md).
+
+**Nothing in this ADR is implemented yet** apart from what already exists (the Runway database,
+its snapshots and its backups). The state database, its backups and the operation journal are
+delivered by VERM-173 to VERM-176 and VERM-244, and the diagnostics by VERM-177 onwards.
+
+## Context
+
+Vermilian keeps one local SQLite database today, `runway-metadata.sqlite` in the application data
+directory (`app.getPath('userData')`). It is opened with Node's built-in `node:sqlite`, checked by
+header (`application_id` `VRML`, `user_version`), migrated under `BEGIN IMMEDIATE` after a
+verified `VACUUM INTO` copy, exported as a portable snapshot with the online `backup()` API, and
+imported only after validation, preview and a verified pre-import backup.
+
+Three pieces of planned work need durable local records that do not belong in that database:
+
+- the **Health and Consistency** diagnostics (VERM-171), which record findings, runs and
+  verification history;
+- **coordinated operations** that change local or remote state in several steps (project
+  membership, coordinated imports, consequential configuration writes, repairs, and ADR-0015's
+  migration, workspace import and deletion), which need a journal that says what was intended and
+  what is known to have happened;
+- ADR-0015's **machine-local workspace configuration**.
+
+Adding tables to the Runway database would raise its `user_version`, so every older Vermilian
+would refuse the Runway database, and snapshot import (which requires the snapshot's schema to be
+identical to this version's) would break.
+
+At the same time, Kevin runs Vermilian on Fedora and macOS. Sharing a live data directory between
+them, or syncing live database files with a file-sync tool, would corrupt SQLite databases and
+let two computers act on one journal.
+
+## Options considered
+
+| Option | Pros | Cons |
+| --- | --- | --- |
+| New tables in `runway-metadata.sqlite` | One file to back up | Raises the Runway schema; older builds refuse it; snapshot import breaks; health and journal data would travel inside snapshots |
+| **Separate `vermilian-state.sqlite` on shared SQLite utilities** | Runway schema and snapshot contract unchanged; journal never exported; one set of header, migration, backup and integrity code | A second database to back up and protect |
+| A separate append-only intent file beside the database | Survives some database damage | A second journal with its own format, recovery code and failure modes |
+| Shared data directory or file-level sync between computers | No export or import needed | Corrupts live SQLite files and journals; no safe locking between computers |
+
+## Decision
+
+### 1. Each installation owns its local data
+
+- Each installation owns its application data directory and every SQLite database in it. Nothing in
+  them is shared with another computer at the file level.
+- Running Vermilian on Fedora and macOS at the same time stays supported. Each has its own data
+  directory.
+- **Not supported:** two processes or two computers using the same live data directory, including
+  over NFS, Samba or another shared filesystem.
+- **Live SQLite databases and active operation journals are never synchronized** by Syncthing,
+  cloud-drive sync, bidirectional rsync or any equivalent file-level mechanism.
+- "Shared operation journal" means **shared between the components of one installation**. It never
+  means a database file shared between computers.
+- **Workspace configuration moves between computers only by explicit export and import; tracker
+  data is reached through the tracker APIs** (amended by ADR-0015 D11; see *Amendment* below).
+  Runway data moves between computers by snapshot export and import (section 3).
+- Copying or synchronizing **completed** files is allowed: finished snapshot exports, finished
+  workspace exports, and verified, closed database backups written by the online backup API. A
+  live database file, or a copy of one taken while it is open, is not such a file.
+
+### 2. Four separate things
+
+The policy keeps four things apart:
+
+1. **Independent local application data directories**, one per installation (section 1).
+2. **Remote data reached through the tracker APIs.** Tickets, fields, worklogs and the master-plan
+   article stay in YouTrack and Jira. Until a computer migrates under ADR-0015, its workspace
+   configuration also stays in the shared configuration articles, under ADR-0011 and ADR-0013.
+3. **Portable, application-controlled exports**: the Runway snapshot (unchanged), and ADR-0015's
+   workspace export.
+4. **Installation-specific recovery backups**: `runway-backups/` and `state-backups/`. They
+   restore this installation; they are not an exchange format.
+
+**Moving completed files between computers.** A finished snapshot or workspace export is moved by
+any means and imported through the application, which validates and previews it. A verified backup
+may be copied to another computer only to recover that computer by hand, following the RUNBOOK
+(*Local storage policy and the state database*). A state database restored on a different computer
+is detected by the installation ID stored in it, and **every unfinished operation it holds becomes
+`quarantined`**: shown and exportable as a report, never replayed, until Kevin explicitly
+reconciles it.
+
+### 3. Runway snapshots are unchanged
+
+The Runway snapshot export and import between computers remains a supported feature. This policy
+neither prohibits nor deprecates it, and changes nothing in its contract:
+
+- formats, compatibility, validation and preview are unchanged: versions 1 and 2 accepted, the
+  identical-schema check, the exporting computer and time, and the newer-local-changes warning;
+- the snapshot covers `runway_entry`, `dismissal` and `runway_item`;
+- import safeguards are unchanged: private copy, validation, preview, confirmation, verified
+  pre-import backup, single-transaction replace;
+- a snapshot never contains health records, verification history, operation journals, workspace
+  configuration or credentials, because those live in `vermilian-state.sqlite` (or in credential
+  storage), which export never reads;
+- snapshot import touches only the Runway database. It never replays a remote operation.
+
+ADR-0012 schema 3 (introduced by ADR-0015) changes the Runway schema itself; this section only
+says that the state database does not.
+
+**Clarification of ADR-0011 §7.** ADR-0011 §7 says "a snapshot is always the whole database".
+With a second database, this reads **"a snapshot is always the whole Runway database"**
+(`runway-metadata.sqlite`). This is a wording clarification only, recorded here rather than by
+editing ADR-0011; the contract is unchanged.
+
+### 4. The state database: `vermilian-state.sqlite`
+
+A separate database, `userData/vermilian-state.sqlite`, beside the Runway database. It uses SQLite
+utilities shared with the Runway database (header, migration, verified backup, integrity checks and
+preservation; VERM-173), so the Runway database's own behaviour is unchanged.
+
+It holds two kinds of data:
+
+| | Diagnostic data | Durable operation records |
+| --- | --- | --- |
+| Tables | `run`, `finding`, `verification` | `operation`, `operation_step`, `operation_event` (the operation journal) |
+| Rebuildable? | Yes, by running the checks again | **No.** They record intended changes that may still be unresolved. |
+| Backup | Covered by the database backup, not relied on | **Required**, verified |
+| On damage | Preserved with the database; may be rebuilt after Kevin's recovery decision | Preserved; affected operations fail closed; recovery needs Kevin's decision |
+
+ADR-0015 adds the machine-local workspace configuration to this database, protected by the same
+backups. Its schema is defined there.
+
+**One journal.** There is one operation journal per installation, used by membership changes,
+coordinated imports, consequential configuration writes, repairs and ADR-0015's coordinated local
+operations (VERM-176, VERM-244). No component builds its own.
+
+Each operation records a unique ID, kind, owning component, workspace and tracker context, a
+redacted intent payload with no credential, and the base state it was made from. Its status is one
+of `pending`, `applying`, `applied-unverified`, `completed`, `state-verified`, `failed`,
+`unresolved` (with a reason: `original-state`, `conflict`, `unavailable` or `unobservable`) or
+`quarantined`. Every transition is recorded with a timestamp. The intent is durable before any
+remote write and kept until every write is confirmed.
+
+### 5. Journal protection
+
+- **Durability.** The state database runs in WAL mode with `synchronous=FULL`. Each operation and
+  step row carries a SHA-256 checksum of its own canonical fields; a copy whose rows fail it is
+  treated as damaged.
+- **Migrations** follow the Runway pattern: a verified `VACUUM INTO` copy first, the migration under
+  `BEGIN IMMEDIATE`, and a newer or incomplete schema refused.
+- **Verified backups** are written with the online `backup()` API to a temporary file in
+  `userData/state-backups/`, and **count only once durably published**: `integrity_check` passes,
+  the journal row counts match and the rows and checksums read back, the file is synced, atomically
+  renamed to its final name, and the parent directory is synced where the platform supports it.
+  An integrity check alone is never taken as proof that a backup survives power loss. On Windows
+  the parent directory cannot be synced, and the approved VERM-169 wording applies.
+- **When backups are taken:** before every migration, daily at the first startup of the day, before
+  any journal recovery action, and as **boundary backups** around consequential operations
+  (section 6).
+- **Damage.** If the header, `quick_check` or the journal tables fail on open, the database is
+  closed, copied with its `-wal` and `-shm` files to `state-damaged/<UTC>/`, and kept. It is never
+  deleted, recreated or overwritten automatically.
+- **Fail closed.** While journal integrity cannot be established, every operation that needs the
+  journal refuses to start with a clear message: membership changes, coordinated imports,
+  consequential configuration writes and repairs. Reading and local Runway editing continue, and
+  the diagnostics still report the damage.
+- **Recovery is Kevin's decision**, each choice confirmed: restore the newest verified backup after
+  showing which operations it holds; salvage readable journal rows into a new database, keeping
+  the damaged file; or, after he confirms that unresolved records may be lost, start a new
+  database, still keeping the damaged file.
+- **Interrupted operations.** At startup, `pending`, `applying` and `applied-unverified` operations
+  are listed. The owning component re-reads the remote state and either confirms completion
+  idempotently or marks the operation `unresolved` for Kevin. Nothing is replayed blindly.
+
+### 6. Recovery between daily backups
+
+- **Before the first remote write** of a consequential operation, its full intent (every planned
+  step, the base state and the intended change) is committed, then a boundary backup is written and
+  durably published. **If that backup cannot be created and verified, the operation does not
+  start**; nothing has touched the tracker.
+- Each remote step's outcome is committed as soon as it is known.
+- **After the last remote step**, a second boundary backup records the final outcome. If it fails,
+  the outcome is still committed in the live database, a finding is raised and the next backup
+  retries. No remote change is undone.
+- Long operations also take a boundary backup every **25 steps or 60 seconds**, whichever comes
+  first (the approved initial interval; VERM-176 tunes it from measurements and records the
+  result).
+- Diagnostics, reading and Runway editing take no boundary backups.
+
+**Observing remote state is not observing execution history.** After a restore, an operation whose
+outcome is not recorded becomes `applied-unverified`, and reconciliation classifies it:
+
+| Observation | Classification |
+| --- | --- |
+| Matches the intended state | `state-verified`: the desired state is present; this does **not** prove this operation executed it |
+| Matches the starting state | `unresolved` (`original-state`): never `failed`, and never authorizes a repeat |
+| Matches neither | `unresolved` (`conflict`) |
+| Remote state unavailable | `unresolved` (`unavailable`) |
+| Effects cannot be reliably observed | `unresolved` (`unobservable`) |
+
+Only a tracker response recorded by this operation establishes `completed`, and `failed` is used
+only when such a recorded response showed the write was rejected. **An operation whose outcome is
+uncertain is never replayed automatically.** Repeating one is a new operation that Kevin starts
+after reviewing the classification; for non-idempotent kinds (creation, appends such as comments,
+time logging, operations with secondary effects) the confirmation warns that a repeat may duplicate
+the effect. VERM-176 records, per operation kind, whether it is idempotent and how its effect is
+recognized.
+
+Guarantees: the recovery point for consequential operations' **intent is zero**; for outcomes it is
+the last boundary backup, after which outcomes are classified, not proven; for diagnostic data it is
+the last backup of any kind, the rest being rebuilt by running the checks.
+
+### 7. Retention (approved 2026-12-04)
+
+| What | Kept |
+| --- | --- |
+| Daily backups, including boundary backups | 14 days |
+| Pre-migration backups | 90 days |
+| Pre-recovery backups | 90 days |
+| A backup holding the newest recoverable copy of an unfinished operation | **Never removed automatically**, whatever its age |
+| `completed` operations | 90 days, then compacted to a summary row |
+| `failed`, `unresolved` and `quarantined` operations | Until explicitly resolved, or until Kevin authorizes removal |
+| Damaged-database evidence (`state-damaged/<UTC>/`) | Until Kevin explicitly authorizes removal |
+
+Disk use is therefore **not strictly bounded** by the 14-day window. The local checks (VERM-178)
+report backup storage used, free space, the number and age of retained backups, which are
+protected, and backup failures. Protected backups are never deleted to reclaim space: when space
+runs out, the pre-operation backup fails and consequential operations refuse to start until Kevin
+frees space or resolves the operations.
+
+### 8. Read-only diagnostic contract
+
+- A check never modifies application data, Runway contents, configuration files, credentials, the
+  operation journal or remote tracker objects. Checks open SQLite read-only and reach trackers with
+  GET requests only, within a per-connection budget (at most 4 concurrent requests, 50-ticket
+  batches, Jira 429 back-off honoured).
+- The diagnostic framework itself may write only its own findings, verification records and run
+  metadata (`run`, `finding`, `verification`).
+- A finding is resolved only by a **complete** run of the same check over the same scope that no
+  longer reports it. A cancelled, failed or partial run resolves nothing.
+- Repairs are separate. Each is authorized individually, revalidated just before it runs and
+  recorded in the journal. There is no automatic repair and no *Fix all*.
+
+### 9. Fingerprints are kept separate
+
+| Value | Made from | Used for |
+| --- | --- | --- |
+| Identity fingerprint | normalized server URL, article ID, project, title, format version | pre-write identity check; detects a renamed, moved or substituted article |
+| Content fingerprint | SHA-256 of the normalized content only | the intended-write record and post-write comparison |
+| Observation metadata | tracker `updated` time, `updatedBy` where available, time observed | context in findings; never part of a fingerprint |
+
+After ADR-0015 migration, the configuration-article checks shrink to the master-plan article and
+the legacy archive; the fingerprints apply to those.
+
+### 10. One process per data directory
+
+`app.requestSingleInstanceLock()` is taken **after** the data directory is chosen (including
+`--user-data-dir`), so a second launch on the same directory exits and focuses the first, while
+separate data directories (isolated e2e profiles, two-instance tests) keep working (VERM-174). It
+lands before any consequential operation uses the journal. It is **not** a lock between computers.
+
+### Amendment by ADR-0015 (2026-12-10)
+
+As approved, the VERM-171 proposal said: "cross-computer sharing continues through the tracker APIs
+(configuration articles, membership records) and through explicit application-level transfer
+(snapshot export and import)". ADR-0015 D11 replaces the first half with: **"workspace
+configuration moves between computers only by explicit export and import; tracker data is reached
+through the tracker APIs"**. Section 1 above carries the amended text. Until a computer migrates
+under ADR-0015, it keeps using the shared configuration articles exactly as v1.x does.
+
+## Consequences
+
+- The Runway schema and the snapshot contract are untouched by the state database; a regression
+  test (VERM-181) fails the build on any accidental change.
+- One journal, one set of SQLite utilities, one backup and recovery path for every coordinated
+  operation and for the machine-local workspace store.
+- Consequential operations cost two to four boundary backups each. They are user-initiated and
+  infrequent; VERM-175 measures a synthetic 50 MB database, and a 95th percentile over 500 ms goes
+  to Kevin before VERM-176 relies on it.
+- A second durable store must be maintained: backups, retention, damage preservation and a recovery
+  interface in **Settings ▸ Health and Consistency**.
+- Everything here is local to one computer. It is not distributed locking and does not make remote
+  writes atomic; races from unconditional YouTrack writes remain.
+- Remaining failure scenarios: a disk failure that destroys the live database and every backup
+  (only the host backup helps); a crash after a remote call but before its outcome is committed
+  (recovered as `applied-unverified`); concurrent remote edits; unobservable effects; storage that
+  acknowledges a sync it did not perform; logical damage `integrity_check` misses outside the
+  checksummed journal rows; and a user who deletes or file-syncs the data directory against this
+  policy. The installation ID detects a database moved between computers; it cannot prevent sync
+  damage.
+- Single-instance enforcement changes behaviour for anyone who runs two copies on one profile today
+  (approved as Decision D).
+
+## Decisions recorded
+
+Approved by Kevin on 2026-12-04 (VERM-171, proposal
+`vermilian/health-and-consistency-proposal-20261204.md`, revisions 1–4):
+
+| | Decision |
+| --- | --- |
+| A | Separate `userData/vermilian-state.sqlite`, on SQLite utilities shared with the Runway database |
+| B | One local operation journal, in that database |
+| C | A First Usable Milestone with its own packaged acceptance and release-readiness gates |
+| D | One Vermilian process per application data directory, enforced |
+| E | Lightweight automatic checks and event-driven verification; comprehensive scans and bulk remote verification by hand only; no polling; no automatic repair |
+| F | Children filed for the approved breakdown |
+| G | Retention as in section 7 |
+| H | Boundary backups kept 14 days; a backup holding the newest copy of an unfinished operation kept indefinitely |
+| I | Initial boundary interval 25 steps or 60 seconds, tuned in VERM-176 |
+| J | VERM-175 runs the 50 MB performance test; p95 over 500 ms goes to Kevin |
+| K | Reconciliation classifications as in section 6; boundary backups durably published; backup storage diagnostics in VERM-178 |

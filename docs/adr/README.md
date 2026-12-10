@@ -19,7 +19,7 @@ ADRs capture significant design decisions, their context, and their consequences
 | [0011](0011-workspace-isolation-and-tracker-providers.md) | Workspaces as the isolation boundary, with per-workspace tracker and AI account | Proposed; superseded in part by 0015 |
 | [0012](0012-workspace-runways.md) | Workspace Runways — a numbered ticket order per workspace | Accepted; amended by 0015 |
 | [0013](0013-non-exclusive-project-membership.md) | Non-exclusive project membership | Proposed; superseded in part by 0015 |
-| 0014 | Local storage policy (reserved; written under VERM-172 with the amendment recorded in 0015) | — |
+| [0014](0014-local-storage-policy.md) | Local storage policy and the state database | Accepted; amended by 0015 |
 | [0015](0015-machine-local-workspaces.md) | Machine-local workspaces (Vermilian v2.0.0) | Accepted |
 
 ## Process

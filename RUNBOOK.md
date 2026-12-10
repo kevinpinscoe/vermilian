@@ -623,6 +623,89 @@ until one is renamed on the server.
 
 ---
 
+## Local storage policy and the state database (ADR-0014)
+
+[ADR-0014](docs/adr/0014-local-storage-policy.md) is the policy for everything Vermilian keeps on
+disk. **The rules apply now**; the state database, its backups and the recovery choices below are
+**planned, not yet available** (VERM-173 to VERM-176).
+
+### The rules
+
+- **Each computer has its own data directory** (**Settings → Advanced → Open config folder**).
+  Fedora and macOS can run Vermilian at the same time, each on its own directory.
+- **Never share a live data directory** between two processes or two computers, including over NFS,
+  Samba or any shared filesystem.
+- **Never sync live databases** (`runway-metadata.sqlite`, `vermilian-state.sqlite`, their `-wal` and
+  `-shm` files) with Syncthing, a cloud drive, bidirectional rsync or anything similar. Exclude the
+  data directory from any such tool.
+- **Finished files may be copied** by any means: a snapshot or workspace export, and a verified
+  backup from `runway-backups/` or `state-backups/` once it has its final name. A copy of a database
+  taken while Vermilian is running is not a finished file.
+- Only **one Vermilian process** runs per data directory (enforced by VERM-174). That is not a lock
+  between computers.
+
+### Moving data between computers
+
+| What | How |
+| --- | --- |
+| Runway | **Export Runway snapshot…** on one computer, **Import Runway snapshot…** on the other ([Exporting a snapshot](#exporting-a-snapshot-verm-50), [Importing a snapshot](#importing-a-snapshot-verm-51)). Unchanged by ADR-0014. |
+| Workspace configuration | Today: the shared configuration articles ([Per-workspace configuration storage](#per-workspace-configuration-storage-verm-53)). After ADR-0015 migration: **Export workspace…** and **Import workspace…** only. |
+| Tracker data | Stays in YouTrack and Jira; each computer reads it through the APIs. |
+| The state database | **Never moved for normal use.** It holds this computer's diagnostics and operation journal. |
+
+**Recovering one computer from another computer's backup** (last resort, for example after a disk
+loss with no host backup): quit Vermilian on the target computer; copy the newest verified file from
+the other computer's `state-backups/` to the target's `state-backups/`, and move any newer file
+already there into a folder outside it (never delete it); start Vermilian and choose **Restore** in
+**Settings ▸ Health and Consistency**. Vermilian sees the other computer's
+installation ID and marks every unfinished operation in that backup **quarantined**: listed and
+exportable as a report, never replayed. Reconcile each one against the tracker by hand before
+starting any new operation that touches the same objects.
+
+### State database backups (planned)
+
+`vermilian-state.sqlite` holds this computer's Health and Consistency findings and the **operation
+journal** (what Vermilian intended to change, and what it knows happened). The journal cannot be
+rebuilt, so it is backed up to `state-backups/`:
+
+| Backup | When | Kept |
+| --- | --- | --- |
+| Daily | First startup of the day | 14 days |
+| Boundary | Before the first and after the last remote write of a consequential operation, and every 25 steps or 60 s during a long one | 14 days |
+| Pre-migration | Before each schema migration | 90 days |
+| Pre-recovery | Before any journal recovery action | 90 days |
+
+A backup counts only after it passes `integrity_check`, its journal rows and checksums read back, it
+is synced, and it is renamed into place. **A backup holding the newest copy of an unfinished
+operation is never removed automatically**, whatever its age, so disk use can grow. **Settings ▸
+Health and Consistency** reports backup storage used, free space and which backups are protected.
+If space runs out, consequential operations refuse to start (nothing is written to a tracker) until
+you free space or resolve the unfinished operations. Never delete protected backups by hand to make
+room.
+
+### Damaged state database (planned)
+
+**Symptoms:** a Health and Consistency finding that the state database is damaged; membership
+changes, coordinated imports, consequential configuration writes and repairs refuse to start with a
+message saying the journal cannot be verified. Reading and Runway editing still work.
+
+Vermilian has already closed the damaged file and copied it, with its `-wal` and `-shm` files, to
+`state-damaged/<UTC>/`. It never deletes or recreates it. In **Settings ▸ Health and Consistency**,
+choose one (each is confirmed, and the damaged copy is kept in every case):
+
+1. **Restore the newest verified backup.** The dialog lists the operations it holds first.
+   Operations whose outcome is not recorded come back as *applied, unverified* and are reconciled
+   against the tracker: *state verified*, or *unresolved* with a reason (*original state*,
+   *conflict*, *unavailable*, *unobservable*). Seeing the original state does **not** prove the
+   change never ran, so nothing is retried automatically; repeating one is a new operation you start
+   after reviewing it.
+2. **Salvage** readable journal rows into a new database.
+3. **Start a new database**, only after confirming that unresolved records may be lost.
+
+**Verify:** the finding is resolved by the next complete **Quick** run, and an operation that needs
+the journal starts again. Keep `state-damaged/` until you decide to remove it; nothing removes it
+automatically.
+
 ## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
 
 **No released version has this.** [ADR-0015](docs/adr/0015-machine-local-workspaces.md) is accepted

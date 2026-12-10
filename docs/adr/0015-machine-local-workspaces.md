@@ -6,7 +6,7 @@ Status: Accepted (2026-12-10, [VERM-234](https://youtrack.kevininscoe.com/issue/
 Supersedes in part: [ADR-0011](0011-workspace-isolation-and-tracker-providers.md) and
 [ADR-0013](0013-non-exclusive-project-membership.md). Amends
 [ADR-0012](0012-workspace-runways.md) (Runway schema 3). Records the approved amendment to
-ADR-0014 (local storage policy, written under VERM-172). Target release: **Vermilian v2.0.0**.
+[ADR-0014](0014-local-storage-policy.md) (local storage policy). Target release: **Vermilian v2.0.0**.
 
 **Nothing in this ADR is implemented yet.** It is delivered by the children of VERM-234 in the
 order given in *Implementation roadmap* below. Until a computer migrates, it keeps working exactly
@@ -251,8 +251,8 @@ backup first.
 The workspace store and the operation journal share `vermilian-state.sqlite`. **Approved amendment
 to ADR-0014:** "cross-computer sharing continues through the tracker APIs (configuration articles,
 membership records)" becomes "**workspace configuration moves between computers only by explicit
-export and import; tracker data is reached through the tracker APIs**". ADR-0014 does not exist yet;
-VERM-172 writes it with this text. Health checks are retargeted: configuration-article checks
+export and import; tracker data is reached through the tracker APIs**". [ADR-0014](0014-local-storage-policy.md)
+(VERM-172) carries this text. Health checks are retargeted: configuration-article checks
 shrink to the master-plan article and the legacy archive, and membership checks become local-store
 and coordinated-operation checks.
 
