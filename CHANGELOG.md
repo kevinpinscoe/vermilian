@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **ADR-0015: machine-local workspaces, the plan for v2.0.0** (VERM-243, VERM-234). Workspace
+  configuration will move from shared YouTrack articles to machine-local storage and travel between
+  computers only by explicit export and import, with a one-time, previewed migration per computer,
+  recoverable multi-store operations, credential and tracker isolation, and rollback safeguards
+  before the first migration. ADR-0011 and ADR-0013 are marked superseded in part, ADR-0012 amended;
+  the RUNBOOK, requirements and specifications note the planned behaviour. Documentation only:
+  nothing is implemented yet. The next major version is **v2.0.0**; personal previews are numbered
+  `2.0.0-preview.N`.
 - **Affected host filter on the Runway** (VERM-228). A YouTrack workspace's Runway has a
   searchable multi-select filter: *All hosts*, *No affected host* and the hosts the pinned
   Affected host field offers on the projects, read from the tracker rather than a fixed list and

@@ -18,6 +18,11 @@ Vermilian also features a fully functional Kanban board for quick task review.
 
 ## Status
 
+**Next major version: v2.0.0 (in development).** Workspaces become machine-local and move between
+computers only by explicit export and import; each computer migrates once, under a preview
+([ADR-0015](docs/adr/0015-machine-local-workspaces.md)). Personal previews are numbered
+`2.0.0-preview.N`. Until then the v1.x behaviour below applies.
+
 **v1.9.0 — current release.** Vermilian is feature-complete against its specification and
 available from [GitHub Releases](https://github.com/kevinpinscoe/vermilian/releases) and package
 managers (see [Installation](#installation)). See the [changelog](CHANGELOG.md) for what changed in

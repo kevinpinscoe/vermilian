@@ -1,7 +1,10 @@
 # ADR-0012: Workspace Runways — a numbered ticket order per workspace
 
 Date: 2026-11-21
-Status: Accepted
+Status: Accepted; amended by [ADR-0015](0015-machine-local-workspaces.md)
+
+> **Amended by ADR-0015** (2026-12-10): the Runway database moves to schema 3 for coordinated-operation
+> step markers, and per-workspace exports carry a workspace's Runway rows. Nothing else changes.
 
 ## Context
 

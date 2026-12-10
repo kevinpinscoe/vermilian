@@ -623,7 +623,48 @@ until one is renamed on the server.
 
 ---
 
+## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
+
+**No released version has this.** [ADR-0015](docs/adr/0015-machine-local-workspaces.md) is accepted
+and is delivered by the children of VERM-234; this section records the operating rules that the
+builds will follow, so the gates are known in advance. Until a computer migrates, the article-based
+sections below apply unchanged.
+
+- **What changes.** Workspace configuration moves from YouTrack articles into the local state
+  database (`vermilian-state.sqlite`) and moves between computers only by explicit **Export
+  workspace…** and **Import workspace…**. Tracker data (issues, Focus fields, the master-plan
+  article) stays in the tracker.
+- **Versions.** The target is **v2.0.0**. Personal previews are numbered `2.0.0-preview.N`. The
+  signed `v2.0.0` tag and the public release are Kevin's, under VERM-198.
+- **One computer at a time.** Until every computer has migrated, only one computer edits shared
+  workspace configuration. A computer that has migrated no longer reads or writes the articles.
+- **Before a computer migrates (Kevin):** retire incompatible older builds from normal launcher and
+  rollback paths using the prepared procedure (the builds are moved, with their checksums, to an
+  archive directory; nothing is deleted); install the preview; confirm no timer is running and no
+  held or uncertain worklog exists.
+- **Migrating (Kevin approves the preview):** **Workspace storage ▸ Move workspaces to this
+  computer** takes a verified backup of every article and local file (the *migration source*),
+  shows every workspace with its reason for selection, credential status and local data, and
+  changes nothing until approved. If the active workspace is invalid, migration stops before any
+  write.
+- **Interrupted operations** (migration, import, deletion, multi-workspace moves): affected
+  workspaces stay locked until Kevin chooses **Complete**, **Discard** or **Leave unresolved** in the
+  recovery dialog. Nothing is replayed automatically.
+- **Restore to before migration** uses the migration source and refuses while held or uncertain
+  worklogs exist. **Restoring local data never reverses a worklog already sent to YouTrack or
+  Jira**; a data-restoring rollback first lists worklogs submitted since the backup for Kevin to
+  confirm.
+- **Older builds after migration** refuse configuration and Runway writes without changing the
+  files, but can still log time to the tracker. Keep them out of launchers.
+- **Retiring the shared configuration** (final archive export and the storage marker raised to
+  schema 3) happens only after every computer has migrated, under Kevin's separate authorization.
+  No workspace article is deleted or rewritten.
+
 ## Per-workspace configuration storage (VERM-53)
+
+> **v1.x.** From v2.0.0 a computer that has migrated uses machine-local workspaces instead (see
+> *Machine-local workspaces and v2.0.0* above). This section still applies to every computer until
+> it migrates.
 
 Vermilian keeps workspace configuration in one of two places:
 
@@ -820,6 +861,10 @@ credentials. Keep them in the user-data directory; never commit them.
 ---
 
 ## Enabling shared project membership (VERM-134) — planned, not yet available
+
+> **Superseded by ADR-0015 (2026-12-10).** Shared membership across computers will not be built.
+> Non-exclusive membership is delivered on one computer instead (VERM-208, restructured). Do not
+> follow the procedure below; it is kept for history.
 
 **No released version has this control, and ADR-0013 is Proposed.** Do not raise the marker by hand.
 This procedure was approved in direction on 2026-12-02; the commands are written when it is built. Every step marked **Kevin** needs
