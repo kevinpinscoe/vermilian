@@ -61,13 +61,53 @@ export function processProblem(pid: number): string | null {
   return ` ${args} `.includes(` ${OZONE_ARG} `) ? null : `process ${pid} was not started with ${OZONE_ARG}`;
 }
 
-/** How a launch that is expected to exit on its own ended. */
+/** How a launched process ended. */
 export interface ExitedLaunch {
   code: number | null;
   signal: NodeJS.Signals | null;
   /** Milliseconds from spawn to exit. */
   elapsedMs: number;
   output: string;
+}
+
+/** A process started by spawnIsolated. */
+export interface IsolatedProcess {
+  pid: number;
+  /** Settles when the process exits. */
+  exited: Promise<ExitedLaunch>;
+  /** True until the process has exited. */
+  running(): boolean;
+}
+
+/**
+ * Starts the app with the same isolation as launchElectron, without
+ * Playwright's connection and without waiting for a window (VERM-174: a
+ * second instance that must exit by itself, and concurrent launches racing
+ * for one data directory). The caller must end every process it starts.
+ */
+export function spawnIsolated(options: LaunchOptions): IsolatedProcess {
+  const run = currentRun();
+  const opts = launchOptions(options, run);
+  const args = opts.args ?? [];
+  if (run.mode === 'isolated' && !args.includes(OZONE_ARG)) throw new Error(`REFUSED: launch without ${OZONE_ARG}`);
+  const started = Date.now();
+  const child = spawn(opts.executablePath as string, args, {
+    env: opts.env as NodeJS.ProcessEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!child.pid) throw new Error('the app could not be started');
+  let output = '';
+  let done = false;
+  child.stdout?.on('data', (d) => (output += String(d)));
+  child.stderr?.on('data', (d) => (output += String(d)));
+  const exited = new Promise<ExitedLaunch>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('exit', (code, signal) => {
+      done = true;
+      resolve({ code, signal, elapsedMs: Date.now() - started, output });
+    });
+  });
+  return { pid: child.pid, exited, running: () => !done };
 }
 
 /**
@@ -78,30 +118,17 @@ export interface ExitedLaunch {
  * Playwright's launcher cannot be used: it waits for a window that never comes.
  */
 export async function launchExpectingExit(options: LaunchOptions, timeoutMs = 30_000): Promise<ExitedLaunch> {
-  const run = currentRun();
-  const opts = launchOptions(options, run);
-  const args = opts.args ?? [];
-  if (run.mode === 'isolated' && !args.includes(OZONE_ARG)) throw new Error(`REFUSED: launch without ${OZONE_ARG}`);
-  const started = Date.now();
-  const child = spawn(opts.executablePath as string, args, {
-    env: opts.env as NodeJS.ProcessEnv,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let output = '';
-  child.stdout?.on('data', (d) => (output += String(d)));
-  child.stderr?.on('data', (d) => (output += String(d)));
-  return new Promise<ExitedLaunch>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      reject(new Error(`the launch was still running after ${timeoutMs} ms:\n${output}`));
+  const proc = spawnIsolated(options);
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      process.kill(proc.pid, 'SIGKILL');
+      reject(new Error(`the launch was still running after ${timeoutMs} ms`));
     }, timeoutMs);
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on('exit', (code, signal) => {
-      clearTimeout(timer);
-      resolve({ code, signal, elapsedMs: Date.now() - started, output });
-    });
   });
+  try {
+    return await Promise.race([proc.exited, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

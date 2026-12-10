@@ -649,7 +649,18 @@ disk.
   included), shows and focuses the window that is already open and the new process exits. Separate
   data directories (`--user-data-dir`) still run side by side. A crashed or killed instance does not
   block the next launch. **It is not a lock between computers**: two computers must never share a
-  data directory.
+  data directory. Two launches started at the same moment end the same way: one keeps the
+  directory and the other exits before initializing anything.
+  - The packaged SQLite self-test (`VERMILIAN_SQLITE_SELFTEST_OUT`, CI only) is deliberately
+    exempt from the lock. It works only in a temporary directory of its own, opens no Vermilian
+    database, creates no window, registers nothing, recovers no timer, reaches no tracker and exits
+    once its result is written. Its result is refused (exit code 3) anywhere inside the data
+    directory.
+  - **Validation by platform.** Enforcement is tested end to end on Linux (isolated Xvfb). The
+    packaged SQLite checks on macOS and Windows prove only that the packaged app runs SQLite there;
+    they do not establish single-instance enforcement on those systems. Native macOS enforcement
+    is accepted with the Mac personal preview (VERM-261); Windows enforcement stays unvalidated
+    until a Windows platform acceptance.
 
 ### Moving data between computers
 

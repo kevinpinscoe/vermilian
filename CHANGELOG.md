@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   focuses the window that is already open instead of starting a second process. The directory is
   resolved to its real path and locked before any database, timer recovery or file write. Separate
   data directories (`--user-data-dir`) still run side by side, and a crashed or killed instance
-  never blocks the next launch. It is not a lock between computers.
+  never blocks the next launch. Two launches started at the same moment leave exactly one owner. It
+  is not a lock between computers. The CI-only SQLite self-test stays exempt and never writes into
+  a data directory.
 - **ADR-0014: local storage policy and the state database** (VERM-172, VERM-171). Each computer
   owns its data directory; live databases are never shared or file-synced, while finished exports
   and verified backups may be copied. A separate `vermilian-state.sqlite` will hold Health and

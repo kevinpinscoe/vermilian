@@ -1,7 +1,7 @@
 import { test, type ElectronApplication } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
-import { launchElectron, launchExpectingExit, type ExitedLaunch } from './electronLaunch';
+import { launchElectron, launchExpectingExit, spawnIsolated, type ExitedLaunch, type IsolatedProcess } from './electronLaunch';
 import { newProfileDir } from './profiles';
 
 // Uses the packaged binary built by `pnpm package` (electron-forge package).
@@ -116,6 +116,17 @@ export function launchSecondInstance(userDataDir: string, timeoutMs?: number): P
     },
     timeoutMs,
   );
+}
+
+// Starts the app on `userDataDir` without Playwright's connection and without
+// waiting for a window, so a test can start several at the same moment
+// (VERM-174). The caller ends every process it starts.
+export function startInstance(userDataDir: string, extraEnv: Record<string, string> = {}): IsolatedProcess {
+  return spawnIsolated({
+    executablePath: EXECUTABLE,
+    args: [`--user-data-dir=${userDataDir}`, ...ELECTRON_ARGS],
+    env: { ...process.env, VERMILIAN_E2E: '1', ...extraEnv },
+  });
 }
 
 // Launches with e2e credential mocks but without the pre-seeded youtrackUrl,

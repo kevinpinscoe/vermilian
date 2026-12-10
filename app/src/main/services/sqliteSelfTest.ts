@@ -9,9 +9,9 @@
 //
 // It only ever touches a fresh temporary directory, never the user's data.
 
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 
 /** Arbitrary 32-bit tag used only by this self-test database. */
@@ -90,4 +90,28 @@ export async function runSqliteSelfTest(): Promise<SqliteSelfTestResult> {
     rmSync(dir, { recursive: true, force: true });
   }
   return result;
+}
+
+// The real path of `p`, resolving the longest existing prefix (a file that does
+// not exist yet has no real path of its own).
+function canonical(p: string): string {
+  const abs = resolve(p);
+  try {
+    return realpathSync.native(abs);
+  } catch {
+    const parent = dirname(abs);
+    return parent === abs ? abs : join(canonical(parent), basename(abs));
+  }
+}
+
+/**
+ * True when the self-test may write its result to `outputPath`: an absolute
+ * path that is not inside the application data directory `dataDir`, however
+ * either is spelled (symbolic links, `..`). The self-test never writes into
+ * application state (VERM-174).
+ */
+export function selfTestOutputAllowed(outputPath: string, dataDir: string): boolean {
+  if (!isAbsolute(outputPath)) return false;
+  const rel = relative(canonical(dataDir), canonical(outputPath));
+  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 }
