@@ -300,3 +300,13 @@ until the fake harness grows fault-injection.
 | A Jira provider build in flight when the credential or the workspace's connection changes (completes or fails later): never used, observed or cached; never removes the replacement; never rebuilt from the old connection settings, also when no replacement exists yet (superseded); no request with the old credential | ✅ E2E | `credential-change-isolation.spec.ts` (fake token probe held, `probe:jira`); 🧪 `jiraProviderCache.test.ts` |
 | Tracker instance or storage-mode change moves the context on | 🧪 Unit | `trackerContext.test.ts` (no e2e fixture has a second YouTrack server) |
 | Jira token rotated **outside** Vermilian behind the same reference | ⚠ Characterization (deferred to VERM-138) | `credential-change-isolation.spec.ts`, last test: the cached provider keeps the old token until a request fails or Vermilian restarts (interim precaution: restart after rotating). Once it is rebuilt, the new credential's fingerprint moves the context on and the old token's late answer is discarded (asserted). YouTrack resolves its credential on every read: a rewritten token moves the context before dispatch (✅ E2E, same spec). |
+
+## One process per data directory (VERM-174, ADR-0014 §10)
+
+| Section | Status | Where |
+| --- | --- | --- |
+| Second launch on the same directory exits; the first is shown and focused | ✅ E2E | `single-instance.spec.ts` |
+| Symbolic link, trailing slash and `..` spellings of one directory share one instance | ✅ E2E | `single-instance.spec.ts`; resolution in `singleInstance.test.ts` |
+| Separate directories run side by side | ✅ E2E | `single-instance.spec.ts` |
+| A killed instance does not block the next launch | ✅ E2E | `single-instance.spec.ts` |
+| Directory resolved and lock taken before the ready handler (databases, timer recovery, writes) | 🧪 Unit | `singleInstance.test.ts` |

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **One Vermilian process per data directory** (VERM-174, ADR-0014). Launching Vermilian again on
+  the same data directory, by any path to it (symbolic links and `..` included), now shows and
+  focuses the window that is already open instead of starting a second process. The directory is
+  resolved to its real path and locked before any database, timer recovery or file write. Separate
+  data directories (`--user-data-dir`) still run side by side, and a crashed or killed instance
+  never blocks the next launch. It is not a lock between computers.
 - **ADR-0014: local storage policy and the state database** (VERM-172, VERM-171). Each computer
   owns its data directory; live databases are never shared or file-synced, while finished exports
   and verified backups may be copied. A separate `vermilian-state.sqlite` will hold Health and

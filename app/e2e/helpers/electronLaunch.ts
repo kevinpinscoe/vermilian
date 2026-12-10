@@ -1,4 +1,5 @@
 import { _electron as electron, ElectronApplication } from '@playwright/test';
+import { spawn } from 'child_process';
 import fs from 'fs';
 import { isolatedEnv, OZONE_ARG, readRecord, RUN_ARG, RUN_FILE_ENV, RunRecord } from './display';
 import { sameProcess } from './processes';
@@ -58,4 +59,49 @@ export async function launchElectron(options: LaunchOptions): Promise<ElectronAp
 export function processProblem(pid: number): string | null {
   const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf-8').replace(/\0/g, ' ');
   return ` ${args} `.includes(` ${OZONE_ARG} `) ? null : `process ${pid} was not started with ${OZONE_ARG}`;
+}
+
+/** How a launch that is expected to exit on its own ended. */
+export interface ExitedLaunch {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  /** Milliseconds from spawn to exit. */
+  elapsedMs: number;
+  output: string;
+}
+
+/**
+ * Launches the app with the same isolation as launchElectron, for a process
+ * that is expected to exit by itself without opening a window (VERM-174: a
+ * second instance on a data directory another instance holds). Resolves when
+ * it exits; kills it and rejects if it is still running after `timeoutMs`.
+ * Playwright's launcher cannot be used: it waits for a window that never comes.
+ */
+export async function launchExpectingExit(options: LaunchOptions, timeoutMs = 30_000): Promise<ExitedLaunch> {
+  const run = currentRun();
+  const opts = launchOptions(options, run);
+  const args = opts.args ?? [];
+  if (run.mode === 'isolated' && !args.includes(OZONE_ARG)) throw new Error(`REFUSED: launch without ${OZONE_ARG}`);
+  const started = Date.now();
+  const child = spawn(opts.executablePath as string, args, {
+    env: opts.env as NodeJS.ProcessEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout?.on('data', (d) => (output += String(d)));
+  child.stderr?.on('data', (d) => (output += String(d)));
+  return new Promise<ExitedLaunch>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error(`the launch was still running after ${timeoutMs} ms:\n${output}`));
+    }, timeoutMs);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('exit', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, elapsedMs: Date.now() - started, output });
+    });
+  });
 }

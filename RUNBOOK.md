@@ -630,7 +630,7 @@ disk.
 
 | Available now (v1.x) | Planned (not in any release yet) |
 | --- | --- |
-| The rules below; `runway-metadata.sqlite`, Runway snapshots and `runway-backups/`; workspace configuration in the shared YouTrack articles | `vermilian-state.sqlite` and `state-backups/` (VERM-175); one process per data directory (VERM-174); the operation journal (VERM-176, VERM-244); Settings ▸ Health and Consistency; machine-local workspaces, workspace export and import, and Runway schema 3 in v2.0.0 (ADR-0015) |
+| The rules below; one process per data directory (VERM-174, once released); `runway-metadata.sqlite`, Runway snapshots and `runway-backups/`; workspace configuration in the shared YouTrack articles | `vermilian-state.sqlite` and `state-backups/` (VERM-175); the operation journal (VERM-176, VERM-244); Settings ▸ Health and Consistency; machine-local workspaces, workspace export and import, and Runway schema 3 in v2.0.0 (ADR-0015) |
 
 ### The rules (apply now)
 
@@ -644,8 +644,12 @@ disk.
 - **Finished files may be copied** by any means: a Runway snapshot export and a verified backup from
   `runway-backups/` (later also a workspace export, and a backup from `state-backups/` once it has
   its final name). A copy of a database taken while Vermilian is running is not a finished file.
-- Run only **one Vermilian process** per data directory. VERM-174 will enforce it; it is not a lock
-  between computers.
+- Only **one Vermilian process** runs per data directory (VERM-174, from the first release that
+  includes it). Launching Vermilian again on the same directory, by any path to it (a symbolic link
+  included), shows and focuses the window that is already open and the new process exits. Separate
+  data directories (`--user-data-dir`) still run side by side. A crashed or killed instance does not
+  block the next launch. **It is not a lock between computers**: two computers must never share a
+  data directory.
 
 ### Moving data between computers
 

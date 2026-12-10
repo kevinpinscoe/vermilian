@@ -10,6 +10,8 @@ import { windowCloseQuits } from './main/windowClose';
 import { ensureSettingsBackup } from './main/services/config';
 import { encryptPlaintextSecrets } from './main/services/credentials';
 import { runSqliteSelfTest } from './main/services/sqliteSelfTest';
+import { enforceSingleInstance, focusWindow } from './main/singleInstance';
+import { IS_E2E } from './main/e2e';
 import { sanitizeStamp } from './shared/buildInfo';
 
 // CI-only SQLite compatibility check (ADR-0011): when this variable names an
@@ -31,6 +33,22 @@ if (started) {
       app.exit(2);
     },
   );
+} else if (
+  // One process per data directory (VERM-174): resolved and locked here, at
+  // module load, before the ready handler opens a database, recovers a timer
+  // or writes a file. A second launch on the same directory exits at once.
+  !enforceSingleInstance(app, {
+    focusExisting: () => {
+      if (IS_E2E) {
+        const g = globalThis as { __vermilianSecondInstances?: number };
+        g.__vermilianSecondInstances = (g.__vermilianSecondInstances ?? 0) + 1;
+      }
+      // Before ready the window does not exist yet and is about to be created.
+      if (app.isReady()) focusWindow(BrowserWindow.getAllWindows()[0], () => createWindow());
+    },
+  }).primary
+) {
+  // Another Vermilian already holds this data directory; this process is exiting.
 } else {
   app.on('ready', () => {
     // The native About panel (macOS app menu) carries the same build stamp as
