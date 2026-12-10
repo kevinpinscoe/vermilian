@@ -623,6 +623,113 @@ until one is renamed on the server.
 
 ---
 
+## Local storage policy and the state database (ADR-0014)
+
+[ADR-0014](docs/adr/0014-local-storage-policy.md) is the policy for everything Vermilian keeps on
+disk.
+
+| Available now (v1.x) | Planned (not in any release yet) |
+| --- | --- |
+| The rules below; `runway-metadata.sqlite`, Runway snapshots and `runway-backups/`; workspace configuration in the shared YouTrack articles | `vermilian-state.sqlite` and `state-backups/` (VERM-175); one process per data directory (VERM-174); the operation journal (VERM-176, VERM-244); Settings ▸ Health and Consistency; machine-local workspaces, workspace export and import, and Runway schema 3 in v2.0.0 (ADR-0015) |
+
+### The rules (apply now)
+
+- **Each computer has its own data directory** (**Settings → Advanced → Open config folder**).
+  Fedora and macOS can run Vermilian at the same time, each on its own directory.
+- **Never share a live data directory** between two processes or two computers, including over NFS,
+  Samba or any shared filesystem.
+- **Never sync live databases** (`runway-metadata.sqlite`, and later `vermilian-state.sqlite`, with
+  their `-wal` and `-shm` files) with Syncthing, a cloud drive, bidirectional rsync or anything
+  similar. Exclude the data directory from any such tool.
+- **Finished files may be copied** by any means: a Runway snapshot export and a verified backup from
+  `runway-backups/` (later also a workspace export, and a backup from `state-backups/` once it has
+  its final name). A copy of a database taken while Vermilian is running is not a finished file.
+- Run only **one Vermilian process** per data directory. VERM-174 will enforce it; it is not a lock
+  between computers.
+
+### Moving data between computers
+
+| What | How |
+| --- | --- |
+| Runway | **Export Runway snapshot…** on one computer, **Import Runway snapshot…** on the other ([Exporting a snapshot](#exporting-a-snapshot-verm-50), [Importing a snapshot](#importing-a-snapshot-verm-51)). Unchanged by ADR-0014. From v2.0.0 snapshots are Runway schema 3, which v1.x builds refuse (ADR-0015). |
+| Workspace configuration | Today: the shared configuration articles ([Per-workspace configuration storage](#per-workspace-configuration-storage-verm-53)). After ADR-0015 migration (planned): **Export workspace…** and **Import workspace…** only. |
+| Tracker data | Stays in YouTrack and Jira; each computer reads it through the APIs. |
+| The state database (planned) | **Never moved for normal use.** It will hold this computer's diagnostics, its operation journal and, after ADR-0015 migration, its machine-local workspace configuration. |
+
+### Cross-computer disaster recovery (planned; last resort)
+
+Restoring a state database backup taken on **another** computer is disaster recovery only, for
+example after a disk loss with no host backup. It is never the way to move workspaces between
+computers; use workspace export and import for that.
+
+It will be done only in **Settings ▸ Health and Consistency ▸ Restore** (VERM-175, VERM-259), never
+by copying, renaming or moving files to steer which backup is used:
+
+1. Quit Vermilian on the computer being recovered, copy the other computer's verified backup file
+   anywhere on it (not into the live data directory), and start Vermilian.
+2. Choose **Restore** and **select that file explicitly**. Vermilian verifies its integrity, schema
+   compatibility, and journal records and checksums; a backup that fails is never offered.
+3. Review the preview: source and destination installations, backup time, workspaces, and every
+   unfinished operation. Operations from the other installation are marked **quarantined**: listed
+   and exportable as a report, never replayed.
+4. Confirm. Vermilian first backs up and verifies this computer's existing recoverable state and
+   keeps every protected backup. The existing timer and worklog safeguards apply: the restore is
+   refused while a held or uncertain worklog exists, and worklogs submitted since the backup was
+   taken are listed for you to confirm. A restore never reverses a worklog already sent to the
+   tracker.
+5. Confirm each restored workspace's identity, and fix any credential reference Vermilian could not
+   resolve on this computer, before using that workspace.
+6. Reconcile each quarantined operation against the tracker by hand before starting any new
+   operation that touches the same objects.
+
+### State database backups (planned)
+
+`vermilian-state.sqlite` will hold this computer's Health and Consistency findings, the **operation
+journal** (what Vermilian intended to change, and what it knows happened) and, after ADR-0015
+migration, the **machine-local workspace configuration**. The journal and the workspace
+configuration cannot be rebuilt, so the database is backed up to `state-backups/`:
+
+| Backup | When | Kept |
+| --- | --- | --- |
+| Daily | First startup of the day | 14 days |
+| Boundary | Before the first and after the last remote write of a consequential operation, and every 25 steps or 60 s during a long one | 14 days |
+| Pre-migration | Before each schema migration | 90 days |
+| Pre-recovery | Before any journal recovery action | 90 days |
+
+A backup counts only after it passes `integrity_check`, its journal rows and checksums read back, it
+is synced, and it is renamed into place. **A backup holding the newest copy of an unfinished
+operation is never removed automatically**, whatever its age, so disk use can grow. **Settings ▸
+Health and Consistency** reports backup storage used, free space and which backups are protected.
+If space runs out, consequential operations refuse to start (nothing is written to a tracker) until
+you free space or resolve the unfinished operations. Never delete protected backups by hand to make
+room.
+
+### Damaged state database (planned)
+
+**Symptoms:** a Health and Consistency finding that the state database is damaged; membership
+changes, coordinated imports, consequential configuration writes and repairs refuse to start with a
+message saying the journal cannot be verified. Reading continues where the data can still be read.
+**Runway edits may also be refused:** an edit is allowed only when Vermilian can establish, without
+relying on the damaged journal, that the workspace is not locked and the edit cannot interfere with
+an unfinished operation. Workspace locks are never bypassed; do not try to work around a refusal.
+
+Vermilian has already closed the damaged file and copied it, with its `-wal` and `-shm` files, to
+`state-damaged/<UTC>/`. It never deletes or recreates it. In **Settings ▸ Health and Consistency**,
+choose one (each is confirmed, and the damaged copy is kept in every case):
+
+1. **Restore a verified backup**, selected explicitly after its preview lists the operations it
+   holds. Operations whose outcome is not recorded come back as *applied, unverified* and are
+   reconciled against the tracker: *state verified*, or *unresolved* with a reason (*original
+   state*, *conflict*, *unavailable*, *unobservable*). Seeing the original state does **not** prove
+   the change never ran, so nothing is retried automatically; repeating one is a new operation you
+   start after reviewing it.
+2. **Salvage** readable journal rows into a new database.
+3. **Start a new database**, only after confirming that unresolved records may be lost.
+
+**Verify:** the finding is resolved by the next complete **Quick** run, and an operation that needs
+the journal starts again. Keep `state-damaged/` until you decide to remove it; nothing removes it
+automatically.
+
 ## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
 
 **No released version has this.** [ADR-0015](docs/adr/0015-machine-local-workspaces.md) is accepted
@@ -835,6 +942,13 @@ shared configuration really must come back:
 
 ### Recovery
 
+> **Legacy installations only.** Every repair below that edits or deletes a shared workspace
+> configuration article (`_vermilian-config`, `_vermilian-ws-<id>`,
+> `_vermilian-storage-activation`) applies only to a legacy installation **before** ADR-0015
+> migration. After migration, workspace configuration repairs are local (see *Local storage policy
+> and the state database* and *Machine-local workspaces and v2.0.0*); operations on the legacy
+> archive and the master-plan article follow their own approved requirements.
+
 **Marker cannot be verified** (writes blocked on every machine, "could not
 verify which configuration storage is active"): in YouTrack, list the VERM
 articles titled `_vermilian-storage-activation`. If there are two, keep the one
@@ -843,9 +957,19 @@ activated and delete the other. If the one marker is malformed, restore its
 JSON from a correct copy (it holds no secrets) or, if per-workspace storage was
 never used, delete it and remove `workspace-storage.json` on every machine.
 
-**`workspace-storage.json` unreadable** (writes blocked on that machine): with
-Vermilian stopped, delete the file to return the machine to legacy, then join
-again from Settings if the marker is active.
+**`workspace-storage.json` unreadable** (writes blocked on that machine):
+
+- **Only on a positively identified legacy installation** — the installed build is a v1.x release,
+  the data directory has no `vermilian-state.sqlite`, and no ADR-0015 migration has ever been run on
+  this computer: with Vermilian stopped, copy the unreadable file aside as
+  `workspace-storage.json.damaged-<UTC time>` (keep it), delete the original to return the machine
+  to legacy, then join again from Settings if the marker is active.
+- **On a migrated installation, or whenever the storage mode cannot be established reliably:** do
+  **not** delete or reset `workspace-storage.json`, and do not fall back to legacy storage. Stop
+  Vermilian, keep the file as it is, copy it and the data directory's other state files to a dated
+  evidence folder, and use the approved recovery procedure (*Machine-local workspaces and v2.0.0*;
+  Settings ▸ Health and Consistency once available). Make no other change until the recovery is
+  decided.
 
 **`_vermilian-config` damaged by an older client:** the activation backup holds
 its content as it was at activation. Extract it and paste it into the article

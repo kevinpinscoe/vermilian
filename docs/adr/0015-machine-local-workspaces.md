@@ -6,7 +6,7 @@ Status: Accepted (2026-12-10, [VERM-234](https://youtrack.kevininscoe.com/issue/
 Supersedes in part: [ADR-0011](0011-workspace-isolation-and-tracker-providers.md) and
 [ADR-0013](0013-non-exclusive-project-membership.md). Amends
 [ADR-0012](0012-workspace-runways.md) (Runway schema 3). Records the approved amendment to
-ADR-0014 (local storage policy, written under VERM-172). Target release: **Vermilian v2.0.0**.
+[ADR-0014](0014-local-storage-policy.md) (local storage policy). Target release: **Vermilian v2.0.0**.
 
 **Nothing in this ADR is implemented yet.** It is delivered by the children of VERM-234 in the
 order given in *Implementation roadmap* below. Until a computer migrates, it keeps working exactly
@@ -251,8 +251,8 @@ backup first.
 The workspace store and the operation journal share `vermilian-state.sqlite`. **Approved amendment
 to ADR-0014:** "cross-computer sharing continues through the tracker APIs (configuration articles,
 membership records)" becomes "**workspace configuration moves between computers only by explicit
-export and import; tracker data is reached through the tracker APIs**". ADR-0014 does not exist yet;
-VERM-172 writes it with this text. Health checks are retargeted: configuration-article checks
+export and import; tracker data is reached through the tracker APIs**". [ADR-0014](0014-local-storage-policy.md)
+(VERM-172) carries this text. Health checks are retargeted: configuration-article checks
 shrink to the master-plan article and the legacy archive, and membership checks become local-store
 and coordinated-operation checks.
 
@@ -263,7 +263,11 @@ import and the separately authorized retirement step; no automatic import, polli
 exports. Live databases are never file-synced (cloud drives, Syncthing, rsync); finished exports
 and closed verified backups may be copied. One Vermilian process per data directory. A state
 database restored on another computer is detected by its installation ID; its unfinished
-operations are quarantined and its workspaces are shown for confirmation before use. The
+operations are quarantined and its workspaces are shown for confirmation before use. Such a restore
+is last-resort disaster recovery only, through the recovery interface ADR-0014 §2 requires
+(explicit selection and preview, verification, the destination's state preserved first, credential
+references validated on the destination, human confirmation); it is never a way to move
+workspaces. The
 whole-database Runway snapshot (ADR-0012) still moves Runway rows only, never configuration.
 
 ### D13. Cross-store integrity: atomic transactions versus coordinated operations
@@ -302,7 +306,12 @@ transaction.
    workspaces are shown read-only ("being changed" or "awaiting recovery"); new ones (`importing`,
    `migrating`) are hidden, not activatable and not exportable. Export, another coordinated operation
    on the same workspace and Runway snapshot import are refused while an affected lock exists.
-   Tracker reads and tracker-data work continue.
+   Tracker reads and tracker-data work continue. **When the state database or journal integrity
+   cannot be established, lock state is unknown and an unreadable lock counts as held:** read-only
+   access continues where possible, and a local write (an ordinary Runway edit included) is allowed
+   only when Vermilian can independently establish that the workspace is unlocked and the write
+   cannot interfere with an unfinished coordinated operation; otherwise it is refused (ADR-0014 §5).
+   Locks are never bypassed because the journal is damaged or unavailable.
 4. **Finish:** new workspaces become `ready`, the locks are deleted and the operation becomes
    `completed`, in one transaction.
 5. **Detection:** at startup, before any workspace is shown, unfinished operations and unfinished

@@ -202,6 +202,11 @@ Approved design: VERM-74. Epic: VERM-75. This spec uses synthetic keys (`READ`, 
 - [ ] Moving the Runway between Fedora and macOS uses manual export and import only. There is no
       automatic sync.
 
+Storage policy: [ADR-0014](../../docs/adr/0014-local-storage-policy.md). The snapshot contract
+above is unchanged by it: a snapshot is the whole **Runway** database, and never contains the
+state database (`vermilian-state.sqlite`). Live database files are never shared or file-synced
+between computers; finished snapshots may be copied.
+
 ### Clear Runway and Restore (VERM-224)
 
 - [ ] **Clear Runway…** in the Runway view clears the selected workspace's Runway only. It is

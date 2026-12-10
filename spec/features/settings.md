@@ -64,6 +64,15 @@ The Settings view is where the user configures Vermilian's connection to YouTrac
 - [ ] **Reset to defaults** button — opens a Vibe `AlertDialog`: *"Reset all non-credential settings to their defaults? Your YouTrack token and Claude API key will be kept."* with `Reset` and `Cancel` actions. On confirm, all non-credential settings revert to their factory defaults and `app-config.json` is rewritten. Workspace structure and per-board configuration (stored in the YouTrack Article) are **not** affected.
 - [ ] **Open config folder** link — opens `app.getPath('userData')` in the OS file manager for users who need to inspect or back up state.
 
+### Health and Consistency (planned, VERM-171)
+
+- [ ] A **Health and Consistency** tab in Settings runs the read-only consistency checks (*Quick*,
+      *This workspace*, *Everything*), shows progress with **Cancel**, lists findings, offers
+      **Copy report** (redacted), and holds the individually confirmed repairs and the
+      state-database recovery choices. It works when tracker connections fail. Full behaviour:
+      [Health and Consistency](health-and-consistency.md); storage:
+      [ADR-0014](../../docs/adr/0014-local-storage-policy.md).
+
 ### Save and cancel
 
 - [ ] **Save** writes all credential fields (YouTrack token, Claude API key) to `app.getPath('userData')/credentials/` using `safeStorage.encryptString()` (see [ADR-0004](../../docs/adr/0004-credential-storage.md)). Filenames: `youtrack.token.bin`, `claude.key.bin`.
