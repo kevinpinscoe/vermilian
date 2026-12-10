@@ -51,6 +51,33 @@ async function editTicketSummary(page: Page, text: string) {
 // Clicks a button that quits the app and waits for it to exit. The process can
 // be gone before the click is acknowledged, so the click itself may reject;
 // the exit is what the test checks.
+// Notes (a multi-line text field) and Repo URL (a link field) in the ticket
+// panel, the edits VERM-232 reported quitting without a prompt on the Mac.
+const DETAIL_EDITS = [
+  {
+    name: 'Notes',
+    field: 'notes',
+    input: '[data-testid="detail-body"] [data-field="notes"] textarea',
+    text: 'typed in Notes',
+  },
+  {
+    name: 'Repo URL',
+    field: 'repoUrl',
+    input: '[data-testid="detail-body"] [data-field="repoUrl"] input',
+    text: 'https://example.com/typed-in-repo-url',
+  },
+] as const;
+type DetailEdit = (typeof DETAIL_EDITS)[number];
+
+async function editDetailField(page: Page, edit: DetailEdit) {
+  await page.locator('[data-testid="nav-project"]').first().click();
+  await page.locator('[data-task-id="0-e1-2"] [data-testid="issue-id"]').click();
+  await expect(page.locator('[data-testid="detail-body"]')).toHaveAttribute('data-stale', 'false');
+  // An empty link field offers "Add link"; a set one offers Edit as its last button.
+  await page.locator(`[data-testid="detail-body"] [data-field="${edit.field}"] button`).last().click();
+  await page.locator(edit.input).fill(edit.text);
+}
+
 /**
  * Exits without asking and waits until the process has closed, so it cannot
  * overlap the next test's app (VERM-230): evaluate() returns before 'close'.
@@ -228,6 +255,31 @@ test.describe('Quitting with unsaved changes (VERM-123)', () => {
     await expect(page.getByPlaceholder(LOGIN)).toHaveValue(before);
   });
 
+  for (const edit of DETAIL_EDITS) {
+    test(`an unsaved ticket ${edit.name} edit asks before quitting; Cancel keeps it (VERM-232)`, async () => {
+      await editDetailField(page, edit);
+      await requestQuit(app);
+      await expect(dialog(page)).toBeVisible();
+      await expect(page.locator('[data-testid="unsaved-quit-message"]')).toHaveText(`You have unsaved changes in ${edit.name} of TEST-2.`);
+      await page.locator('[data-testid="unsaved-quit-cancel"]').click();
+      await expect(dialog(page)).toBeHidden();
+      await expect(page.locator(edit.input)).toHaveValue(edit.text);
+      expect(exited).toBe(false);
+    });
+
+    test(`a quit that reaches main before the renderer reports a ${edit.name} edit still asks (VERM-232)`, async () => {
+      await delayUnsavedReports(app, 1500);
+      await editDetailField(page, edit);
+      await requestQuit(app);
+      await expect(dialog(page)).toBeVisible();
+      await expect(page.locator('[data-testid="unsaved-quit-message"]')).toHaveText(`You have unsaved changes in ${edit.name} of TEST-2.`);
+      await page.locator('[data-testid="unsaved-quit-cancel"]').click();
+      await expect(dialog(page)).toBeHidden();
+      await expect(page.locator(edit.input)).toHaveValue(edit.text);
+      expect(exited).toBe(false);
+    });
+  }
+
   test('an unsaved ticket summary edit asks before quitting (VERM-157)', async () => {
     await editTicketSummary(page, 'typed in the ticket panel');
     await requestQuit(app);
@@ -394,6 +446,22 @@ test.describe('Closing the window without quitting, as on macOS (VERM-123 review
     if (exited) return;
     await exitAndWait(app);
   });
+
+  for (const edit of DETAIL_EDITS) {
+    test(`an unsaved ticket ${edit.name} edit asks about closing the window, even before the renderer reports it (VERM-232)`, async () => {
+      await delayUnsavedReports(app, 1500);
+      await editDetailField(page, edit);
+      await closeWindow(app);
+      await expect(dialog(page)).toBeVisible();
+      await expect(page.getByText('Save changes before closing?')).toBeVisible();
+      await expect(page.locator('[data-testid="unsaved-quit-message"]')).toHaveText(`You have unsaved changes in ${edit.name} of TEST-2.`);
+      await page.locator('[data-testid="unsaved-quit-cancel"]').click();
+      await expect(dialog(page)).toBeHidden();
+      await expect(page.locator(edit.input)).toHaveValue(edit.text);
+      expect(await windowCount()).toBe(1);
+      expect(exited).toBe(false);
+    });
+  }
 
   test('a dirty editor asks about closing the window, and the answer never quits the app', async () => {
     await openSettings(page);

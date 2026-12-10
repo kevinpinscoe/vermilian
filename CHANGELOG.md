@@ -117,6 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It does not wait on a page that cannot answer: one already unresponsive, or one reloading,
   which loses a question in flight. It goes on with the state it already holds, so an edit it
   knows about still asks.
+  This also fixes Cmd-Q and the window's close button going ahead without asking after an edit
+  to a ticket's Notes or a URL field in the detail panel (VERM-232, seen on the Mac preview built
+  before this fix); end-to-end tests now cover both edits.
 
 - **The Mac preview's data restore no longer brings timer time back** (VERM-221).
   `mac-preview.sh --restore-data` now refuses, changing nothing, while the current data or the
