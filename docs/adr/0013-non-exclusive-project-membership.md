@@ -1,7 +1,14 @@
 # ADR-0013: Non-exclusive project membership
 
 Date: 2026-12-02
-Status: Proposed
+Status: Proposed; superseded in part by [ADR-0015](0015-machine-local-workspaces.md)
+
+> **Superseded in part by ADR-0015** (machine-local workspaces, 2026-12-10): non-exclusive
+> membership (§1), one set of workspace- and connection-scoped operations, caches and settings
+> (§2) and Focus on the ticket (§7) stand, on one computer. Membership records, "records, never
+> document saves", the storage requirement and schema-2 marker, field-by-field protection, migration
+> to records and the return to exclusive membership are superseded; ADR-0015 D13 states the local
+> recovery rules. The text below is kept as written.
 
 Epic: VERM-134. VERM-133 depends on it. Nothing here is implemented until this ADR is accepted.
 

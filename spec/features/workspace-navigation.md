@@ -111,6 +111,24 @@ This spec covers the left-rail UI and the storage shape for workspace/folder dat
 - [x] On a fresh install (after Settings completes), if no workspaces exist, the client creates a default workspace named `Workspace` and places all YouTrack projects into a single `Unassigned` folder (`makeInitialConfig`). An info `AttentionBox` at the top of the left rail prompts the user to organize projects into folders. (Shown while the active workspace still has ≤1 folder.)
 - [x] The user can dismiss the banner; dismissal is per-machine UI state (`localStorage`).
 
+### Planned: machine-local workspaces (v2.0.0, ADR-0015)
+
+Not yet implemented. The configuration model above describes v1.x. From v2.0.0:
+
+- [ ] Workspace configuration is stored on the computer, in `vermilian-state.sqlite`; the
+      configuration articles are no longer read or written once the computer has migrated.
+- [ ] A project may be in several workspaces on the same computer (same tracker and server);
+      adding, removing and moving act only on the named workspaces.
+- [ ] **Workspace storage ▸ Move workspaces to this computer** migrates once, under a preview that
+      lists every workspace with its reason for selection, credential status, project count and
+      local data; the active workspace is always kept; nothing is silently dropped.
+- [ ] **Export workspace…** and **Import workspace…** move one workspace between computers, with
+      collision choices (Replace or Import as new) and a preview; no secret or machine-specific
+      credential location is ever exported.
+- [ ] **Import from old shared configuration…** brings in a workspace not selected at migration.
+- [ ] A workspace whose credential does not resolve, lacks permission or whose tracker is
+      unavailable shows that state, never an empty project list.
+
 ## Wireframe
 
 See: `docs/design/screen-workspace-navigation.d2`, `docs/design/screen-workspace-switcher.d2` (to be drawn)

@@ -1,7 +1,12 @@
 # ADR-0011: Workspaces as the isolation boundary, with per-workspace tracker and AI account
 
 Date: 2026-11-11
-Status: Proposed
+Status: Proposed; superseded in part by [ADR-0015](0015-machine-local-workspaces.md)
+
+> **Superseded in part by ADR-0015** (machine-local workspaces, 2026-12-10): §4's configuration
+> articles that follow a workspace to every machine, §11 (migration at activation) and "machines
+> should be upgraded together" are superseded; §5 is extended to exports; §6 is amended (YouTrack
+> dismissals move to the local store). The rest stands. The text below is kept as written.
 
 ## Context
 

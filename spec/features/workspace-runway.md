@@ -38,7 +38,7 @@ Approved design: VERM-74. Epic: VERM-75. This spec uses synthetic keys (`READ`, 
       that tracker. Mixed-tracker Runways are not possible.
 - [ ] A workspace with **no** board projects is valid and has a working Runway.
 - [ ] A Runway ticket is read with its own workspace's credential only, and no other credential
-      is ever tried. Under per-workspace storage that is the workspace's own credential reference
+      is ever tried. Under per-workspace storage (and, from v2.0.0, machine-local storage, ADR-0015) that is the workspace's own credential reference
       (YouTrack) or Jira connection, never the Settings YouTrack token. Under legacy shared
       storage no workspace has a credential of its own, so it is the Settings YouTrack connection
       every workspace already uses. Each ticket row shows one of these states (VERM-84):
@@ -352,7 +352,7 @@ Approved design: VERM-74. Epic: VERM-75. This spec uses synthetic keys (`READ`, 
       **Prerequisites…** from the workspace's own tracker's link types: for each, the wording
       that answers "What am I waiting on?", so a custom type worded the other way works.
       `Subtask` and undirected types are shown but can't be chosen. Saved in the workspace's own
-      article (per-workspace storage) as `prerequisiteLinkTypes`; absent is the default, an
+      article (per-workspace storage; from v2.0.0 the machine-local workspace document, ADR-0015) as `prerequisiteLinkTypes`; absent is the default, an
       empty list means no link is a prerequisite, and **Reset to default** removes it. When the
       tracker can't be read, the saved choice is shown and can't be edited; closing keeps it,
       and **Reset to default** still removes it through the normal workspace save (VERM-96).
