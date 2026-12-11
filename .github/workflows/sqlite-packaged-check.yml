@@ -191,7 +191,11 @@ jobs:
       - name: Ownership contention under Electron's Node and libuv
         timeout-minutes: 30
         run: |
+          # The first require fetches the binary and prints progress on
+          # stdout, so resolve the path only once it is in place.
+          node -e 'require("electron")' >&2
           e=$(node -p 'require("electron")')
+          test -x "$e"
           if [ "$RUNNER_OS" = Windows ]; then e=$(cygpath -u "$e"); fi
           ELECTRON_RUN_AS_NODE=1 "$e" -p 'JSON.stringify({ electron: process.versions.electron, node: process.versions.node, uv: process.versions.uv })'
           ELECTRON_RUN_AS_NODE=1 "$e" --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/instance-lock-stress.mjs \
