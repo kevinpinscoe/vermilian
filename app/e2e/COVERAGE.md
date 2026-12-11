@@ -306,11 +306,19 @@ until the fake harness grows fault-injection.
 | Section | Status | Where |
 | --- | --- | --- |
 | Second launch on the same directory exits; the first is shown and focused | ✅ E2E | `single-instance.spec.ts` |
-| Symbolic link, trailing slash and `..` spellings of one directory share one instance | ✅ E2E | `single-instance.spec.ts`; resolution in `singleInstance.test.ts` |
+| Symbolic link, trailing slash and `..` spellings of one directory share one instance | ✅ E2E | `single-instance.spec.ts`; identity key in `instanceLock.test.ts` |
 | Separate directories run side by side | ✅ E2E | `single-instance.spec.ts` |
 | A killed instance does not block the next launch | ✅ E2E | `single-instance.spec.ts` |
-| Directory resolved and lock taken before the ready handler (databases, timer recovery, writes) | 🧪 Unit | `singleInstance.test.ts` |
-| Two launches at the same moment: one owner, one clean exit, one initialization, no damage, no leftover process | ❌ E2E fails intermittently (both start, about 1 in 100 rounds; VERM-174 open) | `single-instance.spec.ts` |
+| Two launches at the same moment: one owner, one clean exit, one initialization, no damage, no leftover process | ✅ E2E | `single-instance.spec.ts` |
+| A launch while the owner is still starting: refused; its activation queued and delivered once after initialization | ✅ E2E + 🧪 Unit | `single-instance.spec.ts`; `instanceLock.test.ts` |
+| An unresponsive (stopped) owner: not terminated, not taken over; the refused launch exits 0 and changes nothing in the profile, Chromium's files included | ✅ E2E | `single-instance.spec.ts` |
+| Ownership cannot be established: exit code 5, no initialization | ✅ E2E + 🧪 Unit | `single-instance.spec.ts`; `singleInstance.test.ts` |
+| A launch during the owner's shutdown never initializes beside it | ✅ E2E | `single-instance.spec.ts` |
+| Initialization only after ownership and ready, exactly once; ownership claimed at module load; Electron's lock not used | 🧪 Unit | `singleInstance.test.ts` |
+| Identity key: no user or environment values; no path fallback; equivalent spellings | 🧪 Unit | `instanceLock.test.ts` |
+| Activation channel: fixed request only, bounded time and size, absolute client deadline, coalesced early requests | 🧪 Unit | `instanceLock.test.ts` |
+| macOS activation endpoint: private directory only; never deletes a file, link, directory or another user's socket | 🧪 Unit | `instanceLock.test.ts` |
+| Contention, 2 and 4 contenders × 1,000 rounds, exit and SIGKILL release, separate and equivalent directories, errors, shutdown overlap | 🧪 Unit (native, CI) | `scripts/instance-lock-stress.mjs` in `instance-lock.yml` (Node) and `sqlite-packaged-check.yml` (Electron's runtime), Linux x64 and arm64, macOS, Windows |
 | SQLite self-test (exempt from the lock) writes nothing into a data directory, held or not; result refused inside it | ✅ E2E + 🧪 Unit | `single-instance.spec.ts`; `sqliteSelfTest.test.ts` |
 | Self-test result file: exclusive creation; existing file, hard link, dangling or other symbolic link refused unchanged; resolution errors fail closed; a swap during or after creation cannot redirect the write; descriptors always closed | ✅ E2E + 🧪 Unit | `single-instance.spec.ts` (existing file); `sqliteSelfTest.test.ts` |
-| Native enforcement on macOS and Windows | ✋ Manual | macOS with VERM-261; Windows at a future platform acceptance |
+| Native packaged enforcement on macOS and Windows | ✋ Manual | macOS with VERM-261; Windows at a future platform acceptance |

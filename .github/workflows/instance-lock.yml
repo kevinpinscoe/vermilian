@@ -5,13 +5,31 @@ name: Instance lock contention
 # abstract Unix socket (Linux), O_EXLOCK (macOS), named pipe (Windows). Plain
 # Node, no dependencies installed, no Electron, no window, temporary
 # directories only.
+#
+# The same script runs under Electron's own Node and libuv on every platform in
+# sqlite-packaged-check.yml, which installs dependencies; this workflow
+# deliberately installs nothing.
+#
+# It runs on pull requests and on main for every change that could affect
+# ownership: the lock module, the start-up code that uses it, the stress script
+# and this workflow.
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - app/src/main/instanceLock.ts
+      - app/src/main/singleInstance.ts
+      - app/src/main.ts
+      - app/scripts/instance-lock-stress.mjs
+      - .github/workflows/instance-lock.yml
   pull_request:
     branches: [main]
     paths:
       - app/src/main/instanceLock.ts
+      - app/src/main/singleInstance.ts
+      - app/src/main.ts
       - app/scripts/instance-lock-stress.mjs
       - .github/workflows/instance-lock.yml
 

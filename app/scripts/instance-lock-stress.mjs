@@ -5,17 +5,25 @@
 //
 //   node scripts/instance-lock-stress.mjs [--rounds 1000] [--out result.json]
 //
-// Workers are separate Node processes. Contenders start acquiring at one shared
-// instant (busy-wait on the clock), and an owner keeps its ownership until the
-// result of every contender in the round is known, so sequential ownership can
-// never be mistaken for simultaneous ownership.
+// Workers are separate processes. Contenders start at one shared instant: each
+// spins until the coordinator's "go" file appears, reads the start time in it,
+// and spins on the system-wide monotonic clock (process.hrtime: CLOCK_MONOTONIC,
+// mach_absolute_time, QueryPerformanceCounter) until that time. Each measures
+// its claim on the same clock: t0 just before claimOwnership(), t1 just after
+// it returns (the kernel decides inside that synchronous call). A round counts
+// as overlapping when every contender's [t0, t1] overlaps every other's. An
+// owner keeps its ownership until the result of every contender in the round
+// is known, so sequential ownership can never be mistaken for simultaneous.
+//
+// Under Electron (ELECTRON_RUN_AS_NODE=1 with an unfused electron binary) the
+// same script exercises the libuv embedded in Electron.
 
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { acquireOwnership, requestActivation } from '../src/main/instanceLock.ts';
+import { acquireOwnership, claimOwnership, requestActivation } from '../src/main/instanceLock.ts';
 
 const SELF = fileURLToPath(import.meta.url);
 
@@ -36,18 +44,30 @@ async function worker() {
         // Spin until the coordinator creates the shared "go" file, so every
         // contender starts at the same moment across processes.
         if (m.go) {
-          while (!fs.existsSync(m.go)) {
-            // Spin.
+          let at = '';
+          while (!at) {
+            try {
+              at = fs.readFileSync(m.go, 'utf8');
+            } catch {
+              // Not there yet: spin.
+            }
+          }
+          const start = BigInt(at);
+          while (process.hrtime.bigint() < start) {
+            // Spin to the shared instant.
           }
         }
-        const t0 = performance.timeOrigin + performance.now();
-        const r = await acquireOwnership(m.dir);
-        const t1 = performance.timeOrigin + performance.now();
+        const t0 = process.hrtime.bigint();
+        const claim = claimOwnership(m.dir);
+        const t1 = process.hrtime.bigint();
+        const r = await claim.outcome;
         if (r.kind === 'owner') {
           own = r;
           r.onActivate(() => send({ op: 'activated' }));
         }
-        send({ op: 'result', kind: r.kind, code: r.code, message: r.message, t0, t1 });
+        // The synchronous answer and the settled outcome must agree.
+        const consistent = claim.owner === (r.kind === 'owner');
+        send({ op: 'result', kind: r.kind, code: r.code, message: r.message, t0: String(t0), t1: String(t1), consistent });
       } else if (m.op === 'release') {
         await own.release();
         own = null;
@@ -97,7 +117,7 @@ async function worker() {
 
 class Worker {
   constructor() {
-    this.proc = spawn(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', SELF, '--worker'], { stdio: ['pipe', 'pipe', 'inherit'] });
+    this.proc = spawn(process.execPath, [...process.execArgv, SELF, '--worker'], { stdio: ['pipe', 'pipe', 'inherit'] });
     this.queue = [];
     this.waiters = [];
     this.exited = new Promise((r) => this.proc.on('exit', (code, signal) => r({ code, signal })));
@@ -147,12 +167,21 @@ async function round(workers, dirs) {
   const go = path.join(GO_DIR, `go-${goSeq++}`);
   workers.forEach((w, i) => w.send({ op: 'acquire', dir: dirs[i], go }));
   await new Promise((r) => setTimeout(r, 15));
-  fs.writeFileSync(go, '');
+  // Written whole (rename), so a worker never reads a partial time.
+  fs.writeFileSync(`${go}.tmp`, String(process.hrtime.bigint() + 30_000_000n));
+  fs.renameSync(`${go}.tmp`, go);
   const res = await Promise.all(workers.map((w) => w.next('result')));
   fs.rmSync(go, { force: true });
   if (res.length > 1) {
     overlap.rounds++;
-    if (Math.max(...res.map((x) => x.t0)) < Math.min(...res.map((x) => x.t1))) overlap.overlapping++;
+    const t0 = res.map((x) => BigInt(x.t0));
+    const t1 = res.map((x) => BigInt(x.t1));
+    const maxT0 = t0.reduce((a, b) => (b > a ? b : a));
+    const minT1 = t1.reduce((a, b) => (b < a ? b : a));
+    if (maxT0 < minT1) overlap.overlapping++;
+    // Spread of the start instants, for the report.
+    const minT0 = t0.reduce((a, b) => (b < a ? b : a));
+    overlap.maxStartSpreadNs = Math.max(overlap.maxStartSpreadNs ?? 0, Number(maxT0 - minT0));
   }
   return res;
 }
@@ -182,9 +211,10 @@ function tally(results, group) {
 async function contention(n, rounds) {
   overlap.rounds = 0;
   overlap.overlapping = 0;
+  overlap.maxStartSpreadNs = 0;
   const dir = tmpDir(`c${n}`);
   const workers = await spawnWorkers(n);
-  const out = { test: `contention-${n}`, rounds, duplicateOwners: 0, noOwner: 0, errors: 0, wins: {} };
+  const out = { test: `contention-${n}`, rounds, duplicateOwners: 0, noOwner: 0, errors: 0, inconsistent: 0, wins: {} };
   for (let r = 0; r < rounds; r++) {
     const res = await round(workers, Array(n).fill(dir));
     const { owners, errors } = tally(res, Array(n).fill(0));
@@ -192,15 +222,17 @@ async function contention(n, rounds) {
     if (count > 1) out.duplicateOwners++;
     if (count === 0) out.noOwner++;
     out.errors += errors;
+    out.inconsistent += res.filter((x) => !x.consistent).length;
     if (errors && !out.firstError) out.firstError = res.find((x) => x.kind === 'error');
     const winner = res.findIndex((x) => x.kind === 'owner');
     out.wins[winner] = (out.wins[winner] ?? 0) + 1;
     await releaseOwners(workers, res);
   }
   workers.forEach((w) => w.send({ op: 'exit' }));
-  // Measured with each process's own clock: evidence of simultaneity, not a pass condition.
+  // Measured on the system-wide monotonic clock: evidence of simultaneity, not a pass condition.
   out.overlappingRounds = overlap.overlapping;
-  out.pass = out.duplicateOwners === 0 && out.noOwner === 0 && out.errors === 0;
+  out.maxStartSpreadMicros = Math.round(overlap.maxStartSpreadNs / 1000);
+  out.pass = out.duplicateOwners === 0 && out.noOwner === 0 && out.errors === 0 && out.inconsistent === 0;
   return out;
 }
 
@@ -394,6 +426,8 @@ async function main() {
     platform: process.platform,
     arch: process.arch,
     node: process.version,
+    uv: process.versions.uv,
+    electron: process.versions.electron ?? null,
     os: `${os.type()} ${os.release()}`,
     seconds: Math.round((Date.now() - started) / 1000),
     pass: results.every((r) => r.pass),

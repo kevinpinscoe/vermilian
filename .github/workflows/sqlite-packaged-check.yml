@@ -32,6 +32,13 @@ name: SQLite packaged check
 # with the same Info.plist identity, code-signature state and Gatekeeper
 # assessment, and the same identity as the app in the previous release's .dmg.
 #
+# The jobs also run the data-directory ownership contention tests (VERM-174,
+# scripts/instance-lock-stress.mjs) under Electron's own Node and libuv, using
+# the unfused electron binary of the installed devDependency with
+# ELECTRON_RUN_AS_NODE=1 (the packaged app has that fuse off), so the
+# first-instance named pipe on Windows and the other primitives are verified in
+# the runtime Vermilian ships, not only in standalone Node.
+#
 # Only small reports are uploaded, never a package. No extra job and no extra
 # permission: artifact upload does not use GITHUB_TOKEN, and the previous
 # release's .dmg is a public download checked against its checksums.txt.
@@ -50,6 +57,9 @@ on:
       - app/vite.main.config.ts
       - app/src/main.ts
       - app/src/main/services/sqliteSelfTest.ts
+      - app/src/main/instanceLock.ts
+      - app/src/main/singleInstance.ts
+      - app/scripts/instance-lock-stress.mjs
       - .github/workflows/sqlite-packaged-check.yml
 
 concurrency:
@@ -174,3 +184,24 @@ jobs:
             console.log(JSON.stringify(r, null, 2));
             if (!r.ok) process.exit(1);
           '
+
+      # VERM-174: the ownership contention tests in Electron's runtime. The
+      # electron package resolves (and, on a fresh install, fetches) the same
+      # pinned Electron the app is packaged with.
+      - name: Ownership contention under Electron's Node and libuv
+        timeout-minutes: 30
+        run: |
+          e=$(node -p 'require("electron")')
+          if [ "$RUNNER_OS" = Windows ]; then e=$(cygpath -u "$e"); fi
+          ELECTRON_RUN_AS_NODE=1 "$e" -p 'JSON.stringify({ electron: process.versions.electron, node: process.versions.node, uv: process.versions.uv })'
+          ELECTRON_RUN_AS_NODE=1 "$e" --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/instance-lock-stress.mjs \
+            --rounds 1000 --out "$RUNNER_TEMP/instance-lock-electron-${{ matrix.os }}.json"
+
+      - name: Upload the Electron contention results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: instance-lock-electron-${{ matrix.os }}
+          path: ${{ runner.temp }}/instance-lock-electron-${{ matrix.os }}.json
+          retention-days: 30
+          if-no-files-found: warn

@@ -644,15 +644,34 @@ disk.
 - **Finished files may be copied** by any means: a Runway snapshot export and a verified backup from
   `runway-backups/` (later also a workspace export, and a backup from `state-backups/` once it has
   its final name). A copy of a database taken while Vermilian is running is not a finished file.
-- Only **one Vermilian process** runs per data directory (VERM-174, from the first release that
-  includes it). Launching Vermilian again on the same directory, by any path to it (a symbolic link
-  included), shows and focuses the window that is already open and the new process exits. Separate
-  data directories (`--user-data-dir`) still run side by side. A crashed or killed instance does not
-  block the next launch. **It is not a lock between computers**: two computers must never share a
-  data directory. **Known defect (VERM-174, open):** two launches started at the same moment can
-  occasionally both start (about 1 in 100 in isolated tests on Linux), because Electron's lock
-  does not always settle that race. Until it is fixed, do not start Vermilian twice at once on
-  the same directory.
+- Only **one Vermilian process** runs per data directory (VERM-174, ADR-0014 §10, from the first
+  release that includes it). Launching Vermilian again on the same directory, by any path to it
+  (a symbolic link, a `..` or a different letter case included), shows and focuses the window that
+  is already open, and the new process exits with code 0. That holds when both start at the same
+  moment, while the first is still starting (its window is shown once it is ready) and when the
+  first does not answer (the new launch gives up after 3 seconds and leaves it alone; it is never
+  terminated or taken over). Separate data directories (`--user-data-dir`) still run side by side.
+  A crashed or killed instance does not block the next launch, and there is no lock file to clean
+  up. **It is not a lock between computers**: two computers must never share a data directory.
+  - **How it works.** Ownership is an operating-system object released when the process ends,
+    however it ends: an abstract Unix socket on Linux, an `O_EXLOCK` lock on
+    `vermilian-owner.lock` in the data directory on macOS, a first-instance named pipe on Windows.
+    It is keyed on the directory's file-system identity, never on a user name, environment
+    variable or path. It is taken before anything else starts and held until the process exits.
+    A launch that does not own the directory never opens it: its Chromium runs on a private
+    scratch profile until it exits.
+  - **Exit code 5: "Vermilian cannot start".** The data directory could not be resolved or
+    identified, or ownership could not be established for a reason other than another running
+    instance. Nothing was initialized. A `--user-data-dir` that cannot be used is such an error:
+    Vermilian never falls back to the default profile (Chromium may create that directory,
+    empty, before Vermilian starts; nothing is written into it). Check that the data directory is
+    a local directory you can write to; a network file system is not supported.
+  - **Never delete, replace or move `vermilian-owner.lock`** (macOS) while Vermilian may be running,
+    and do not exclude it from a restore of the data directory by replacing the directory itself.
+    Recovery, migration, backup cleanup and workspace import leave it in place.
+  - **Limits.** On Linux, launches in separate network namespaces (some sandboxes) do not see each
+    other's ownership. Another local user can occupy the Linux socket name or the Windows pipe
+    name; Vermilian then refuses to start instead of starting twice.
   - The packaged SQLite self-test (`VERMILIAN_SQLITE_SELFTEST_OUT`, CI only) is deliberately
     exempt from the lock. It works only in a temporary directory of its own, opens no Vermilian
     database, creates no window, registers nothing, recovers no timer, reaches no tracker and exits
@@ -663,11 +682,12 @@ disk.
     overwritten. CI uses a new name for every run and rerun. Limitation: Node offers no
     `openat()`, so a directory swapped for a link at the moment of creation can still cause a new,
     empty file to be created elsewhere; it is detected, never written, and removed.
-  - **Validation by platform.** Enforcement is tested end to end on Linux (isolated Xvfb). The
-    packaged SQLite checks on macOS and Windows prove only that the packaged app runs SQLite there;
-    they do not establish single-instance enforcement on those systems. Native macOS enforcement
-    is accepted with the Mac personal preview (VERM-261); Windows enforcement stays unvalidated
-    until a Windows platform acceptance.
+  - **Validation by platform.** The packaged app is tested end to end on Linux (isolated Xvfb). The
+    ownership primitives are stress-tested natively on Linux x64 and arm64, macOS and Windows, in
+    standalone Node and in Electron's own Node and libuv (`instance-lock.yml`,
+    `sqlite-packaged-check.yml`). Native packaged acceptance on macOS is VERM-261; a packaged
+    Windows test does not exist yet, so Windows enforcement rests on the runtime tests until a
+    Windows platform acceptance.
 
 ### Moving data between computers
 

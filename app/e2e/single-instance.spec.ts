@@ -8,10 +8,13 @@ import type { IsolatedProcess } from './helpers/electronLaunch';
 import { freshUserDataDir, launchAppWithUserDataDir, launchSecondInstance, startInstance } from './helpers/launch';
 
 // VERM-174 (ADR-0014 §10): one Vermilian process per application data
-// directory. A second launch on the same directory, however the directory is
-// spelled, exits by itself and the first instance shows and focuses its window;
-// separate directories run side by side; a killed instance never blocks the
-// next launch. Every launch is isolated (VERM-154): private display, fresh
+// directory, owned through an OS-level lock (src/main/instanceLock.ts). A
+// second launch on the same directory, however the directory is spelled,
+// exits by itself and the first instance shows and focuses its window, also
+// when the second arrives while the first is still starting; an unresponsive
+// owner is neither terminated nor taken over; separate directories run side by
+// side; a killed instance never blocks the next launch; an acquisition error
+// stops the launch before initialization. Every launch is isolated (VERM-154): private display, fresh
 // profile directories, fake tracker.
 
 const apps: ElectronApplication[] = [];
@@ -141,11 +144,16 @@ async function step<T>(label: string, promise: Promise<T>, ms: number, procs: Is
   }
 }
 
-function linkTarget(p: string): string {
+// The abstract ownership sockets currently listening (Linux), for a failure report.
+function ownershipEndpoints(): string[] {
   try {
-    return fs.readlinkSync(p);
-  } catch (err) {
-    return `(${(err as NodeJS.ErrnoException).code ?? String(err)})`;
+    return fs
+      .readFileSync('/proc/net/unix', 'utf-8')
+      .split('\n')
+      .map((l) => l.trim().split(/\s+/).at(-1) ?? '')
+      .filter((n) => n.startsWith('@vermilian-'));
+  } catch {
+    return [];
   }
 }
 
@@ -194,17 +202,15 @@ test('two launches started at the same moment on one directory: one owner, one c
       const dir = freshUserDataDir();
       const initLog = path.join(logs, `round-${round}.log`);
       const env = { VERMILIAN_E2E_INIT_LOG: initLog };
-      // Chromium's own record of the lock handshake, for a failure report.
-      const logArgs = ['--enable-logging=stderr', '--vmodule=process_singleton*=2'];
 
       // Both started back to back, neither waiting for anything.
-      const a = startInstance(dir, env, logArgs);
-      const b = startInstance(dir, env, logArgs);
+      const a = startInstance(dir, env);
+      const b = startInstance(dir, env);
       started.push(a, b);
       const outputs = () =>
         [
           `init log: ${JSON.stringify(readInitLog(initLog))}`,
-          `lock: ${linkTarget(path.join(dir, 'SingletonLock'))}; socket: ${linkTarget(path.join(dir, 'SingletonSocket'))}`,
+          `ownership endpoints: ${JSON.stringify(ownershipEndpoints())}`,
           ...[a, b].map((p) => `pid ${p.pid}: ${procState(p.pid)}`),
           `--- a (pid ${a.pid}) ---\n${a.output()}`,
           `--- b (pid ${b.pid}) ---\n${b.output()}`,
@@ -342,5 +348,208 @@ test('the SQLite self-test writes nothing into a data directory, whether or not 
     expect((await windowState(first)).count).toBe(1);
   } finally {
     fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+// Every process in the tree rooted at `pid` (Linux).
+function processTree(pid: number): number[] {
+  const children = new Map<number, number[]>();
+  for (const e of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(e)) continue;
+    try {
+      const st = fs.readFileSync(`/proc/${e}/stat`, 'utf-8');
+      const ppid = Number(st.slice(st.lastIndexOf(')') + 2).split(' ')[1]);
+      children.set(ppid, [...(children.get(ppid) ?? []), Number(e)]);
+    } catch {
+      // Ended while being read.
+    }
+  }
+  const out: number[] = [];
+  const walk = (p: number) => {
+    out.push(p);
+    for (const c of children.get(p) ?? []) walk(c);
+  };
+  walk(pid);
+  return out;
+}
+
+function gone(pid: number): boolean {
+  try {
+    const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
+    return st.slice(st.lastIndexOf(')') + 2).startsWith('Z');
+  } catch {
+    return true;
+  }
+}
+
+// Everything in a profile, Chromium's files included: type, size,
+// modification time, inode and content hash (link target for links).
+function profileSnapshot(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (d: string) => {
+    for (const name of fs.readdirSync(d)) {
+      const p = path.join(d, name);
+      const st = fs.lstatSync(p);
+      const rel = path.relative(dir, p);
+      if (st.isSymbolicLink()) out[rel] = `link:${fs.readlinkSync(p)}:${st.mtimeMs}`;
+      else if (st.isDirectory()) {
+        out[rel] = `dir:${st.mtimeMs}:${st.ino}`;
+        walk(p);
+      } else if (st.isFile()) {
+        out[rel] = `file:${st.size}:${st.mtimeMs}:${st.ino}:${createHash('sha256').update(fs.readFileSync(p)).digest('hex')}`;
+      } else out[rel] = `other:${st.mode}`;
+    }
+  };
+  out['.'] = `dir:${fs.statSync(dir).mtimeMs}`;
+  walk(dir);
+  return out;
+}
+
+// Waits until nothing in the profile has changed for a few seconds.
+async function quiet(dir: string): Promise<void> {
+  let last = JSON.stringify(profileSnapshot(dir));
+  let stable = 0;
+  for (let i = 0; i < 60 && stable < 6; i++) {
+    await new Promise((r) => setTimeout(r, 500));
+    const now = JSON.stringify(profileSnapshot(dir));
+    stable = now === last ? stable + 1 : 0;
+    last = now;
+  }
+  if (stable < 6) throw new Error('the profile never stopped changing');
+}
+
+test('a launch while the owner is still starting is refused, and the owner shows its window once it is up', async () => {
+  const dir = freshUserDataDir();
+  const logs = fs.mkdtempSync(path.join(os.tmpdir(), 'vermilian-init-log-'));
+  const initLog = path.join(logs, 'init.log');
+  try {
+    // The owner holds the directory but stays in start-up for 8 s (e2e hook).
+    const owner = await launchAppWithUserDataDir(dir, { VERMILIAN_E2E_INIT_DELAY_MS: '8000', VERMILIAN_E2E_INIT_LOG: initLog });
+    apps.push(owner);
+    const second = await launchSecondInstance(dir);
+    expect(second.code, second.output).toBe(0);
+    expect(second.signal).toBeNull();
+    // Refused while the owner had not initialized yet: its request was queued.
+    expect(readInitLog(initLog)).toEqual([]);
+    expect(second.output).toContain('its window was asked to show');
+    await owner.firstWindow();
+    await expect.poll(() => readInitLog(initLog), { timeout: 30_000 }).toEqual([owner.process().pid]);
+    // Delivered once, after initialization.
+    await expect.poll(() => secondInstanceCount(owner)).toBe(1);
+    await expect.poll(() => windowState(owner)).toEqual({ count: 1, visible: true, minimized: false });
+  } finally {
+    fs.rmSync(logs, { recursive: true, force: true });
+  }
+});
+
+test('an unresponsive owner is neither terminated nor taken over, and the refused launch writes nothing into its profile', async () => {
+  test.setTimeout(120_000);
+  const dir = freshUserDataDir();
+  const owner = await open(dir);
+  await quiet(dir);
+  const tree = processTree(owner.process().pid as number);
+  for (const pid of tree) process.kill(pid, 'SIGSTOP');
+  try {
+    // Nothing of the owner can write while it is stopped, so any change is the
+    // refused launch's.
+    const before = profileSnapshot(dir);
+    const t0 = Date.now();
+    const second = await launchSecondInstance(dir, 60_000);
+    expect(second.code, second.output).toBe(0);
+    expect(second.signal).toBeNull();
+    expect(second.output).toContain('did not answer');
+    expect(Date.now() - t0).toBeLessThan(30_000);
+    expect(profileSnapshot(dir)).toEqual(before);
+    for (const pid of tree) expect(gone(pid), `owner process ${pid}`).toBe(false);
+  } finally {
+    for (const pid of tree) process.kill(pid, 'SIGCONT');
+  }
+  // Still the owner, and working.
+  expect((await windowState(owner)).count).toBe(1);
+  const third = await launchSecondInstance(dir);
+  expect(third.code, third.output).toBe(0);
+  await expect((await owner.firstWindow()).locator('body')).toBeVisible();
+});
+
+test('a launch that cannot establish ownership stops before initialization, with its own exit code', async () => {
+  const logs = fs.mkdtempSync(path.join(os.tmpdir(), 'vermilian-init-log-'));
+  const initLog = path.join(logs, 'init.log');
+  // A data directory that cannot exist: its parent is a regular file.
+  const blocker = path.join(logs, 'not-a-directory');
+  fs.writeFileSync(blocker, 'x');
+  // Chromium falls back to the default profile when --user-data-dir is
+  // unusable: HOME and XDG_CONFIG_HOME point into the test directory, so any
+  // such fallback could only ever land there, never in a real profile.
+  const home = path.join(logs, 'home');
+  fs.mkdirSync(home);
+  try {
+    const p = startInstance(path.join(blocker, 'profile'), {
+      VERMILIAN_E2E_INIT_LOG: initLog,
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+    });
+    const end = await p.exited;
+    expect(end.code, `signal ${end.signal}\n${end.output}`).toBe(5);
+    expect(end.output).toContain('Vermilian cannot start');
+    expect(readInitLog(initLog)).toEqual([]);
+    expect(fs.readFileSync(blocker, 'utf-8')).toBe('x');
+    // Not the fallback either. Chromium itself creates the default profile
+    // directory before Vermilian's code runs; nothing may be written into it.
+    const fallback = path.join(home, '.config', 'Vermilian');
+    expect(fs.existsSync(fallback) ? fs.readdirSync(fallback) : []).toEqual([]);
+  } finally {
+    fs.rmSync(logs, { recursive: true, force: true });
+  }
+});
+
+test('a launch during the owner\'s shutdown never runs beside it', async () => {
+  test.setTimeout(120_000);
+  const dir = freshUserDataDir();
+  const logs = fs.mkdtempSync(path.join(os.tmpdir(), 'vermilian-init-log-'));
+  const initLog = path.join(logs, 'init.log');
+  const env = { VERMILIAN_E2E_INIT_LOG: initLog };
+  const started: IsolatedProcess[] = [];
+  try {
+    const owner = startInstance(dir, env);
+    started.push(owner);
+    await expect.poll(() => readInitLog(initLog), { timeout: 30_000 }).toEqual([owner.pid]);
+    await new Promise((r) => setTimeout(r, 2_000));
+    process.kill(owner.pid, 'SIGTERM');
+    // Launch again and again while it shuts down, until one launch owns the directory.
+    let next: IsolatedProcess | undefined;
+    for (let i = 0; i < 40 && !next; i++) {
+      const p = startInstance(dir, env);
+      started.push(p);
+      for (;;) {
+        if (readInitLog(initLog).includes(p.pid)) {
+          // Initialized: the old owner must be gone by now.
+          expect(gone(owner.pid), 'the previous owner had ended when the next one initialized').toBe(true);
+          next = p;
+          break;
+        }
+        if (!p.running()) {
+          const end = await p.exited;
+          expect(end.code, end.output).toBe(0);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+    expect(next, 'a launch owned the directory after the shutdown').toBeDefined();
+    expect((await owner.exited).code).toBe(0);
+    expect(readInitLog(initLog)).toEqual([owner.pid, next?.pid]);
+    process.kill(next?.pid as number, 'SIGTERM');
+    expect((await next?.exited)?.code).toBe(0);
+    for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.sqlite'))) {
+      const db = new DatabaseSync(path.join(dir, name), { readOnly: true });
+      try {
+        expect(db.prepare('PRAGMA integrity_check').get(), name).toEqual({ integrity_check: 'ok' });
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
+    for (const proc of started) if (proc.running()) process.kill(proc.pid, 'SIGKILL');
+    fs.rmSync(logs, { recursive: true, force: true });
   }
 });

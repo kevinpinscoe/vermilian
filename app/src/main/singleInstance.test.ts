@@ -1,4 +1,4 @@
-// VERM-174: data directory resolution, lock order and focusing (vitest).
+// VERM-174: data directory resolution, start-up order and focusing (vitest).
 // The packaged behaviour (second process exits, first focused, separate
 // directories side by side, crash recovery) is in e2e/single-instance.spec.ts.
 
@@ -6,12 +6,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Owner, Ownership } from './instanceLock';
 import {
-  enforceSingleInstance,
   focusWindow,
+  OWNERSHIP_ERROR_EXIT,
   resolveDataDirectory,
+  startSingleInstance,
   type FocusableWindow,
-  type SingleInstanceApp,
+  type StartupApp,
+  type StartupHooks,
 } from './singleInstance';
 
 let root: string;
@@ -85,85 +88,233 @@ describe('resolveDataDirectory', () => {
 });
 
 /** A fake Electron app that records the order of calls. */
-function fakeApp(userData: string, lockGranted: boolean) {
+function fakeApp(userData: string, userDataSwitch?: string) {
   const calls: string[] = [];
-  const listeners: Array<() => void> = [];
   let path = userData;
-  const app: SingleInstanceApp = {
+  let ready!: () => void;
+  const readyP = new Promise<void>((r) => (ready = r));
+  const app: StartupApp = {
+    commandLine: {
+      hasSwitch: (n) => n === 'user-data-dir' && userDataSwitch !== undefined,
+      getSwitchValue: (n) => (n === 'user-data-dir' ? (userDataSwitch ?? '') : ''),
+    },
     getPath: () => {
       calls.push('getPath');
       return path;
     },
-    setPath: (_name, p) => {
-      calls.push(`setPath ${p}`);
-      path = p;
+    setPath: (name, p) => {
+      calls.push(`setPath ${name} ${p}`);
+      if (name === 'userData') path = p;
     },
-    requestSingleInstanceLock: () => {
-      calls.push(`lock ${path}`);
-      return lockGranted;
-    },
+    whenReady: () => readyP,
     exit: (code) => {
       calls.push(`exit ${code}`);
     },
-    on: (event, listener) => {
-      calls.push(`on ${event}`);
-      listeners.push(listener);
-    },
   };
-  return { app, calls, listeners, path: () => path };
+  return { app, calls, ready: () => ready() };
 }
 
-describe('enforceSingleInstance', () => {
-  it('resolves the directory, points Electron at it, and only then takes the lock', () => {
+/** A fake owner whose activation queue behaves like instanceLock's. */
+function fakeOwner() {
+  const lost: Array<(r: string) => void> = [];
+  let listener: (() => void) | undefined;
+  const owner: Owner = {
+    kind: 'owner',
+    key: 'k',
+    onActivate: (l) => (listener = l),
+    onLost: (l) => void lost.push(l),
+    activationAvailable: () => true,
+    release: async () => undefined,
+  };
+  return { owner, lose: (r: string) => lost.forEach((l) => l(r)), activate: () => listener?.() };
+}
+
+function hooks(calls: string[], over: Partial<StartupHooks> = {}): StartupHooks {
+  return {
+    initialize: () => void calls.push('initialize'),
+    activate: () => void calls.push('activate'),
+    reportError: (m) => void calls.push(`reportError ${m}`),
+    log: (m) => void calls.push(`log ${m}`),
+    scratchProfile: () => '/scratch',
+    ...over,
+  };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe('startSingleInstance', () => {
+  it('resolves the directory, points Electron at it, and only then claims it', async () => {
     const real = join(root, 'real');
     mkdirSync(real);
     const link = join(root, 'link');
     symlinkSync(real, link, 'dir');
-    const { app, calls } = fakeApp(link, true);
-    const result = enforceSingleInstance(app, { focusExisting: () => undefined });
-    expect(result).toEqual({ primary: true, dataDir: real });
-    expect(calls).toEqual(['getPath', `setPath ${real}`, `lock ${real}`, 'on second-instance']);
+    const { app, calls, ready } = fakeApp(link);
+    const { owner } = fakeOwner();
+    const r = startSingleInstance(app, hooks(calls, { claim: (d) => (calls.push(`claim ${d}`), { owner: true, outcome: Promise.resolve(owner) }) }));
+    expect(r.owner).toBe(true);
+    expect(calls).toEqual(['getPath', `setPath userData ${real}`, `claim ${real}`]);
+    ready();
+    expect(await r.settled).toBe('owner');
+    expect(calls.slice(3)).toEqual(['initialize']);
   });
 
-  it('does not call setPath when the path is already canonical', () => {
+  it('initializes only after both ownership and ready, exactly once', async () => {
     const dir = join(root, 'Vermilian');
-    mkdirSync(dir);
-    const { app, calls } = fakeApp(dir, true);
-    enforceSingleInstance(app, { focusExisting: () => undefined });
-    expect(calls).toEqual(['getPath', `lock ${dir}`, 'on second-instance']);
+    const { app, calls, ready } = fakeApp(dir);
+    const { owner, activate } = fakeOwner();
+    let grant!: (o: Ownership) => void;
+    const outcome = new Promise<Ownership>((r) => (grant = r));
+    const r = startSingleInstance(app, hooks(calls, { claim: () => ({ owner: true, outcome }) }));
+    ready();
+    await tick();
+    expect(calls).not.toContain('initialize'); // ready, but ownership not yet settled
+    grant(owner);
+    await r.settled;
+    expect(calls.filter((c) => c === 'initialize')).toHaveLength(1);
+    activate();
+    activate();
+    expect(calls.filter((c) => c === 'activate')).toHaveLength(2);
   });
 
-  it('exits with code 0 and registers nothing when another instance holds the directory', () => {
+  it('does not initialize before ready even when ownership is settled', async () => {
+    const { app, calls, ready } = fakeApp(join(root, 'Vermilian'));
+    const { owner } = fakeOwner();
+    const r = startSingleInstance(app, hooks(calls, { claim: () => ({ owner: true, outcome: Promise.resolve(owner) }) }));
+    await tick();
+    expect(calls).not.toContain('initialize');
+    ready();
+    await r.settled;
+    expect(calls).toContain('initialize');
+  });
+
+  it('a held directory: scratch profile at once, activation, exit 0, never initializes', async () => {
     const dir = join(root, 'Vermilian');
-    const { app, calls } = fakeApp(dir, false);
-    const result = enforceSingleInstance(app, { focusExisting: () => undefined });
-    expect(result).toEqual({ primary: false, dataDir: dir });
-    expect(calls).toEqual(['getPath', `lock ${dir}`, 'exit 0']);
+    const { app, calls } = fakeApp(dir);
+    const asked: string[] = [];
+    const r = startSingleInstance(
+      app,
+      hooks(calls, {
+        claim: () => ({ owner: false, outcome: Promise.resolve({ kind: 'held', key: 'k' }) }),
+        requestActivation: async (d) => (asked.push(d), true),
+      }),
+    );
+    // Synchronously, before any await: Chromium is pointed away from the data directory.
+    expect(calls).toEqual(['getPath', 'setPath userData /scratch', 'setPath sessionData /scratch']);
+    expect(await r.settled).toBe('held');
+    expect(asked).toEqual([dir]);
+    expect(calls).toContain('exit 0');
+    expect(calls).not.toContain('initialize');
   });
 
-  it('focuses the existing window when a second launch is refused', () => {
-    const { app, listeners } = fakeApp(join(root, 'Vermilian'), true);
-    let focused = 0;
-    enforceSingleInstance(app, { focusExisting: () => focused++ });
-    listeners.forEach((l) => l());
-    listeners.forEach((l) => l());
-    expect(focused).toBe(2);
+  it('a held directory whose owner does not answer still exits 0 without initializing', async () => {
+    const { app, calls } = fakeApp(join(root, 'Vermilian'));
+    const r = startSingleInstance(
+      app,
+      hooks(calls, {
+        claim: () => ({ owner: false, outcome: Promise.resolve({ kind: 'held', key: 'k' }) }),
+        requestActivation: async () => false,
+      }),
+    );
+    expect(await r.settled).toBe('held');
+    expect(calls.at(-1)).toBe('exit 0');
+    expect(calls.some((c) => c.startsWith('log ') && c.includes('did not answer'))).toBe(true);
+    expect(calls).not.toContain('initialize');
   });
 
-  it('never takes the lock when the directory cannot be resolved', () => {
-    const { app, calls } = fakeApp(join(root, 'Vermilian'), true);
-    expect(() =>
-      enforceSingleInstance(app, {
-        focusExisting: () => undefined,
+  it('an acquisition error is reported after ready and exits with its own code, never initializing', async () => {
+    const { app, calls, ready } = fakeApp(join(root, 'Vermilian'));
+    const r = startSingleInstance(
+      app,
+      hooks(calls, { claim: () => ({ owner: false, outcome: Promise.resolve({ kind: 'error', message: 'boom', code: 'EIO' }) }) }),
+    );
+    await tick();
+    expect(calls).not.toContain('reportError boom');
+    ready();
+    expect(await r.settled).toBe('error');
+    expect(calls.slice(-2)).toEqual(['reportError boom', `exit ${OWNERSHIP_ERROR_EXIT}`]);
+    expect(OWNERSHIP_ERROR_EXIT).not.toBe(0);
+    expect(calls).not.toContain('initialize');
+  });
+
+  it('never claims when the directory cannot be resolved, and fails closed', async () => {
+    const { app, calls, ready } = fakeApp(join(root, 'Vermilian'));
+    let claimed = false;
+    const r = startSingleInstance(
+      app,
+      hooks(calls, {
+        claim: () => ((claimed = true), { owner: true, outcome: Promise.resolve(fakeOwner().owner) }),
         fs: {
           mkdir: () => {
             throw new Error('EACCES');
           },
-          realpath: (p) => p,
+          realpath: (p: string) => p,
         },
       }),
-    ).toThrow('EACCES');
-    expect(calls).toEqual(['getPath']);
+    );
+    ready();
+    expect(await r.settled).toBe('error');
+    expect(claimed).toBe(false);
+    expect(calls).toContain('setPath userData /scratch');
+    expect(calls.at(-1)).toBe(`exit ${OWNERSHIP_ERROR_EXIT}`);
+    expect(calls).not.toContain('initialize');
+  });
+
+  it('fails closed when --user-data-dir is unusable, never owning the fallback Electron reports', async () => {
+    const file = join(root, 'a-file');
+    writeFileSync(file, 'x');
+    const fallback = join(root, 'default-profile');
+    mkdirSync(fallback);
+    const { app, calls, ready } = fakeApp(fallback, join(file, 'profile'));
+    let claimed = false;
+    const r = startSingleInstance(app, hooks(calls, { claim: () => ((claimed = true), { owner: true, outcome: Promise.resolve(fakeOwner().owner) }) }));
+    ready();
+    expect(await r.settled).toBe('error');
+    expect(claimed).toBe(false);
+    expect(calls).toContain('setPath userData /scratch');
+    expect(calls.at(-1)).toBe(`exit ${OWNERSHIP_ERROR_EXIT}`);
+  });
+
+  it('fails closed on an empty --user-data-dir', async () => {
+    const { app, calls, ready } = fakeApp(join(root, 'default-profile'), '');
+    const r = startSingleInstance(app, hooks(calls, { claim: () => ({ owner: true, outcome: Promise.resolve(fakeOwner().owner) }) }));
+    ready();
+    expect(await r.settled).toBe('error');
+  });
+
+  it('uses --user-data-dir over the path Electron reports', async () => {
+    const wanted = join(root, 'wanted');
+    const { app, calls, ready } = fakeApp(join(root, 'default-profile'), wanted);
+    const claimed: string[] = [];
+    const r = startSingleInstance(app, hooks(calls, { claim: (d) => (claimed.push(d), { owner: true, outcome: Promise.resolve(fakeOwner().owner) }) }));
+    ready();
+    expect(await r.settled).toBe('owner');
+    expect(claimed).toEqual([wanted]);
+    expect(calls).toContain(`setPath userData ${wanted}`);
+  });
+
+  it('exits at once when a non-owner cannot get a scratch profile', async () => {
+    const { app, calls } = fakeApp(join(root, 'Vermilian'));
+    const r = startSingleInstance(
+      app,
+      hooks(calls, {
+        claim: () => ({ owner: false, outcome: Promise.resolve({ kind: 'held', key: 'k' }) }),
+        scratchProfile: () => {
+          throw new Error('ENOSPC');
+        },
+      }),
+    );
+    expect(calls.at(-1)).toBe(`exit ${OWNERSHIP_ERROR_EXIT}`);
+    expect(await r.settled).toBe('error');
+  });
+
+  it('stops the process if ownership is ever lost', async () => {
+    const { app, calls, ready } = fakeApp(join(root, 'Vermilian'));
+    const { owner, lose } = fakeOwner();
+    const r = startSingleInstance(app, hooks(calls, { claim: () => ({ owner: true, outcome: Promise.resolve(owner) }) }));
+    ready();
+    await r.settled;
+    lose('closed');
+    expect(calls.at(-1)).toBe(`exit ${OWNERSHIP_ERROR_EXIT}`);
   });
 });
 
@@ -201,12 +352,18 @@ describe('focusWindow', () => {
 });
 
 describe('main.ts order', () => {
-  it('takes the lock at module load, before the ready handler and before registerIpc', () => {
+  it('claims the data directory at module load; all initialization is inside initialize()', () => {
     const src = readFileSync(join(__dirname, '..', 'main.ts'), 'utf8');
-    const lock = src.indexOf('enforceSingleInstance(app');
-    expect(lock).toBeGreaterThan(0);
-    expect(lock).toBeLessThan(src.indexOf("app.on('ready'"));
-    expect(lock).toBeLessThan(src.indexOf('registerIpc()'));
-    expect(lock).toBeLessThan(src.indexOf('ensureSettingsBackup()'));
+    const claim = src.indexOf('startSingleInstance(app');
+    const init = src.indexOf('function initialize(): void');
+    expect(claim).toBeGreaterThan(0);
+    expect(init).toBeGreaterThan(claim);
+    for (const call of ['registerIpc()', 'ensureSettingsBackup()', 'encryptPlaintextSecrets()', 'createWindow();', 'registerQuitProtection()']) {
+      expect(src.indexOf(call), call).toBeGreaterThan(init);
+    }
+    // Electron's own lock is gone, for authority and for activation.
+    expect(src).not.toContain('requestSingleInstanceLock');
+    expect(src).not.toContain("'second-instance'");
+    expect(src).not.toContain("app.on('ready'");
   });
 });

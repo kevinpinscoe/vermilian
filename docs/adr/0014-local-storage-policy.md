@@ -5,7 +5,8 @@ Status: Accepted (decisions approved 2026-12-04,
 [VERM-171](https://youtrack.kevininscoe.com/issue/VERM-171); amended by
 [ADR-0015](0015-machine-local-workspaces.md), 2026-12-10; this wording accepted by Kevin on
 2026-12-10 with the corrections applied in
-[VERM-172](https://youtrack.kevininscoe.com/issue/VERM-172)).
+[VERM-172](https://youtrack.kevininscoe.com/issue/VERM-172); section 10's mechanism changed with
+Kevin's approval on 2026-12-11, [VERM-174](https://youtrack.kevininscoe.com/issue/VERM-174)).
 
 Related: [ADR-0011](0011-workspace-isolation-and-tracker-providers.md) §7 (portable snapshots,
 clarified below), [ADR-0012](0012-workspace-runways.md) (Runway storage),
@@ -305,10 +306,66 @@ the legacy archive; the fingerprints apply to those.
 
 ### 10. One process per data directory
 
-`app.requestSingleInstanceLock()` is taken **after** the data directory is chosen (including
-`--user-data-dir`), so a second launch on the same directory exits and focuses the first, while
-separate data directories (isolated e2e profiles, two-instance tests) keep working (VERM-174). It
-lands before any consequential operation uses the journal. It is **not** a lock between computers.
+Decision D is enforced by a Vermilian-owned, OS-level ownership lock, not by Electron
+(implementation change approved by Kevin on 2026-12-11, VERM-174; the decision itself is
+unchanged). Electron's `app.requestSingleInstanceLock()` is not used at all: in VERM-174 testing it
+let two simultaneous launches both start, and it terminated an unresponsive owner after about 20
+seconds and took over its directory.
+
+**Ownership.** At module load, before Electron is ready and before any database, timer recovery,
+journal processing, configuration or state write, IPC handler, tracker operation or window, the
+data directory is resolved (including `--user-data-dir`) to its canonical path and claimed with a
+kernel object that is exclusive by construction and released by the operating system when the
+process ends, however it ends:
+
+| Platform | Ownership object |
+| --- | --- |
+| Linux | A listening Unix socket in the abstract namespace (`bind` is atomic; `EADDRINUSE` while held) |
+| macOS | `O_EXLOCK \| O_NONBLOCK \| O_NOFOLLOW` on `vermilian-owner.lock` in the data directory, which must be a regular file |
+| Windows | A named pipe created as the first instance (`FILE_FLAG_FIRST_PIPE_INSTANCE`) |
+
+The ownership key is the data directory's file-system identity only (device and inode; volume
+serial number and file ID on Windows). It contains no user name, environment variable or path, so
+symbolic links, junctions, `..`, case variants and bind mounts of one directory have one owner,
+and so does every user or environment that reaches that directory. A file system that reports no
+file identity fails closed. There is no stale-lock recovery: nothing removes another process's
+ownership, and no decision is made from process IDs, timestamps or elapsed time.
+
+**Start-up.** The owner initializes exactly once, after both ownership and Electron's readiness
+(`app.whenReady()`). A launch that is not the owner points Chromium at a private scratch profile
+before Chromium opens the protected one, asks the owner to show its window, and exits with code
+0, also when the owner is still starting or does not answer. An acquisition error is distinct
+from that refusal: the directory (`--user-data-dir` when given, never Chromium's fallback
+profile) cannot be resolved or identified, or the lock cannot be taken for any reason other than
+another owner. The launch then reports it and exits with code 5 without initializing.
+
+**Lifetime.** Ownership is held until the process ends and is released by the operating system;
+quit, window closure, SIGTERM, logout, timer checkpoint persistence, database closure and other
+shutdown work all happen while it is held. If the ownership handle ever closed while the process
+still ran, Vermilian stops rather than continue unowned.
+
+**Activation.** A dedicated local channel replaces Electron's `second-instance` event. It accepts
+one fixed request ("show the window") and nothing else: no commands, data, executable content or
+credentials. The owner queues a request that arrives before initialization and delivers it once
+afterwards, coalescing repeats; it acknowledges only a request it has delivered or queued. The
+server bounds each connection's time (2 seconds), size and the number of connections; the second
+launch has an absolute 3-second deadline. On Linux and Windows the channel is the ownership
+endpoint itself; on macOS it is a socket in the user's private temporary directory, created only by
+the lock holder, which removes a leftover endpoint only if it is that user's socket. A failed
+activation never affects ownership, and an unresponsive owner is never terminated or taken over.
+
+**The macOS lock file.** `vermilian-owner.lock` is never deleted, replaced or recreated while
+Vermilian may be running. Application-controlled database recovery and restoration, migration,
+backup retention and cleanup, workspace import and state replacement must leave it, and the data
+directory's identity, in place.
+
+**Limits.** It is **not** a lock between computers and not a distributed lock: a data directory
+shared over a network file system is unsupported (macOS may then fail closed). On Linux, abstract
+sockets are per network namespace, so launches in separate network namespaces (some sandboxes) do
+not see each other. Another local user can occupy the Linux socket name or the Windows pipe name;
+Vermilian then refuses to start rather than start twice. Native packaged acceptance on macOS is
+VERM-261; Windows packaged enforcement is validated by the contention tests in Electron's runtime,
+not by a packaged Windows test.
 
 ### Amendment by ADR-0015 (2026-12-10)
 

@@ -2,7 +2,7 @@
 import './main/e2eProcessRecorder';
 import { appendFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
 import started from 'electron-squirrel-startup';
 import { createWindow, registerQuitProtection, registerTerminationSignals } from './main/window';
 import { registerIpc } from './main/ipc';
@@ -10,7 +10,7 @@ import { windowCloseQuits } from './main/windowClose';
 import { ensureSettingsBackup } from './main/services/config';
 import { encryptPlaintextSecrets } from './main/services/credentials';
 import { runSqliteSelfTestTo } from './main/services/sqliteSelfTest';
-import { enforceSingleInstance, focusWindow } from './main/singleInstance';
+import { focusWindow, startSingleInstance } from './main/singleInstance';
 import { IS_E2E } from './main/e2e';
 import { sanitizeStamp } from './shared/buildInfo';
 
@@ -19,7 +19,7 @@ import { sanitizeStamp } from './shared/buildInfo';
 // its JSON result there, and exit without opening a window. A file is used
 // rather than stdout because Windows GUI builds do not reliably expose stdout.
 //
-// It is deliberately exempt from the single-instance lock (VERM-174): it runs
+// It is deliberately exempt from data-directory ownership (VERM-174): it runs
 // only on a fresh temporary directory of its own (sqliteSelfTest.ts), never
 // opens the data directory's databases, registers no IPC, creates no window,
 // recovers no timer and reaches no tracker, and exits as soon as it has
@@ -38,44 +38,62 @@ if (started) {
     (code) => app.exit(code),
     () => app.exit(2),
   );
-} else if (
-  // One process per data directory (VERM-174): resolved and locked here, at
-  // module load, before the ready handler opens a database, recovers a timer
-  // or writes a file. A second launch on the same directory exits at once.
-  !enforceSingleInstance(app, {
-    focusExisting: () => {
+} else {
+  // One process per data directory (VERM-174, ADR-0014 §10): resolved and
+  // claimed here, at module load, synchronously. A launch that does not own
+  // the directory never initializes: it asks the owner to show its window and
+  // exits (or reports an acquisition error). The owner initializes once, after
+  // both ownership and Electron's readiness (singleInstance.ts).
+  const { settled } = startSingleInstance(app, {
+    initialize: async () => {
+      // e2e only (VERM-174): hold the owner in start-up for a while, so a
+      // test can launch again while it is still starting.
+      const delay = Number(process.env.VERMILIAN_E2E_INIT_DELAY_MS ?? 0);
+      if (__VERMILIAN_E2E_BUILD__ && IS_E2E && delay > 0) await new Promise((r) => setTimeout(r, delay));
+      initialize();
+    },
+    activate: () => {
       if (IS_E2E) {
         const g = globalThis as { __vermilianSecondInstances?: number };
         g.__vermilianSecondInstances = (g.__vermilianSecondInstances ?? 0) + 1;
       }
-      // Before ready the window does not exist yet and is about to be created.
-      if (app.isReady()) focusWindow(BrowserWindow.getAllWindows()[0], () => createWindow());
+      focusWindow(BrowserWindow.getAllWindows()[0], () => createWindow());
     },
-  }).primary
-) {
-  // Another Vermilian already holds this data directory; this process is exiting.
-} else {
-  app.on('ready', () => {
-    // e2e only (VERM-174): one line per process that reached normal
-    // initialization, so a test can prove a refused instance never did.
-    if (__VERMILIAN_E2E_BUILD__ && IS_E2E && process.env.VERMILIAN_E2E_INIT_LOG) appendFileSync(process.env.VERMILIAN_E2E_INIT_LOG, `${process.pid}\n`);
-    // The native About panel (macOS app menu) carries the same build stamp as
-    // the in-app About dialog (VERM-197).
-    const stamp = sanitizeStamp(__BUILD_STAMP__);
-    app.setAboutPanelOptions({
-      applicationName: 'Vermilian',
-      applicationVersion: stamp.version,
-      version: `${stamp.channel}, ${stamp.commit === 'unknown' ? 'commit unknown' : stamp.commit.slice(0, 12)}, built ${stamp.buildDate}`,
-    });
-    registerIpc();
-    // Plain-text credentials left by versions before VERM-57 are encrypted
-    // as soon as safeStorage can; Settings reports any that remain.
-    if (process.env.VERMILIAN_E2E !== '1') void encryptPlaintextSecrets().catch(() => {});
-    void ensureSettingsBackup();
-    registerQuitProtection();
-    registerTerminationSignals();
-    createWindow();
+    reportError: (message) => {
+      if (!IS_E2E) dialog.showErrorBox('Vermilian cannot start', message);
+    },
+    log: (message) => console.error(message),
   });
+  // An exception in initialization surfaces as it did from the ready handler.
+  settled.catch((err: unknown) =>
+    process.nextTick(() => {
+      throw err;
+    }),
+  );
+}
+
+// Vermilian's normal initialization: only ever called by startSingleInstance,
+// once, in the process that owns the data directory, after ready.
+function initialize(): void {
+  // e2e only (VERM-174): one line per process that reached normal
+  // initialization, so a test can prove a refused instance never did.
+  if (__VERMILIAN_E2E_BUILD__ && IS_E2E && process.env.VERMILIAN_E2E_INIT_LOG) appendFileSync(process.env.VERMILIAN_E2E_INIT_LOG, `${process.pid}\n`);
+  // The native About panel (macOS app menu) carries the same build stamp as
+  // the in-app About dialog (VERM-197).
+  const stamp = sanitizeStamp(__BUILD_STAMP__);
+  app.setAboutPanelOptions({
+    applicationName: 'Vermilian',
+    applicationVersion: stamp.version,
+    version: `${stamp.channel}, ${stamp.commit === 'unknown' ? 'commit unknown' : stamp.commit.slice(0, 12)}, built ${stamp.buildDate}`,
+  });
+  registerIpc();
+  // Plain-text credentials left by versions before VERM-57 are encrypted
+  // as soon as safeStorage can; Settings reports any that remain.
+  if (process.env.VERMILIAN_E2E !== '1') void encryptPlaintextSecrets().catch(() => {});
+  void ensureSettingsBackup();
+  registerQuitProtection();
+  registerTerminationSignals();
+  createWindow();
 
   app.on('window-all-closed', () => {
     if (windowCloseQuits()) {
@@ -83,6 +101,7 @@ if (started) {
     }
   });
 
+  // macOS: reopen the window from the Dock when none is left.
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
