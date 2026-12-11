@@ -33,15 +33,21 @@ async function worker() {
       buf = buf.slice(i + 1);
       const m = JSON.parse(line);
       if (m.op === 'acquire') {
-        while (performance.timeOrigin + performance.now() < m.at) {
-          // Spin until the shared instant.
+        // Spin until the coordinator creates the shared "go" file, so every
+        // contender starts at the same moment across processes.
+        if (m.go) {
+          while (!fs.existsSync(m.go)) {
+            // Spin.
+          }
         }
+        const t0 = performance.timeOrigin + performance.now();
         const r = await acquireOwnership(m.dir);
+        const t1 = performance.timeOrigin + performance.now();
         if (r.kind === 'owner') {
           own = r;
           r.onActivate(() => send({ op: 'activated' }));
         }
-        send({ op: 'result', kind: r.kind, code: r.code, message: r.message });
+        send({ op: 'result', kind: r.kind, code: r.code, message: r.message, t0, t1 });
       } else if (m.op === 'release') {
         await own.release();
         own = null;
@@ -126,17 +132,29 @@ class Worker {
 }
 
 const spawnWorkers = (n) => Promise.all(Array.from({ length: n }, () => new Worker().ready()));
-const at = (ms = 25) => performance.timeOrigin + performance.now() + ms;
 
 function tmpDir(tag) {
   return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `vermilian-lock-${tag}-`)));
 }
 
+const GO_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'vermilian-lock-go-'));
+let goSeq = 0;
+// Rounds in which every contender's acquisition overlapped every other's.
+const overlap = { rounds: 0, overlapping: 0 };
+
 // One round: every worker acquires `dirs[i]` at one instant. Returns the results.
 async function round(workers, dirs) {
-  const t = at();
-  workers.forEach((w, i) => w.send({ op: 'acquire', dir: dirs[i], at: t }));
-  return Promise.all(workers.map((w) => w.next('result')));
+  const go = path.join(GO_DIR, `go-${goSeq++}`);
+  workers.forEach((w, i) => w.send({ op: 'acquire', dir: dirs[i], go }));
+  await new Promise((r) => setTimeout(r, 15));
+  fs.writeFileSync(go, '');
+  const res = await Promise.all(workers.map((w) => w.next('result')));
+  fs.rmSync(go, { force: true });
+  if (res.length > 1) {
+    overlap.rounds++;
+    if (Math.max(...res.map((x) => x.t0)) < Math.min(...res.map((x) => x.t1))) overlap.overlapping++;
+  }
+  return res;
 }
 
 async function releaseOwners(workers, results) {
@@ -162,6 +180,8 @@ function tally(results, group) {
 }
 
 async function contention(n, rounds) {
+  overlap.rounds = 0;
+  overlap.overlapping = 0;
   const dir = tmpDir(`c${n}`);
   const workers = await spawnWorkers(n);
   const out = { test: `contention-${n}`, rounds, duplicateOwners: 0, noOwner: 0, errors: 0, wins: {} };
@@ -178,6 +198,8 @@ async function contention(n, rounds) {
     await releaseOwners(workers, res);
   }
   workers.forEach((w) => w.send({ op: 'exit' }));
+  // Measured with each process's own clock: evidence of simultaneity, not a pass condition.
+  out.overlappingRounds = overlap.overlapping;
   out.pass = out.duplicateOwners === 0 && out.noOwner === 0 && out.errors === 0;
   return out;
 }
@@ -197,7 +219,7 @@ async function exitRelease(rounds, kill) {
     else owner.send({ op: 'exit' });
     await owner.exited;
     const other = ws[oi === 0 ? 1 : 0];
-    other.send({ op: 'acquire', dir, at: at(0) });
+    other.send({ op: 'acquire', dir });
     const res2 = await other.next('result');
     if (!ok1 || res2.kind !== 'owner') {
       out.failures++;
@@ -271,11 +293,16 @@ async function errorsTest() {
     const d = path.join(root, 'lockdir');
     fs.mkdirSync(path.join(d, 'vermilian-owner.lock'), { recursive: true });
     cases.push(['lock file path is a directory', d]);
+    const l = path.join(root, 'locklink');
+    fs.mkdirSync(l);
+    fs.writeFileSync(path.join(root, 'elsewhere.lock'), '');
+    fs.symlinkSync(path.join(root, 'elsewhere.lock'), path.join(l, 'vermilian-owner.lock'));
+    cases.push(['lock file path is a symbolic link', l]);
   }
   const out = { test: 'acquisition-errors', cases: [], failures: 0 };
   const [w] = await spawnWorkers(1);
   for (const [name, dir] of cases) {
-    w.send({ op: 'acquire', dir, at: at(0) });
+    w.send({ op: 'acquire', dir });
     const r = await w.next('result');
     out.cases.push({ name, kind: r.kind, code: r.code });
     if (r.kind !== 'error') out.failures++;
@@ -298,7 +325,7 @@ async function shutdownContention(rounds) {
   for (let r = 0; r < rounds; r++) {
     const journal = path.join(dir, `journal-${r}.txt`);
     const [a] = await spawnWorkers(1);
-    a.send({ op: 'acquire', dir, at: at(0) });
+    a.send({ op: 'acquire', dir });
     if ((await a.next('result')).kind !== 'owner') {
       out.failures++;
       continue;
@@ -326,7 +353,7 @@ async function shutdownContention(rounds) {
 async function activation() {
   const dir = tmpDir('act');
   const [a, b] = await spawnWorkers(2);
-  a.send({ op: 'acquire', dir, at: at(0) });
+  a.send({ op: 'acquire', dir });
   const ra = await a.next('result');
   b.send({ op: 'activate', dir });
   const rb = await b.next('activation');

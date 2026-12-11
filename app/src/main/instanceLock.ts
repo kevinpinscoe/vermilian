@@ -150,12 +150,20 @@ export async function acquireOwnership(dataDir: string, platform: NodeJS.Platfor
   if (platform === 'darwin') {
     let fd: number;
     try {
-      const flags = fs.constants.O_RDONLY | fs.constants.O_CREAT | DARWIN_O_EXLOCK | DARWIN_O_NONBLOCK;
+      // O_NOFOLLOW: a symbolic link at the lock path is refused (ELOOP), so
+      // every contender locks the same inode in the data directory.
+      const flags =
+        fs.constants.O_RDONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | DARWIN_O_EXLOCK | DARWIN_O_NONBLOCK;
       fd = fs.openSync(path.join(fs.realpathSync.native(path.resolve(dataDir)), LOCK_FILENAME), flags, 0o600);
     } catch (err) {
       const code = errCode(err);
       if (code === 'EWOULDBLOCK' || code === 'EAGAIN') return { kind: 'held', key };
       return { kind: 'error', message: `ownership could not be established: ${String(err)}`, code };
+    }
+    // Anything but a regular file (a directory, a device) is not the lock file.
+    if (!fs.fstatSync(fd).isFile()) {
+      fs.closeSync(fd);
+      return { kind: 'error', message: 'ownership could not be established: the lock path is not a regular file', code: 'EFTYPE' };
     }
     // Activation endpoint: replaced only by the lock holder, so a leftover
     // socket file from a crashed owner is removed safely.
