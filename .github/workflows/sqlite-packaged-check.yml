@@ -144,9 +144,11 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
+      # The app creates its result file exclusively and refuses an existing one
+      # (VERM-174), so the name is new for every run and every rerun attempt.
       - name: Run the self-test in the packaged app
         env:
-          VERMILIAN_SQLITE_SELFTEST_OUT: ${{ runner.temp }}/sqlite-selftest.json
+          VERMILIAN_SQLITE_SELFTEST_OUT: ${{ runner.temp }}/sqlite-selftest-${{ github.run_id }}-${{ github.run_attempt }}.json
         run: |
           case "$RUNNER_OS" in
             Linux)
@@ -165,7 +167,7 @@ jobs:
 
       - name: Check the result
         env:
-          RESULT: ${{ runner.temp }}/sqlite-selftest.json
+          RESULT: ${{ runner.temp }}/sqlite-selftest-${{ github.run_id }}-${{ github.run_attempt }}.json
         run: |
           node -e '
             const r = JSON.parse(require("fs").readFileSync(process.env.RESULT, "utf8"));

@@ -124,6 +124,62 @@ function processesUsing(dir: string): number[] {
   return pids;
 }
 
+// Settles with `promise`, or fails after `ms` naming the step that did not
+// finish and the state and output of both launches, so a hang is diagnosable.
+async function step<T>(label: string, promise: Promise<T>, ms: number, procs: IsolatedProcess[], outputs: () => string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const state = procs.map((p) => `pid ${p.pid} ${p.running() ? 'running' : 'exited'}`).join(', ');
+      reject(new Error(`${label}: not finished after ${ms} ms (${state})\n${outputs()}`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function linkTarget(p: string): string {
+  try {
+    return fs.readlinkSync(p);
+  } catch (err) {
+    return `(${(err as NodeJS.ErrnoException).code ?? String(err)})`;
+  }
+}
+
+// The kernel's view of a process and its threads, for a failure report (Linux).
+function procState(pid: number): string {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf-8');
+    const threads = fs.readdirSync(`/proc/${pid}/task`).map((t) => {
+      const comm = fs.readFileSync(`/proc/${pid}/task/${t}/comm`, 'utf-8').trim();
+      let wchan = '';
+      try {
+        wchan = fs.readFileSync(`/proc/${pid}/task/${t}/wchan`, 'utf-8').trim();
+      } catch {
+        // Not readable here.
+      }
+      return `${comm}:${wchan || '-'}`;
+    });
+    const children = fs
+      .readdirSync('/proc')
+      .filter((e) => /^\d+$/.test(e))
+      .filter((e) => {
+        try {
+          const st = fs.readFileSync(`/proc/${e}/stat`, 'utf-8');
+          return st.slice(st.lastIndexOf(')') + 2).split(' ')[1] === String(pid);
+        } catch {
+          return false;
+        }
+      });
+    return `state ${stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3)}; children ${children.length}; threads ${threads.join(' ')}`;
+  } catch (err) {
+    return `(${(err as NodeJS.ErrnoException).code ?? String(err)})`;
+  }
+}
+
 function readInitLog(file: string): number[] {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf-8').split('\n').filter(Boolean).map(Number) : [];
 }
@@ -138,14 +194,31 @@ test('two launches started at the same moment on one directory: one owner, one c
       const dir = freshUserDataDir();
       const initLog = path.join(logs, `round-${round}.log`);
       const env = { VERMILIAN_E2E_INIT_LOG: initLog };
+      // Chromium's own record of the lock handshake, for a failure report.
+      const logArgs = ['--enable-logging=stderr', '--vmodule=process_singleton*=2'];
 
       // Both started back to back, neither waiting for anything.
-      const a = startInstance(dir, env);
-      const b = startInstance(dir, env);
+      const a = startInstance(dir, env, logArgs);
+      const b = startInstance(dir, env, logArgs);
       started.push(a, b);
+      const outputs = () =>
+        [
+          `init log: ${JSON.stringify(readInitLog(initLog))}`,
+          `lock: ${linkTarget(path.join(dir, 'SingletonLock'))}; socket: ${linkTarget(path.join(dir, 'SingletonSocket'))}`,
+          ...[a, b].map((p) => `pid ${p.pid}: ${procState(p.pid)}`),
+          `--- a (pid ${a.pid}) ---\n${a.output()}`,
+          `--- b (pid ${b.pid}) ---\n${b.output()}`,
+        ].join('\n');
+      const at = (label: string) => `round ${round}: ${label}`;
 
       // Exactly one exits by itself, cleanly; the other keeps running.
-      const first = await Promise.race([a.exited.then((r) => ({ p: a, r })), b.exited.then((r) => ({ p: b, r }))]);
+      const first = await step(
+        at('first exit'),
+        Promise.race([a.exited.then((r) => ({ p: a, r })), b.exited.then((r) => ({ p: b, r }))]),
+        30_000,
+        [a, b],
+        outputs,
+      );
       const loser = first.p;
       const winner = loser === a ? b : a;
       expect(first.r.code, `round ${round}: the refused launch\n${first.r.output}`).toBe(0);
@@ -157,13 +230,13 @@ test('two launches started at the same moment on one directory: one owner, one c
       await expect.poll(() => readInitLog(initLog), { timeout: 30_000 }).toEqual([winner.pid]);
 
       // The owner still holds the directory and answers: a third launch is refused.
-      const third = await launchSecondInstance(dir);
+      const third = await step(at('third launch'), launchSecondInstance(dir), 40_000, [a, b], outputs);
       expect(third.code, third.output).toBe(0);
       expect(readInitLog(initLog)).toEqual([winner.pid]);
 
       // It shuts down cleanly when asked, and leaves no process behind.
       process.kill(winner.pid, 'SIGTERM');
-      const end = await winner.exited;
+      const end = await step(at('owner exit after SIGTERM'), winner.exited, 30_000, [a, b], outputs);
       expect(end.code, end.output).toBe(0);
       await expect.poll(() => processesUsing(dir), { timeout: 15_000 }).toEqual([]);
 
@@ -184,7 +257,7 @@ test('two launches started at the same moment on one directory: one owner, one c
       }
 
       // And the profile opens normally afterwards.
-      const reopened = await open(dir);
+      const reopened = await step(at('reopen'), open(dir), 40_000, [a, b], outputs);
       expect((await windowState(reopened)).count).toBe(1);
       await reopened.close();
       apps.splice(apps.indexOf(reopened), 1);
@@ -233,7 +306,7 @@ test('the SQLite self-test writes nothing into a data directory, whether or not 
     const unused = freshUserDataDir();
     const alone = startInstance(unused, { VERMILIAN_SQLITE_SELFTEST_OUT: path.join(out, 'alone.json') });
     const aloneEnd = await alone.exited;
-    expect(aloneEnd.code, aloneEnd.output).toBe(0);
+    expect(aloneEnd.code, `signal ${aloneEnd.signal}\n${aloneEnd.output}`).toBe(0);
     expect(JSON.parse(fs.readFileSync(path.join(out, 'alone.json'), 'utf-8')).ok).toBe(true);
     expect(vermilianFiles(unused)).toEqual({});
 
@@ -246,15 +319,23 @@ test('the SQLite self-test writes nothing into a data directory, whether or not 
 
     const ok = startInstance(dir, { VERMILIAN_SQLITE_SELFTEST_OUT: path.join(out, 'beside.json') });
     const okEnd = await ok.exited;
-    expect(okEnd.code, okEnd.output).toBe(0);
+    expect(okEnd.code, `signal ${okEnd.signal}\n${okEnd.output}`).toBe(0);
     expect(JSON.parse(fs.readFileSync(path.join(out, 'beside.json'), 'utf-8')).ok).toBe(true);
 
     // Its result is refused anywhere inside the data directory.
     const inside = path.join(dir, 'selftest.json');
     const refused = startInstance(dir, { VERMILIAN_SQLITE_SELFTEST_OUT: inside });
     const refusedEnd = await refused.exited;
-    expect(refusedEnd.code, refusedEnd.output).toBe(3);
+    expect(refusedEnd.code, `signal ${refusedEnd.signal}\n${refusedEnd.output}`).toBe(3);
     expect(fs.existsSync(inside)).toBe(false);
+
+    // An existing result file is never overwritten: refused, unchanged (VERM-174).
+    const existing = path.join(out, 'existing.json');
+    fs.writeFileSync(existing, 'previous');
+    const again = startInstance(dir, { VERMILIAN_SQLITE_SELFTEST_OUT: existing });
+    const againEnd = await again.exited;
+    expect(againEnd.code, `signal ${againEnd.signal}\n${againEnd.output}`).toBe(3);
+    expect(fs.readFileSync(existing, 'utf-8')).toBe('previous');
 
     expect(await secondInstanceCount(first)).toBe(0);
     expect(vermilianFiles(dir)).toEqual(before);

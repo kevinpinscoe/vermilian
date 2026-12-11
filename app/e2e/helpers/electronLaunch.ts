@@ -77,6 +77,8 @@ export interface IsolatedProcess {
   exited: Promise<ExitedLaunch>;
   /** True until the process has exited. */
   running(): boolean;
+  /** Everything it has written to stdout and stderr so far. */
+  output(): string;
 }
 
 /**
@@ -107,7 +109,7 @@ export function spawnIsolated(options: LaunchOptions): IsolatedProcess {
       resolve({ code, signal, elapsedMs: Date.now() - started, output });
     });
   });
-  return { pid: child.pid, exited, running: () => !done };
+  return { pid: child.pid, exited, running: () => !done, output: () => output };
 }
 
 /**

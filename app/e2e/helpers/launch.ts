@@ -121,10 +121,14 @@ export function launchSecondInstance(userDataDir: string, timeoutMs?: number): P
 // Starts the app on `userDataDir` without Playwright's connection and without
 // waiting for a window, so a test can start several at the same moment
 // (VERM-174). The caller ends every process it starts.
-export function startInstance(userDataDir: string, extraEnv: Record<string, string> = {}): IsolatedProcess {
+export function startInstance(
+  userDataDir: string,
+  extraEnv: Record<string, string> = {},
+  extraArgs: string[] = [],
+): IsolatedProcess {
   return spawnIsolated({
     executablePath: EXECUTABLE,
-    args: [`--user-data-dir=${userDataDir}`, ...ELECTRON_ARGS],
+    args: [`--user-data-dir=${userDataDir}`, ...ELECTRON_ARGS, ...extraArgs],
     env: { ...process.env, VERMILIAN_E2E: '1', ...extraEnv },
   });
 }

@@ -310,6 +310,7 @@ until the fake harness grows fault-injection.
 | Separate directories run side by side | ✅ E2E | `single-instance.spec.ts` |
 | A killed instance does not block the next launch | ✅ E2E | `single-instance.spec.ts` |
 | Directory resolved and lock taken before the ready handler (databases, timer recovery, writes) | 🧪 Unit | `singleInstance.test.ts` |
-| Two launches at the same moment: one owner, one clean exit, one initialization, no damage, no leftover process | ✅ E2E | `single-instance.spec.ts` |
+| Two launches at the same moment: one owner, one clean exit, one initialization, no damage, no leftover process | ❌ E2E fails intermittently (both start, about 1 in 100 rounds; VERM-174 open) | `single-instance.spec.ts` |
 | SQLite self-test (exempt from the lock) writes nothing into a data directory, held or not; result refused inside it | ✅ E2E + 🧪 Unit | `single-instance.spec.ts`; `sqliteSelfTest.test.ts` |
+| Self-test result file: exclusive creation; existing file, hard link, dangling or other symbolic link refused unchanged; resolution errors fail closed; a swap during or after creation cannot redirect the write; descriptors always closed | ✅ E2E + 🧪 Unit | `single-instance.spec.ts` (existing file); `sqliteSelfTest.test.ts` |
 | Native enforcement on macOS and Windows | ✋ Manual | macOS with VERM-261; Windows at a future platform acceptance |
