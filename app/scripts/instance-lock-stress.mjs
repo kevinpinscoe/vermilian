@@ -18,7 +18,7 @@
 // Under Electron (ELECTRON_RUN_AS_NODE=1 with an unfused electron binary) the
 // same script exercises the libuv embedded in Electron.
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -89,14 +89,27 @@ async function worker() {
           const r = await acquireOwnership(m.dir);
           if (r.kind === 'owner') {
             own = r;
-            let prevAlive = true;
+            // Whether the previous owner still runs. A zombie has ended and
+            // its descriptors are closed (the kernel closes them before the
+            // process becomes a zombie); only its exit status waits for the
+            // parent, so kill(pid, 0) alone would count it as alive.
+            let prevState = 'gone';
             try {
               process.kill(m.prevPid, 0);
+              if (process.platform === 'linux') {
+                const st = fs.readFileSync(`/proc/${m.prevPid}/stat`, 'utf8');
+                prevState = st.slice(st.lastIndexOf(')') + 2, st.lastIndexOf(')') + 3);
+              } else if (process.platform === 'darwin') {
+                prevState = execFileSync('ps', ['-o', 'stat=', '-p', String(m.prevPid)], { encoding: 'utf8' }).trim().slice(0, 1) || 'gone';
+              } else {
+                prevState = 'running';
+              }
             } catch {
-              prevAlive = false;
+              // ESRCH, or reaped while being read: it has ended.
             }
+            const prevAlive = prevState !== 'gone' && prevState !== 'Z';
             fs.appendFileSync(m.file, `A ${process.pid} ${prevAlive} ${process.hrtime.bigint()}\n`);
-            send({ op: 'result', kind: 'owner', prevAlive });
+            send({ op: 'result', kind: 'owner', prevAlive, prevState });
             break;
           }
           if (r.kind === 'error') {
@@ -374,7 +387,10 @@ async function shutdownContention(rounds) {
     const lastWTime = lastW >= 0 ? BigInt(lines[lastW][3]) : 0n;
     if (rb.kind !== 'owner' || ai < 0) out.failures++;
     if (ai >= 0 && (lastW > ai || lastWTime > aTime)) out.overlaps++;
-    if (rb.prevAlive) out.prevAlive++;
+    if (rb.prevAlive) {
+      out.prevAlive++;
+      out.prevStates = [...(out.prevStates ?? []), rb.prevState];
+    } else if (rb.prevState === 'Z') out.prevZombie = (out.prevZombie ?? 0) + 1;
     b.send({ op: 'exit' });
     await b.exited;
   }
@@ -407,17 +423,20 @@ async function main() {
   const outFile = args.includes('--out') ? args[args.indexOf('--out') + 1] : null;
   const started = Date.now();
   const results = [];
-  for (const t of [
-    () => contention(2, rounds),
-    () => contention(4, rounds),
-    () => exitRelease(100, false),
-    () => exitRelease(100, true),
-    () => separateDirs(200),
-    () => equivalentPaths(200),
-    () => errorsTest(),
-    () => shutdownContention(50),
-    () => activation(),
-  ]) {
+  const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
+  const shutdownRounds = Number(args.includes('--shutdown-rounds') ? args[args.indexOf('--shutdown-rounds') + 1] : 50) || 50;
+  for (const [name, t] of Object.entries({
+    'contention-2': () => contention(2, rounds),
+    'contention-4': () => contention(4, rounds),
+    'exit-owner-then-acquire': () => exitRelease(100, false),
+    'sigkill-owner-then-acquire': () => exitRelease(100, true),
+    'separate-directories': () => separateDirs(200),
+    'equivalent-paths': () => equivalentPaths(200),
+    'acquisition-errors': () => errorsTest(),
+    'shutdown-contention': () => shutdownContention(shutdownRounds),
+    activation: () => activation(),
+  })) {
+    if (only && name !== only) continue;
     const r = await t();
     results.push(r);
     console.log(`${r.pass ? 'PASS' : 'FAIL'} ${JSON.stringify(r)}`);
