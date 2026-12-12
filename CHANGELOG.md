@@ -23,7 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are refused unless the workspace locks can still be read independently. The recovery code path
   (restore a backup the user selects after a preview, salvage, or start new, each confirmed; with
   cross-computer disaster recovery that quarantines another installation's unfinished operations)
-  is in place; the Settings tab that presents it comes with Health and Consistency.
+  is in place; the Settings tab that presents it comes with Health and Consistency. A database
+  written by a newer Vermilian is never replaced or changed by any recovery; a missing or empty
+  database on a computer where it was created before is treated as lost data, never as a new
+  installation; recovery runs exclusively and reports success only after the replacement is
+  durable, reopened and verified; and backup protection is read from the backups themselves, so it
+  survives restoring an older database.
 - **One Vermilian process per data directory** (VERM-174, ADR-0014 §10). Launching Vermilian again
   on the same data directory, by any path to it (symbolic links, `..` and case variants included),
   now shows and focuses the window that is already open instead of starting a second process,

@@ -22,19 +22,25 @@
 // because it could not then tell which backups are protected.
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, linkSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
-import { directorySyncSupported, fsyncDirectory, fsyncDirectoryAsync, fsyncFile, fsyncFileAsync } from './stateFiles';
+import { directorySyncSupported, ensureDurableDirectory, fsyncDirectory, fsyncDirectoryAsync, fsyncFile, fsyncFileAsync } from './stateFiles';
 import {
   JOURNAL_TABLES,
+  JournalDamageError,
+  STATE_APPLICATION_ID,
+  STATE_MIGRATIONS,
+  STATE_SCHEMA_VERSION,
   UNFINISHED_STATUSES,
   readOperation,
   verifyJournalChecksums,
   writeOperationRow,
   type OperationRow,
+  type OperationStatus,
+  type StateMigration,
 } from './stateDb';
-import { checkIntegrity, removeDatabaseFiles, tableRowCount, utcStamp } from './sqliteStore';
+import { checkIntegrity, classifyHeader, removeDatabaseFiles, tableRowCount, utcStamp } from './sqliteStore';
 
 export const BACKUP_KINDS = ['daily', 'boundary', 'pre-migration', 'pre-recovery'] as const;
 export type BackupKind = (typeof BACKUP_KINDS)[number];
@@ -57,6 +63,8 @@ export class StateBackupError extends Error {
   constructor(
     readonly step: PublicationStep,
     message: string,
+    /** Set when the failure was damage found in the live journal, not in the copy. */
+    readonly liveJournalDamage?: JournalDamageError,
   ) {
     super(message);
     this.name = 'StateBackupError';
@@ -112,7 +120,7 @@ export function parseBackupName(name: string): { kind: BackupKind; takenAt: Date
  * the row counts compared are those the copy was taken at.
  */
 export async function publishStateBackup(live: DatabaseSync, opts: PublishOptions): Promise<PublishedBackup> {
-  const tmp = prepareTemp(opts.dir);
+  const tmp = prepareTemp(opts.dir, opts.platform);
   let step: PublicationStep = 'copy';
   try {
     opts.faults?.copy?.();
@@ -122,7 +130,7 @@ export async function publishStateBackup(live: DatabaseSync, opts: PublishOption
   } catch (err) {
     removeDatabaseFiles(tmp);
     if (err instanceof StateBackupError) throw err;
-    throw new StateBackupError(step, `The state backup failed at ${step}: ${(err as Error).message}`);
+    throw new StateBackupError(step, `The state backup failed at ${step}: ${(err as Error).message}`, err instanceof JournalDamageError ? err : undefined);
   }
 }
 
@@ -132,7 +140,7 @@ export async function publishStateBackup(live: DatabaseSync, opts: PublishOption
  * starts and outside any transaction.
  */
 export function publishStateCopySync(live: DatabaseSync, opts: PublishOptions): PublishedBackup {
-  const tmp = prepareTemp(opts.dir);
+  const tmp = prepareTemp(opts.dir, opts.platform);
   let step: PublicationStep = 'copy';
   try {
     opts.faults?.copy?.();
@@ -141,12 +149,13 @@ export function publishStateCopySync(live: DatabaseSync, opts: PublishOptions): 
   } catch (err) {
     removeDatabaseFiles(tmp);
     if (err instanceof StateBackupError) throw err;
-    throw new StateBackupError(step, `The state backup failed at ${step}: ${(err as Error).message}`);
+    throw new StateBackupError(step, `The state backup failed at ${step}: ${(err as Error).message}`, err instanceof JournalDamageError ? err : undefined);
   }
 }
 
-function prepareTemp(dir: string): string {
-  mkdirSync(dir, { recursive: true });
+function prepareTemp(dir: string, platform?: NodeJS.Platform): string {
+  // A backup in a directory whose own creation was never made durable could vanish with it.
+  ensureDurableDirectory(dir, platform);
   return join(dir, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}.sqlite`);
 }
 
@@ -280,8 +289,14 @@ export function verifyReadBack(copy: DatabaseSync, live: DatabaseSync, operation
   const ids = new Set(unfinishedOperationIds(live));
   if (operationId !== undefined) ids.add(operationId);
   for (const id of ids) {
+    // Damage in the live journal propagates as JournalDamageError; damage in the copy fails this backup only.
     const inLive = readOperation(live, id);
-    const inCopy = readOperation(copy, id);
+    let inCopy: ReturnType<typeof readOperation>;
+    try {
+      inCopy = readOperation(copy, id);
+    } catch (err) {
+      throw new Error(`operation ${id}'s rows in the backup cannot be verified: ${(err as Error).message}`, { cause: err });
+    }
     if (!inLive) throw new Error(`operation ${id} is not in the database`);
     if (!inCopy) throw new Error(`operation ${id} is not in the backup`);
     if (inCopy.checksums.join() !== inLive.checksums.join()) {
@@ -334,13 +349,15 @@ export interface BackupInventory {
   oldest: string | null;
   newest: string | null;
   byKind: Record<BackupKind, number>;
-  /** Backups that hold the newest recoverable copy of an unfinished operation: never deleted automatically. */
+  /** Backups that hold the newest recoverable copy of an unresolved operation: never deleted automatically. */
   protected: string[];
-  /** False when the journal could not be read, so protection could not be determined (and nothing is removed). */
+  /** Backups that could not be verified, so their protection cannot be established: kept, never deleted automatically. */
+  unverifiable: string[];
+  /** False when the live journal could not be read, so protection could not be determined (and nothing is removed). */
   protectionKnown: boolean;
 }
 
-export function backupInventory(entries: readonly BackupEntry[], protectedNames: readonly string[] | null): BackupInventory {
+export function backupInventory(entries: readonly BackupEntry[], protection: BackupProtection | null): BackupInventory {
   const byKind = Object.fromEntries(BACKUP_KINDS.map((k) => [k, 0])) as Record<BackupKind, number>;
   for (const e of entries) byKind[e.kind]++;
   return {
@@ -349,56 +366,134 @@ export function backupInventory(entries: readonly BackupEntry[], protectedNames:
     oldest: entries.length ? entries[entries.length - 1].takenAt.toISOString() : null,
     newest: entries.length ? entries[0].takenAt.toISOString() : null,
     byKind,
-    protected: protectedNames ? [...protectedNames] : [],
-    protectionKnown: protectedNames !== null,
+    protected: protection ? [...protection.protected] : [],
+    unverifiable: protection ? [...protection.unverifiable] : [],
+    protectionKnown: protection !== null,
   };
 }
 
 // ─── Retention ──────────────────────────────────────────────────────────────
 
+export type BackupSummary = { ok: true; operations: Map<string, OperationStatus> } | { ok: false; problem: string };
+
 /**
- * The operation IDs a backup holds recoverably: the file passes quick_check
- * and every journal row its checksum. Null when the backup is not recoverable.
+ * What a backup holds recoverably: a published Vermilian state backup of a
+ * schema this build can read, passing quick_check and every journal row's
+ * checksum, with each operation's status. Not ok when any of that fails:
+ * such a backup is never counted as a recoverable copy.
  */
-export function recoverableOperationIds(path: string): Set<string> | null {
+export function summarizeBackup(
+  path: string,
+  currentVersion = STATE_SCHEMA_VERSION,
+  migrations: Readonly<Record<number, StateMigration>> = STATE_MIGRATIONS,
+): BackupSummary {
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(path, { readOnly: true });
-    if (!checkIntegrity(db, 'quick').ok) return null;
-    if (verifyJournalChecksums(db).length > 0) return null;
-    const rows = db.prepare('SELECT operation_id FROM operation').all() as { operation_id: string }[];
-    return new Set(rows.map((r) => r.operation_id));
-  } catch {
-    return null;
+    const header = classifyHeader(db, STATE_APPLICATION_ID, currentVersion);
+    if (header.kind === 'newer') return { ok: false, problem: `schema v${header.version} is newer than this version of Vermilian supports` };
+    if (header.kind !== 'current' && header.kind !== 'older') return { ok: false, problem: 'not a Vermilian state database' };
+    for (let v = header.version; v < currentVersion; v++) {
+      if (!migrations[v]) return { ok: false, problem: `schema v${header.version} cannot be migrated by this version of Vermilian` };
+    }
+    if (!db.prepare('SELECT 1 FROM backup_meta WHERE singleton = 1').get()) return { ok: false, problem: 'not a published backup' };
+    if (!checkIntegrity(db, 'quick').ok) return { ok: false, problem: 'quick_check failed' };
+    if (verifyJournalChecksums(db).length > 0) return { ok: false, problem: 'journal rows fail their checksum' };
+    const rows = db.prepare('SELECT operation_id, status FROM operation').all() as { operation_id: string; status: OperationStatus }[];
+    return { ok: true, operations: new Map(rows.map((r) => [r.operation_id, r.status])) };
+  } catch (err) {
+    return { ok: false, problem: (err as Error).message };
   } finally {
     db?.close();
   }
 }
 
+// Published backups never change, so a summary is reused while the file's
+// size and modification time are unchanged.
+const summaryCache = new Map<string, { key: string; summary: BackupSummary }>();
+
+function cachedSummary(e: BackupEntry): BackupSummary {
+  let key: string;
+  try {
+    const st = statSync(e.path);
+    key = `${st.size}:${st.mtimeMs}:${st.ino}`;
+  } catch (err) {
+    return { ok: false, problem: (err as Error).message };
+  }
+  const hit = summaryCache.get(e.path);
+  if (hit && hit.key === key) return hit.summary;
+  const summary = summarizeBackup(e.path);
+  summaryCache.set(e.path, { key, summary });
+  return summary;
+}
+
+const UNFINISHED: ReadonlySet<string> = new Set(UNFINISHED_STATUSES);
+
+export interface BackupProtection {
+  /** Backups holding the newest recoverable copy of an unresolved operation. */
+  protected: string[];
+  /** Backups that could not be verified: protection cannot be established, so they are kept. */
+  unverifiable: string[];
+}
+
 /**
- * For each unfinished operation, the newest backup that holds a recoverable
- * copy of it. Those backups are protected.
+ * Which of `targets` (default: every backup) must be kept whatever their age.
+ * Protection is decided from the backups themselves, not only from the live
+ * database, so it survives a restore of an older database and a restart:
+ *   - an operation is unresolved when it is unfinished in the live database,
+ *     or unfinished in a backup while the live database does not record it as
+ *     finished (for example, after an older database was restored);
+ *   - a backup is protected when it holds an unresolved operation that no
+ *     newer verified backup holds: it is that operation's newest recoverable
+ *     copy;
+ *   - a backup that fails verification (damaged, incompatible, unreadable) is
+ *     never counted as a recoverable copy, so it never displaces a valid
+ *     one, and is itself kept, because what it holds cannot be established.
+ * `liveStatuses` maps every operation in the live database to its status.
  */
-export function protectedBackups(
+export function backupProtection(
   entries: readonly BackupEntry[],
-  unfinishedOperationIds: readonly string[],
-  readIds: (path: string) => Set<string> | null = recoverableOperationIds,
-): string[] {
-  const cache = new Map<string, Set<string> | null>();
-  const ids = (e: BackupEntry) => {
-    if (!cache.has(e.path)) cache.set(e.path, readIds(e.path));
-    return cache.get(e.path) ?? null;
+  liveStatuses: ReadonlyMap<string, OperationStatus>,
+  targets: readonly BackupEntry[] = entries,
+  summarize: (e: BackupEntry) => BackupSummary = cachedSummary,
+): BackupProtection {
+  const cache = new Map<string, BackupSummary>();
+  const summary = (e: BackupEntry) => {
+    let s = cache.get(e.path);
+    if (!s) cache.set(e.path, (s = summarize(e)));
+    return s;
   };
-  const result = new Set<string>();
-  for (const op of unfinishedOperationIds) {
-    for (const e of entries) {
-      if (ids(e)?.has(op)) {
-        result.add(e.name);
+  const ordered = [...entries].sort((a, b) => b.takenAt.getTime() - a.takenAt.getTime() || b.name.localeCompare(a.name));
+  const result: BackupProtection = { protected: [], unverifiable: [] };
+  for (const target of targets) {
+    const s = summary(target);
+    if (!s.ok) {
+      result.unverifiable.push(target.name);
+      continue;
+    }
+    const newer = ordered.slice(0, ordered.findIndex((e) => e.path === target.path));
+    for (const [id, status] of s.operations) {
+      const live = liveStatuses.get(id);
+      const unresolved = (live !== undefined && UNFINISHED.has(live)) || (UNFINISHED.has(status) && (live === undefined || UNFINISHED.has(live)));
+      if (!unresolved) continue;
+      if (!newer.some((n) => { const ns = summary(n); return ns.ok && ns.operations.has(id); })) {
+        result.protected.push(target.name);
         break;
       }
     }
   }
-  return [...result];
+  return result;
+}
+
+/** Every operation in the live database with its status. */
+export function liveOperationStatuses(db: DatabaseSync): Map<string, OperationStatus> {
+  const rows = db.prepare('SELECT operation_id, status FROM operation').all() as { operation_id: string; status: OperationStatus }[];
+  return new Map(rows.map((r) => [r.operation_id, r.status]));
+}
+
+/** The backups past their kind's retention window at `now`. */
+export function expiredBackups(entries: readonly BackupEntry[], now: Date): BackupEntry[] {
+  return entries.filter((e) => (now.getTime() - e.takenAt.getTime()) / 86_400_000 > BACKUP_RETENTION_DAYS[e.kind]);
 }
 
 export interface RetentionResult {
@@ -455,7 +550,7 @@ export function compactCompletedOperations(db: DatabaseSync, now: Date, days = C
   return rows.map((r) => r.operation_id);
 }
 
-/** Unfinished operation IDs, for protection (re-exported for the store). */
+/** Unfinished operation IDs in `db`. */
 export function unfinishedOperationIds(db: DatabaseSync): string[] {
   const rows = db
     .prepare(`SELECT operation_id FROM operation WHERE status IN (${UNFINISHED_STATUSES.map((s) => `'${s}'`).join(', ')})`)

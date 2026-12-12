@@ -1405,6 +1405,7 @@ export interface StateBackupInventoryView {
   newest: string | null;
   byKind: Record<string, number>;
   protected: string[];
+  unverifiable: string[];
   protectionKnown: boolean;
 }
 
@@ -1428,6 +1429,7 @@ export interface StateRestorePreviewView {
   destinationInstallationId: string;
   foreign: boolean;
   liveState: string;
+  destination: { state: string; unfinished: string[] };
   unfinishedOperations: { id: string; kind: string; owner: string; workspaceId: string | null; status: string; becomes: string | null }[];
   workspaces: { id: string; name: string }[];
   credentialProblems: { reference: string; problem: string }[];
@@ -1454,6 +1456,9 @@ export interface StateSalvageResultView {
   preservedDir: string;
   salvaged: Record<string, number>;
   rejected: Record<string, number>;
+  unreadableTables: string[];
+  missingOperations: string[];
+  complete: boolean;
   markedAppliedUnverified: string[];
   quarantined: string[];
 }

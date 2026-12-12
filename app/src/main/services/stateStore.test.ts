@@ -326,6 +326,10 @@ describe('salvage and start new', () => {
     expect(r.salvaged.operation).toBe(150);
     expect(r.rejected.operation_step).toBe(2); // done-7's steps have no operation left
     expect(r.markedAppliedUnverified).toEqual(['open-op']);
+    // Reported as incomplete: what was rejected, and the operation its other records refer to.
+    expect(r.complete).toBe(false);
+    expect(r.missingOperations).toEqual(['done-7']);
+    expect(r.unreadableTables).toEqual([]);
     expect(r.preservedDir).toBe(damagedDir);
     expect(existsSync(join(damagedDir, STATE_DB_FILENAME))).toBe(true);
     const db = journal(s);
@@ -339,8 +343,8 @@ describe('salvage and start new', () => {
     s.close();
     damageHeader(statePaths(dataDir).db);
     s.open();
-    expect(() => s.recovery.startNew({ acceptLossOfUnresolvedRecords: false })).toThrow(/needs confirmation/);
-    const r = s.recovery.startNew({ acceptLossOfUnresolvedRecords: true });
+    await expect(s.recovery.startNew({ acceptLossOfUnresolvedRecords: false })).rejects.toThrow(/needs confirmation/);
+    const r = await s.recovery.startNew({ acceptLossOfUnresolvedRecords: true });
     expect(existsSync(join(r.preservedDir as string, STATE_DB_FILENAME))).toBe(true);
     expect(s.status()).toMatchObject({ state: 'ready', installationId: id });
     expect(journal(s).prepare('SELECT count(*) AS n FROM operation').get()).toEqual({ n: 0 });
@@ -348,7 +352,7 @@ describe('salvage and start new', () => {
 
   it('never replaces a usable database', async () => {
     const { s } = await withBackup(newDir());
-    expect(() => s.recovery.startNew({ acceptLossOfUnresolvedRecords: true })).toThrow(/usable/);
+    await expect(s.recovery.startNew({ acceptLossOfUnresolvedRecords: true })).rejects.toThrow(/usable/);
   });
 });
 
@@ -364,7 +368,8 @@ describe('maintenance', () => {
     now = new Date('2026-12-30T09:00:00');
     const later = await s.maintenance();
     expect(later.daily?.kind).toBe('daily');
-    expect(later.protectedBackups).toEqual([later.daily?.name]);
+    // The expired first backup is not the newest copy of the open operation, so it goes.
+    expect(later.protectedBackups).toEqual([]);
     expect(later.removedBackups).toEqual([first.daily?.name]);
     expect(s.inventory()).toMatchObject({ count: 1, protected: [later.daily?.name], protectionKnown: true });
   });

@@ -713,6 +713,7 @@ Files in the application data directory:
 | --- | --- |
 | `vermilian-state.sqlite` (with `-wal`, `-shm`) | The live state database: WAL, `synchronous=FULL` |
 | `vermilian-installation.json` | This computer's installation ID; never edit, copy or replace it |
+| `vermilian-state-initialized.json` | Written once the database was first created: from then on a missing or empty database is lost data, never a new installation; never delete it |
 | `state-backups/vermilian-state-<kind>-<UTC>.sqlite` | Published, verified backups |
 | `state-damaged/<UTC>/` | Preserved damaged databases; kept until you decide to remove them |
 | `state-restore/` | Private staged copies of a backup being previewed |
@@ -771,23 +772,44 @@ atomically renamed into place (never over another backup), and the directory is 
 the directory cannot be synced, so a just-published backup may not survive a sudden power loss there
 (VERM-169). A failure at any step removes what that publication wrote, and records the failure.
 
-**A backup holding the newest recoverable copy of an unfinished operation is never removed
-automatically**, whatever its age, so disk use can grow. Retention does not run at all while the
-journal cannot be read. Completed operations are compacted to a summary row after 90 days; failed,
+**A backup holding the newest recoverable copy of an unresolved operation is never removed
+automatically**, whatever its age, so disk use can grow. Protection is read from the backups
+themselves, not only from the live database, so it survives a restore and a restart: an operation
+still unfinished in a backup stays protected after restoring an older database that no longer
+records it, until the live database records it as finished. A backup that cannot be verified
+(damaged, unreadable, or written by a newer version) never counts as an operation's recoverable
+copy, and is itself kept, because what it holds cannot be established; the backup inventory lists
+it as *unverifiable*. Retention does not run at all while the journal cannot be read. Completed operations are compacted to a summary row after 90 days; failed,
 unresolved and quarantined operations are kept until resolved. If space runs out, consequential
 operations refuse to start (nothing is written to a tracker) until you free space or resolve the
 unfinished operations. Never delete protected backups by hand to make room.
 
 **Measured cost (VERM-175, 2026-12-12):** a boundary backup of a 50 MB state database took
 150 ms at the 95th percentile on tmpfs, but **4.9 s** on the FLDW's spinning `/home` disk (median
-2.6 s; about 2 s even for a 4 MB database), almost all of it the disk's flushes. The flushes run
-off the main process's event loop, so the window stays responsive.
+2.6 s, worst observed 35 s; about 2 s even for a 4 MB database), almost all of it the disk's
+flushes. The flushes run off the main process's event loop, so the window stays responsive.
+**Kevin accepted this cost on 2026-12-12** (it exceeds the 500 ms reporting threshold, which was met
+by reporting it): durability is not reduced for speed. WAL with `synchronous=FULL`, verified
+durable publication, the mandatory pre-operation boundary backups and the 25-step or 60-second
+intermediate backups all stay, and an operation whose required backup fails does not start.
+Consequential operations show progress while a boundary backup runs (VERM-176).
 
 ### Damaged state database
 
 **Detected at start-up:** a damaged header, a failed `quick_check`, a missing journal table, or a
-journal row that fails its checksum. A newer schema is not damage: the database is refused, left
-untouched and not copied.
+journal row that fails its checksum; or an empty (zero-byte) database on a computer where it was
+created before. **Detected later:** a journal record that fails its checksum, or SQLite reporting
+corruption, while Vermilian runs; the store then turns damaged at once, whatever start-up found.
+
+**Not damage:**
+
+- **A database written by a newer version of Vermilian** is incompatible. It is refused and left
+  untouched with its `-wal` and `-shm` files, never copied, and never replaced or changed by
+  restore, salvage or start new. Open it with the newer version.
+- **A missing database on a computer where it was created before** is lost data, not a new
+  installation. Nothing is recreated; restoring a backup or starting a new database is your
+  decision. Only a first start (or a first start that was interrupted before the database was
+  committed) creates one.
 
 **Symptoms:** membership changes, coordinated imports, consequential configuration writes and
 repairs refuse to start, saying the state database is damaged and nothing was changed. Reading
@@ -808,8 +830,23 @@ confirmed, and the damaged copy kept in every case):
    with a reason (*original state*, *conflict*, *unavailable*, *unobservable*). Seeing the original
    state does **not** prove the change never ran, so nothing is retried automatically.
 2. **Salvage** journal rows that still read back with a valid checksum into a new database; every
-   other row is counted as rejected. Diagnostic data is rebuilt by running the checks again.
+   other row is counted as rejected. The result says whether the salvage was **complete**, and
+   lists the tables that could not be read at all and the operations whose own record was lost
+   though their steps, events or locks remain. Diagnostic data is rebuilt by running the checks
+   again.
 3. **Start a new database**, only after confirming that unresolved records may be lost.
+
+Recovery runs one at a time: while a restore, salvage or start new runs, nothing else writes to the
+state database, backs it up, applies retention or starts another recovery, and Runway edits are
+refused. A restore re-checks everything its confirmation covered just before replacing the
+database; if the workspaces, credential problems, unfinished operations or this computer's state
+changed since the preview, the confirmation is void and the backup must be previewed again. A
+restore is also refused while a check it needs does not exist (a backup holding data no check
+covers yet is refused, never restored unchecked). A recovery reports success only once the new
+database is in place, durably (the directory synced where the platform allows; a failed sync is an
+error, not ignored), reopened, and verified as at start-up. If a step after the replacement fails,
+the error says what state the database is in now and where the preserved copy or pre-recovery
+backup is.
 
 **Verify:** the state database reports *ready*, an operation that needs the journal starts again,
 and a Runway edit succeeds. Keep `state-damaged/` until you decide to remove it; nothing removes it

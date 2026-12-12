@@ -20,22 +20,27 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  StateBackupError,
   applyBackupRetention,
   backupInventory,
+  backupProtection,
   compactCompletedOperations,
   dailyBackupDue,
+  expiredBackups,
   listPublishedBackups,
-  protectedBackups,
+  liveOperationStatuses,
   publishStateBackup,
   publishStateCopySync,
   removeAbandonedTemps,
-  unfinishedOperationIds,
   type BackupInventory,
+  type BackupProtection,
   type BackupKind,
   type PublicationStep,
   type PublishedBackup,
 } from './stateBackup';
 import {
+  JournalDamageError,
+  UNFINISHED_STATUSES,
   openStateDb,
   preserveOnce,
   runwayEditDecision,
@@ -44,8 +49,8 @@ import {
   type StateMigration,
   type StateOpenResult,
 } from './stateDb';
-import { checkIntegrity, inImmediateTransaction } from './sqliteStore';
-import { StateRecovery, type LiveState, type RestoreParticipant } from './stateRecovery';
+import { checkIntegrity, inImmediateTransaction, isCorruptionError } from './sqliteStore';
+import { StateRecovery, type DestinationState, type LiveState, type RestoreParticipant } from './stateRecovery';
 
 export type StateStatus =
   | {
@@ -83,6 +88,8 @@ export interface StateStoreOptions {
   now?: () => Date;
   platform?: NodeJS.Platform;
   participants?: RestoreParticipant[];
+  /** Participants a restore cannot be verified without (see StateRecovery). */
+  requiredParticipants?: string[];
   /** Fault injection for backup publication (tests and the isolated e2e build only). */
   backupFaults?: Partial<Record<PublicationStep, () => void>>;
   migrations?: Readonly<Record<number, StateMigration>>;
@@ -92,7 +99,10 @@ export interface StateStoreOptions {
 export interface MaintenanceReport {
   daily: PublishedBackup | null;
   removedBackups: string[];
+  /** Backups past retention kept because each holds the newest recoverable copy of an unresolved operation. */
   protectedBackups: string[];
+  /** Backups past retention kept because they could not be verified. */
+  unverifiableBackups: string[];
   compactedOperations: string[];
   abandonedTemps: string[];
 }
@@ -102,6 +112,7 @@ export class StateStore {
   private lastBackup: { name: string; kind: BackupKind; takenAt: string } | undefined;
   private lastFailure: string | undefined;
   private queue: Promise<unknown> = Promise.resolve();
+  private recovering = false;
   private readonly now: () => Date;
   private readonly paths: ReturnType<typeof statePaths>;
   readonly recovery: StateRecovery;
@@ -120,13 +131,26 @@ export class StateStore {
         return id;
       },
       participants: opts.participants,
+      requiredParticipants: opts.requiredParticipants,
       now: this.now,
       platform: opts.platform,
       migrations: opts.migrations,
       currentVersion: opts.currentVersion,
       hooks: {
         liveState: () => this.liveState(),
-        preRecoveryBackup: async () => (await this.backupNow('pre-recovery')).path,
+        destination: () => this.destination(),
+        // The store's one queue: recovery excludes every other write, backup,
+        // maintenance step and recovery request, and is never nested.
+        exclusive: (work) =>
+          this.run(async () => {
+            this.recovering = true;
+            try {
+              return await work();
+            } finally {
+              this.recovering = false;
+            }
+          }),
+        preRecoveryBackup: async () => (await this.publishBackup('pre-recovery')).path,
         preserveLive: () => this.preserveLive(),
         closeLive: () => this.closeLive(),
         reopen: () => {
@@ -175,22 +199,31 @@ export class StateStore {
     }
   }
 
-  /** Runs `work` after every write queued before it, one at a time. */
+  /**
+   * Runs `work` after every write queued before it, one at a time. Journal
+   * damage discovered by the work turns the store damaged (fail closed): a
+   * clean start-up check never outweighs later evidence.
+   */
   run<T>(work: () => T | Promise<T>): Promise<T> {
-    const next = this.queue.then(work);
+    const next = this.queue.then(work).catch((err: unknown) => {
+      this.noteDamage(err);
+      throw err;
+    });
     this.queue = next.catch(() => undefined);
     return next;
   }
 
   /**
    * The journal connection, for an operation that needs the journal. Refuses
-   * (fail closed) while the database or the journal cannot be trusted.
+   * (fail closed) while the database or the journal cannot be trusted, or a
+   * recovery is replacing it.
    */
   requireJournal(purpose: string): DatabaseSync {
     const o = this.opened;
-    if (o?.kind === 'ready') return o.db;
-    const why =
-      o?.kind === 'damaged'
+    if (o?.kind === 'ready' && !this.recovering) return o.db;
+    const why = this.recovering
+      ? 'a recovery of the state database is in progress'
+      : o?.kind === 'damaged'
         ? 'the state database is damaged and has been preserved; recover it in Settings first'
         : o?.kind === 'unavailable'
           ? `the state database is unavailable (${o.detail})`
@@ -198,8 +231,34 @@ export class StateStore {
     throw new JournalUnavailableError(`${purpose} cannot start: ${why}. Nothing was changed.`);
   }
 
+  /**
+   * Records journal damage found after start-up: the database is preserved,
+   * left in place, and the store fails closed from now on.
+   */
+  reportJournalDamage(detail: string, cause: 'journal-checksums' | 'integrity' = 'journal-checksums'): void {
+    const o = this.opened;
+    if (o?.kind !== 'ready') return;
+    this.closeLive();
+    let preservedDir = '';
+    try {
+      preservedDir = preserveOnce(this.paths.db, this.paths.damaged, this.now());
+    } catch (err) {
+      detail = `${detail}; it could not be preserved: ${(err as Error).message}`;
+    }
+    this.opened = { kind: 'damaged', cause, detail, preservedDir, installationId: o.installationId };
+  }
+
+  private noteDamage(err: unknown): void {
+    if (err instanceof StateBackupError && err.liveJournalDamage) this.reportJournalDamage(err.liveJournalDamage.message, 'journal-checksums');
+    else if (err instanceof JournalDamageError) this.reportJournalDamage(err.message, 'journal-checksums');
+    else if (!(err instanceof StateBackupError) && isCorruptionError(err)) this.reportJournalDamage((err as Error).message, 'integrity');
+  }
+
   /** Whether an ordinary local Runway edit of `workspaceId` (every workspace when undefined) may go ahead. */
   runwayEdit(workspaceId?: string): RunwayEditDecision {
+    if (this.recovering) {
+      return { ok: false, reason: 'A recovery of the state database is in progress, so whether this workspace is locked cannot be established.' };
+    }
     const o = this.opened;
     if (o?.kind === 'ready') return runwayEditDecision(o.db, workspaceId);
     if (o?.kind === 'damaged' && (o.cause === 'journal-checksums' || o.cause === 'journal-tables')) {
@@ -224,25 +283,29 @@ export class StateStore {
 
   /** Writes and durably publishes a backup now, through the write queue. */
   backupNow(kind: BackupKind, operationId?: string): Promise<PublishedBackup> {
-    return this.run(async () => {
-      const db = this.requireJournal('The backup');
-      try {
-        const published = await publishStateBackup(db, {
-          dir: this.paths.backups,
-          kind,
-          installationId: this.installationIdForBackup(db),
-          now: this.now,
-          operationId,
-          platform: this.opts.platform,
-          faults: this.opts.backupFaults,
-        });
-        this.lastBackup = { name: published.name, kind, takenAt: published.takenAt };
-        return published;
-      } catch (err) {
-        this.lastFailure = `${this.now().toISOString()} ${kind} backup: ${(err as Error).message}`;
-        throw err;
-      }
-    });
+    return this.run(() => this.publishBackup(kind, operationId));
+  }
+
+  // Unqueued: the caller holds the queue (backupNow, or a recovery's pre-recovery backup).
+  private async publishBackup(kind: BackupKind, operationId?: string): Promise<PublishedBackup> {
+    const o = this.opened;
+    if (o?.kind !== 'ready') throw new JournalUnavailableError('The backup cannot start: the state database is not ready. Nothing was changed.');
+    try {
+      const published = await publishStateBackup(o.db, {
+        dir: this.paths.backups,
+        kind,
+        installationId: this.installationIdForBackup(o.db),
+        now: this.now,
+        operationId,
+        platform: this.opts.platform,
+        faults: this.opts.backupFaults,
+      });
+      this.lastBackup = { name: published.name, kind, takenAt: published.takenAt };
+      return published;
+    } catch (err) {
+      this.lastFailure = `${this.now().toISOString()} ${kind} backup: ${(err as Error).message}`;
+      throw err;
+    }
   }
 
   /**
@@ -251,21 +314,34 @@ export class StateStore {
    * read, no backup is removed, because protection cannot be determined.
    */
   async maintenance(): Promise<MaintenanceReport> {
-    const report: MaintenanceReport = { daily: null, removedBackups: [], protectedBackups: [], compactedOperations: [], abandonedTemps: [] };
+    const report: MaintenanceReport = {
+      daily: null,
+      removedBackups: [],
+      protectedBackups: [],
+      unverifiableBackups: [],
+      compactedOperations: [],
+      abandonedTemps: [],
+    };
     if (this.opened?.kind !== 'ready') return report;
     report.abandonedTemps = await this.run(() => removeAbandonedTemps(this.paths.backups));
     try {
-      if (dailyBackupDue(listPublishedBackups(this.paths.backups), this.now())) report.daily = await this.backupNow('daily');
+      report.daily = await this.run(() =>
+        this.opened?.kind === 'ready' && dailyBackupDue(listPublishedBackups(this.paths.backups), this.now()) ? this.publishBackup('daily') : null,
+      );
     } catch {
       /* recorded in lastFailure; retention still must not remove anything it cannot classify */
     }
     await this.run(() => {
-      const db = this.requireJournal('Backup retention');
+      // Re-checked inside the queue: a recovery or later damage may have intervened.
+      const o = this.opened;
+      if (o?.kind !== 'ready') return;
       const entries = listPublishedBackups(this.paths.backups);
-      const keep = protectedBackups(entries, unfinishedOperationIds(db));
-      report.protectedBackups = keep;
-      report.removedBackups = applyBackupRetention(entries, keep, this.now()).removed;
-      report.compactedOperations = inImmediateTransaction(db, () => compactCompletedOperations(db, this.now()));
+      const expired = expiredBackups(entries, this.now());
+      const protection = backupProtection(entries, liveOperationStatuses(o.db), expired);
+      report.protectedBackups = protection.protected;
+      report.unverifiableBackups = protection.unverifiable;
+      report.removedBackups = applyBackupRetention(entries, [...protection.protected, ...protection.unverifiable], this.now()).removed;
+      report.compactedOperations = inImmediateTransaction(o.db, () => compactCompletedOperations(o.db, this.now()));
     });
     return report;
   }
@@ -274,15 +350,15 @@ export class StateStore {
   inventory(): BackupInventory {
     const entries = listPublishedBackups(this.paths.backups);
     const o = this.opened;
-    let keep: string[] | null = null;
-    if (o?.kind === 'ready') {
+    let protection: BackupProtection | null = null;
+    if (o?.kind === 'ready' && !this.recovering) {
       try {
-        keep = protectedBackups(entries, unfinishedOperationIds(o.db));
+        protection = backupProtection(entries, liveOperationStatuses(o.db));
       } catch {
-        keep = null;
+        protection = null;
       }
     }
-    return backupInventory(entries, keep);
+    return backupInventory(entries, protection);
   }
 
   close(): void {
@@ -293,8 +369,21 @@ export class StateStore {
     const o = this.opened;
     if (o?.kind === 'ready') return 'ready';
     if (o?.kind === 'damaged') return 'damaged';
+    if (o?.kind === 'unavailable' && o.cause === 'newer-schema') return 'incompatible';
     if (!existsSync(this.paths.db)) return 'missing';
     return 'unavailable';
+  }
+
+  private destination(): DestinationState {
+    const o = this.opened;
+    const unfinished =
+      o?.kind === 'ready'
+        ? [...liveOperationStatuses(o.db)]
+            .filter(([, status]) => (UNFINISHED_STATUSES as readonly string[]).includes(status))
+            .map(([id, status]) => `${id}:${status}`)
+            .sort()
+        : [];
+    return { state: this.liveState(), unfinished };
   }
 
   private preserveLive(): string {

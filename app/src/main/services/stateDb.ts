@@ -23,7 +23,7 @@
 // vitest. Callers pass every path.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { writeFileAtomicSync } from './stateFiles';
@@ -50,6 +50,11 @@ export const STATE_DAMAGED_DIRNAME = 'state-damaged';
  * the database itself is damaged or missing.
  */
 export const INSTALLATION_FILENAME = 'vermilian-installation.json';
+/**
+ * Written once the state database has first been created and committed: from
+ * then on a missing or empty database is lost data, never a new installation.
+ */
+export const STATE_INITIALIZED_FILENAME = 'vermilian-state-initialized.json';
 
 /** PRAGMA application_id for the state database: ASCII "VRMS". */
 export const STATE_APPLICATION_ID = 0x5652_4d53;
@@ -351,6 +356,14 @@ export function deleteLockRow(db: DatabaseSync, workspaceId: string): void {
 }
 
 /** Reads one operation with its steps and events, each verified; throws on a checksum failure. */
+/** A journal record in the live database failed its checksum after start-up. */
+export class JournalDamageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'JournalDamageError';
+  }
+}
+
 export function readOperation(
   db: DatabaseSync,
   operationId: string,
@@ -362,7 +375,7 @@ export function readOperation(
   const checksums: string[] = [];
   const check = (table: JournalTable, row: Row) => {
     if (row.checksum !== rowChecksum(table, row)) {
-      throw new Error(`${table} row ${rowKey(table, row)} fails its checksum`);
+      throw new JournalDamageError(`${table} row ${rowKey(table, row)} fails its checksum`);
     }
     checksums.push(String(row.checksum));
   };
@@ -452,7 +465,16 @@ export type StateDamageCause =
   | 'integrity'
   | 'journal-tables'
   | 'journal-checksums'
+  | 'empty-after-initialization'
   | 'open-failed';
+
+export type StateUnavailableCause =
+  | 'newer-schema'
+  | 'missing-with-backups'
+  | 'missing-after-initialization'
+  | 'initialization-unknown'
+  | 'installation-id'
+  | 'migration-backup-failed';
 
 export type StateOpenResult =
   | {
@@ -476,7 +498,7 @@ export type StateOpenResult =
   | {
       /** Refused without being damaged: nothing was copied and nothing changed. */
       kind: 'unavailable';
-      cause: 'newer-schema' | 'missing-with-backups' | 'installation-id' | 'migration-backup-failed';
+      cause: StateUnavailableCause;
       detail: string;
       installationId: string | null;
     };
@@ -499,6 +521,7 @@ export function statePaths(dataDir: string) {
     db: join(dataDir, STATE_DB_FILENAME),
     backups: join(dataDir, STATE_BACKUP_DIRNAME),
     damaged: join(dataDir, STATE_DAMAGED_DIRNAME),
+    initialized: join(dataDir, STATE_INITIALIZED_FILENAME),
   };
 }
 
@@ -532,6 +555,60 @@ function hasPublishedBackups(dir: string): boolean {
     return readdirSync(dir).some((name) => name.endsWith('.sqlite') && !name.startsWith('.'));
   } catch {
     return false;
+  }
+}
+
+function fileExists(path: string): boolean {
+  try {
+    statSync(path);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+/** Records, durably and once, that the state database has been created and committed. */
+export function recordInitialized(path: string, installationId: string, now: Date): void {
+  writeFileAtomicSync(path, `${JSON.stringify({ installationId, initializedAt: now.toISOString() }, null, 2)}\n`, { exclusive: true });
+}
+
+/**
+ * True when the file at `path` is a Vermilian state database of a newer schema
+ * than `currentVersion`: incompatible, not damaged, and never to be replaced or
+ * changed. Read from the raw header and, when a WAL is present, through
+ * SQLite (which also sees a header page still in the WAL); either is enough.
+ */
+export function isNewerStateDatabase(path: string, currentVersion = STATE_SCHEMA_VERSION): boolean {
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      const header = Buffer.alloc(100);
+      if (readSync(fd, header, 0, 100, 0) === 100 && header.readUInt32BE(68) === STATE_APPLICATION_ID && header.readUInt32BE(60) > currentVersion) {
+        return true;
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    /* unreadable raw header: SQLite may still read it */
+  }
+  // Only a non-empty WAL can hold a newer header page. Without one the raw
+  // header is authoritative, and SQLite is not used: even a read-only
+  // connection would create -wal and -shm files beside the database.
+  try {
+    if (statSync(`${path}-wal`).size === 0) return false;
+  } catch {
+    return false;
+  }
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    return classifyHeader(db, STATE_APPLICATION_ID, currentVersion).kind === 'newer';
+  } catch {
+    return false;
+  } finally {
+    db?.close();
   }
 }
 
@@ -604,7 +681,43 @@ export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): 
     return { kind: 'unavailable', cause: 'installation-id', detail: (err as Error).message, installationId: null };
   }
 
-  const existed = existsSync(paths.db) && statSync(paths.db).size > 0;
+  // First initialization or lost data? A database that was ever created and
+  // committed left the initialization record; without it, an absent or empty
+  // file is a first start (or a first start that was interrupted, which
+  // established nothing). Anything that cannot be established fails closed.
+  let initialized: boolean;
+  let size: number | null;
+  try {
+    initialized = fileExists(paths.initialized);
+    size = fileExists(paths.db) ? statSync(paths.db).size : null;
+  } catch (err) {
+    return {
+      kind: 'unavailable',
+      cause: 'initialization-unknown',
+      detail: `Whether the state database was ever created cannot be established: ${(err as Error).message}`,
+      installationId,
+    };
+  }
+  const existed = size !== null && size > 0;
+  if (!existed && initialized) {
+    if (size === 0) {
+      // Created and committed once, now empty: lost data. Preserve it, with any side files.
+      const preservedDir = preserveOnce(paths.db, paths.damaged, now());
+      return {
+        kind: 'damaged',
+        cause: 'empty-after-initialization',
+        detail: 'The state database is empty, though it was created and used before; it is not recreated',
+        preservedDir,
+        installationId,
+      };
+    }
+    return {
+      kind: 'unavailable',
+      cause: 'missing-after-initialization',
+      detail: 'The state database is missing, though it was created and used before; restoring or starting a new one is your decision',
+      installationId,
+    };
+  }
   if (!existed && hasPublishedBackups(paths.backups)) {
     return {
       kind: 'unavailable',
@@ -621,6 +734,17 @@ export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): 
     const preserved = preserveOnce(paths.db, paths.damaged, now());
     return { kind: 'damaged', cause, detail, preservedDir: preserved, installationId };
   };
+
+  // A newer version's database is recognized read-only, before any read-write
+  // connection: closing one could checkpoint its WAL into the file.
+  if (existed && isNewerStateDatabase(paths.db, currentVersion)) {
+    return {
+      kind: 'unavailable',
+      cause: 'newer-schema',
+      detail: `The state database was written by a newer version of Vermilian than this one (schema v${currentVersion}); it is left untouched`,
+      installationId,
+    };
+  }
 
   try {
     db = new DatabaseSync(paths.db);
@@ -657,6 +781,7 @@ export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): 
     }
     applyConnectionSettings(db);
     const foreignInstallation = quarantineForeign(db, installationId, now);
+    if (!initialized) recordInitialized(paths.initialized, installationId, now());
     const result: StateOpenResult = { kind: 'ready', db, installationId, created: !existed };
     if (foreignInstallation) result.foreignInstallation = foreignInstallation;
     if (migratedFrom) result.migratedFrom = migratedFrom;
@@ -669,7 +794,7 @@ export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): 
     }
     if (isNotADatabaseError(err)) return preserve('not-a-database', 'The file is not an SQLite database');
     if (isCorruptionError(err)) return preserve('integrity', (err as Error).message);
-    if (!existed) {
+    if (!existed && !initialized) {
       // Nothing of the user's is at risk: a new file that could not be set up.
       db?.close();
       throw err;
@@ -788,6 +913,28 @@ export function runwayEditDecision(lockDb: DatabaseSync, workspaceId: string | u
     if (row.checksum !== rowChecksum('workspace_lock', row)) {
       return { ok: false, reason: 'A workspace lock record is damaged, so every workspace counts as locked' };
     }
+  }
+  // A lock that is missing cannot authorize anything either: every unfinished
+  // operation must hold its workspace's lock, and an operation record that
+  // fails its checksum may be unfinished. Their workspaces count as locked.
+  let ops: Row[];
+  try {
+    ops = lockDb.prepare('SELECT * FROM operation WHERE workspace_id IS NOT NULL').all() as Row[];
+  } catch {
+    return { ok: false, reason: 'The operation records cannot be read, so every workspace counts as locked' };
+  }
+  const locked = new Set(rows.map((r) => String(r.workspace_id)));
+  const unlockedOps = ops.filter(
+    (op) =>
+      !locked.has(String(op.workspace_id)) &&
+      ((UNFINISHED_STATUSES as readonly unknown[]).includes(op.status) || op.checksum !== rowChecksum('operation', op)),
+  );
+  const missing = unlockedOps.filter((op) => workspaceId === undefined || op.workspace_id === workspaceId);
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      reason: `This workspace's lock is missing or cannot be verified for operation ${String(missing[0].operation_id)}, so it counts as locked`,
+    };
   }
   const held = rows.filter((r) => workspaceId === undefined || r.workspace_id === workspaceId);
   if (held.length > 0) {

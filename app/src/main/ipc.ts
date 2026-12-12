@@ -524,6 +524,9 @@ export function openStateStore(): void {
   stateStore = new StateStore({
     dataDir,
     participants: [timerSafeguardParticipant(dataDir)],
+    // Workspace and credential checks join when their data enters the state
+    // database (VERM-245, VERM-259); a backup holding such data is refused until then.
+    requiredParticipants: ['timer-worklogs'],
     backupFaults: e2eBackupFaults(),
   });
   const status = stateStore.open();
@@ -3349,7 +3352,7 @@ export function registerIpc(): void {
       }),
     ),
   );
-  ipcMain.handle(IPC.stateRecoveryCancel, () => stateCall((s) => (s.recovery.cancel(), null)));
+  ipcMain.handle(IPC.stateRecoveryCancel, () => stateCall(async (s) => (await s.recovery.cancel(), null)));
   ipcMain.handle(IPC.stateRecoverySalvage, (_e, args: { confirmed?: unknown }) =>
     stateCall((s) => s.recovery.salvage({ confirmed: args?.confirmed === true })),
   );

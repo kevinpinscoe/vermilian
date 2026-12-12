@@ -18,7 +18,9 @@ import {
   dailyBackupDue,
   listPublishedBackups,
   parseBackupName,
-  protectedBackups,
+  backupProtection,
+  expiredBackups,
+  liveOperationStatuses,
   publishStateBackup,
   publishStateCopySync,
   removeAbandonedTemps,
@@ -167,9 +169,9 @@ describe('retention (approved 2026-12-04)', () => {
     const old = await publish('daily', ago(60));
     const older = await publish('daily', ago(61));
     const entries = listPublishedBackups(paths.backups);
-    const keep = protectedBackups(entries, ['op-open']);
-    expect(keep).toEqual([old.name]);
-    expect(applyBackupRetention(entries, keep, now).removed).toEqual([older.name]);
+    const protection = backupProtection(entries, liveOperationStatuses(db), expiredBackups(entries, now));
+    expect(protection).toEqual({ protected: [old.name], unverifiable: [] });
+    expect(applyBackupRetention(entries, protection.protected, now).removed).toEqual([older.name]);
     expect(existsSync(old.path)).toBe(true);
   });
 
@@ -179,8 +181,8 @@ describe('retention (approved 2026-12-04)', () => {
     const newer = await publish('daily', ago(20));
     damagePage(newer.path, 10);
     damagePage(newer.path, 11);
-    const keep = protectedBackups(listPublishedBackups(paths.backups), ['op-5']);
-    expect(keep).toEqual([older.name]);
+    const protection = backupProtection(listPublishedBackups(paths.backups), liveOperationStatuses(db));
+    expect(protection).toEqual({ protected: [older.name], unverifiable: [newer.name] });
   });
 
   it('is due once per local day, for daily backups only', async () => {
@@ -196,8 +198,8 @@ describe('retention (approved 2026-12-04)', () => {
   it('reports the inventory, including which backups are protected', async () => {
     const a = await publish('daily', ago(1));
     await publish('pre-recovery', ago(2));
-    const inv = backupInventory(listPublishedBackups(paths.backups), [a.name]);
-    expect(inv).toMatchObject({ count: 2, protected: [a.name], protectionKnown: true, byKind: { daily: 1, 'pre-recovery': 1 } });
+    const inv = backupInventory(listPublishedBackups(paths.backups), { protected: [a.name], unverifiable: [] });
+    expect(inv).toMatchObject({ count: 2, protected: [a.name], unverifiable: [], protectionKnown: true, byKind: { daily: 1, 'pre-recovery': 1 } });
     expect(inv.totalBytes).toBeGreaterThan(0);
     expect(backupInventory([], null).protectionKnown).toBe(false);
   });

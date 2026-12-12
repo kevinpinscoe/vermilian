@@ -6,9 +6,9 @@
 // a directory cannot be opened for flushing, so that last step is skipped
 // there, under the approved VERM-169 wording.
 
-import { closeSync, fsyncSync, linkSync, openSync, promises as fsp, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, promises as fsp, renameSync, rmSync, writeSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 /** True where a directory can be flushed after a rename. */
 export function directorySyncSupported(platform: NodeJS.Platform = process.platform): boolean {
@@ -89,11 +89,23 @@ export function writeFileAtomicSync(file: string, data: string, opts: { exclusiv
     rmSync(tmp, { force: true });
     throw err;
   }
-  if (directorySyncSupported(opts.platform)) {
-    try {
-      fsyncDirectory(dirname(file));
-    } catch {
-      /* the file is in place; a directory that cannot be flushed is the platform's limit */
-    }
+  // Where the platform supports it, a failed directory flush is an error the caller sees.
+  if (directorySyncSupported(opts.platform)) fsyncDirectory(dirname(file));
+}
+
+/**
+ * Creates `dir` (and any missing parents) durably: every directory created is
+ * made durable by flushing its parent, where the platform supports it. An
+ * existing directory is left as it is.
+ */
+export function ensureDurableDirectory(dir: string, platform?: NodeJS.Platform): void {
+  const missing: string[] = [];
+  for (let d = resolve(dir); !existsSync(d); d = dirname(d)) {
+    missing.unshift(d);
+    if (dirname(d) === d) break;
   }
+  if (missing.length === 0) return;
+  mkdirSync(dir, { recursive: true });
+  if (!directorySyncSupported(platform)) return;
+  for (const d of missing) fsyncDirectory(dirname(d));
 }
