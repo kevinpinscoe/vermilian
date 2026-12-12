@@ -33,6 +33,7 @@
 //      inside the gate when a row already holds the ticket under any of its
 //      IDs — its readable key or its tracker ID.
 
+import { RunwayEditRefusedError } from './stateStore';
 import type {
   RunwayItemsAddIssueAboveArgs,
   RunwayItemsAddIssueArgs,
@@ -169,7 +170,7 @@ class Refusal extends Error {
 }
 
 function failure(err: unknown): RunwayItemsResult {
-  if (err instanceof Refusal || err instanceof RunwayItemStoreError) {
+  if (err instanceof Refusal || err instanceof RunwayItemStoreError || err instanceof RunwayEditRefusedError) {
     return { ok: false, error: err.message, code: err.code };
   }
   const message = (err as { message?: unknown } | null)?.message;

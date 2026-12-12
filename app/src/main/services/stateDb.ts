@@ -1,0 +1,950 @@
+// The state database, `vermilian-state.sqlite` (ADR-0014 §4–§7, VERM-175).
+//
+// Two kinds of data in one file:
+//   - diagnostic data (`run`, `finding`, `verification`): rebuildable by
+//     running the checks again; covered by the backups but never relied on;
+//   - durable operation records (`operation`, `operation_step`,
+//     `operation_event`, the operation journal, and `workspace_lock`): NOT
+//     rebuildable. They record intended changes that may still be
+//     unresolved, so every row carries a SHA-256 checksum of its own
+//     canonical fields, verified on read and on restore.
+//
+// This file holds the schema, the checksums, the installation ID, opening
+// with damage detection and preservation, and the fail-closed rules. The
+// journal protocol itself (how operations move through their states) is
+// VERM-176's; the row helpers here are the primitives it builds on.
+//
+// Opening never deletes, recreates or overwrites an existing file. A file
+// that fails its header, quick_check, journal tables or row checksums is
+// copied with its side files to `state-damaged/<UTC>/` and left in place,
+// untouched, and the store reports itself damaged (fail closed).
+//
+// Uses Node's built-in `node:sqlite`; no Electron import, so it runs under
+// vitest. Callers pass every path.
+
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { writeFileAtomicSync } from './stateFiles';
+import {
+  checkIntegrity,
+  classifyHeader,
+  inImmediateTransaction,
+  isCorruptionError,
+  isNotADatabaseError,
+  missingTables,
+  preserveDamagedDatabase,
+  type StoreHeader,
+} from './sqliteStore';
+
+/** File name inside Vermilian's user-data directory. */
+export const STATE_DB_FILENAME = 'vermilian-state.sqlite';
+/** Verified, durably published backups (ADR-0014 §5). */
+export const STATE_BACKUP_DIRNAME = 'state-backups';
+/** Preserved damaged databases, kept until Kevin authorizes their removal. */
+export const STATE_DAMAGED_DIRNAME = 'state-damaged';
+/**
+ * This computer's installation ID, outside the database so that it can still
+ * be read, and a restored database from another computer recognized, when
+ * the database itself is damaged or missing.
+ */
+export const INSTALLATION_FILENAME = 'vermilian-installation.json';
+/**
+ * Written once the state database has first been created and committed: from
+ * then on a missing or empty database is lost data, never a new installation.
+ */
+export const STATE_INITIALIZED_FILENAME = 'vermilian-state-initialized.json';
+
+/** PRAGMA application_id for the state database: ASCII "VRMS". */
+export const STATE_APPLICATION_ID = 0x5652_4d53;
+/** Schema version written to PRAGMA user_version. */
+export const STATE_SCHEMA_VERSION = 1;
+
+export const OPERATION_STATUSES = [
+  'pending',
+  'applying',
+  'applied-unverified',
+  'completed',
+  'state-verified',
+  'failed',
+  'unresolved',
+  'quarantined',
+] as const;
+export type OperationStatus = (typeof OPERATION_STATUSES)[number];
+
+/** Not yet final: a restore or another installation's database must not leave these to be replayed. */
+export const UNFINISHED_STATUSES: readonly OperationStatus[] = ['pending', 'applying', 'applied-unverified', 'unresolved'];
+
+export const UNRESOLVED_REASONS = ['original-state', 'conflict', 'unavailable', 'unobservable'] as const;
+export type UnresolvedReason = (typeof UNRESOLVED_REASONS)[number];
+
+export const OPERATION_OWNERS = ['membership', 'import', 'config', 'repair', 'workspace'] as const;
+export type OperationOwner = (typeof OPERATION_OWNERS)[number];
+
+export const STEP_STATUSES = ['planned', 'applying', 'succeeded', 'rejected', 'uncertain'] as const;
+export type StepStatus = (typeof STEP_STATUSES)[number];
+
+const list = (values: readonly string[]) => values.map((v) => `'${v}'`).join(', ');
+
+/** Schema v1. */
+export const STATE_SCHEMA_V1 = `
+CREATE TABLE installation (
+  singleton       INTEGER PRIMARY KEY CHECK (singleton = 1),
+  installation_id TEXT    NOT NULL CHECK (length(installation_id) = 36),
+  created_at      TEXT    NOT NULL
+) STRICT;
+
+-- One row in a published backup, none in the live database: what the backup
+-- is, read from inside the file rather than from its name.
+CREATE TABLE backup_meta (
+  singleton       INTEGER PRIMARY KEY CHECK (singleton = 1),
+  kind            TEXT    NOT NULL,
+  taken_at        TEXT    NOT NULL,
+  installation_id TEXT    NOT NULL,
+  operation_id    TEXT
+) STRICT;
+
+-- Diagnostic data (rebuildable).
+CREATE TABLE run (
+  run_id      TEXT PRIMARY KEY,
+  scope       TEXT NOT NULL,
+  started_at  TEXT NOT NULL,
+  finished_at TEXT,
+  outcome     TEXT CHECK (outcome IN ('complete', 'cancelled', 'failed'))
+) STRICT;
+
+CREATE TABLE finding (
+  finding_id    TEXT PRIMARY KEY,
+  check_id      TEXT NOT NULL,
+  severity      TEXT NOT NULL,
+  subject       TEXT NOT NULL,
+  detail        TEXT NOT NULL,
+  first_seen_at TEXT NOT NULL,
+  last_run_id   TEXT,
+  resolved_at   TEXT
+) STRICT;
+
+CREATE TABLE verification (
+  verification_id TEXT PRIMARY KEY,
+  subject         TEXT NOT NULL,
+  verified_at     TEXT NOT NULL,
+  result          TEXT NOT NULL,
+  detail          TEXT
+) STRICT;
+
+-- The operation journal (durable).
+CREATE TABLE operation (
+  operation_id      TEXT PRIMARY KEY,
+  installation_id   TEXT NOT NULL,
+  kind              TEXT NOT NULL,
+  owner             TEXT NOT NULL CHECK (owner IN (${list(OPERATION_OWNERS)})),
+  workspace_id      TEXT,
+  tracker_context   TEXT,
+  intent            TEXT,
+  base_state        TEXT,
+  status            TEXT NOT NULL CHECK (status IN (${list(OPERATION_STATUSES)})),
+  unresolved_reason TEXT CHECK (unresolved_reason IS NULL OR unresolved_reason IN (${list(UNRESOLVED_REASONS)})),
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  compacted_at      TEXT,
+  checksum          TEXT NOT NULL,
+  CHECK ((status = 'unresolved') = (unresolved_reason IS NOT NULL))
+) STRICT;
+
+CREATE TABLE operation_step (
+  operation_id TEXT    NOT NULL REFERENCES operation (operation_id),
+  step_no      INTEGER NOT NULL CHECK (step_no >= 1),
+  description  TEXT    NOT NULL,
+  status       TEXT    NOT NULL CHECK (status IN (${list(STEP_STATUSES)})),
+  outcome      TEXT,
+  updated_at   TEXT    NOT NULL,
+  checksum     TEXT    NOT NULL,
+  PRIMARY KEY (operation_id, step_no)
+) STRICT;
+
+CREATE TABLE operation_event (
+  event_id     INTEGER PRIMARY KEY,
+  operation_id TEXT NOT NULL REFERENCES operation (operation_id),
+  at           TEXT NOT NULL,
+  from_status  TEXT,
+  to_status    TEXT NOT NULL,
+  note         TEXT,
+  checksum     TEXT NOT NULL
+) STRICT;
+
+CREATE INDEX operation_event_by_operation ON operation_event (operation_id, event_id);
+
+-- A workspace held by an unfinished coordinated operation. Invariant for
+-- VERM-176: every unfinished coordinated operation that affects a workspace
+-- holds that workspace's lock until the operation is final, so the lock table
+-- alone tells whether a local Runway edit can interfere with one.
+CREATE TABLE workspace_lock (
+  workspace_id TEXT PRIMARY KEY CHECK (length(workspace_id) > 0),
+  operation_id TEXT NOT NULL,
+  acquired_at  TEXT NOT NULL,
+  checksum     TEXT NOT NULL
+) STRICT;
+`;
+
+export const DIAGNOSTIC_TABLES = ['run', 'finding', 'verification'] as const;
+export const JOURNAL_TABLES = ['operation', 'operation_step', 'operation_event', 'workspace_lock'] as const;
+export const STATE_V1_TABLES = ['installation', 'backup_meta', ...DIAGNOSTIC_TABLES, ...JOURNAL_TABLES] as const;
+
+/**
+ * Migrations from each older version to the next: `MIGRATIONS[n]` takes the
+ * database from v`n` to v`n+1`, inside the migration transaction. Schema v1 is
+ * the first, so none exist yet; tests pass their own.
+ */
+export type StateMigration = (db: DatabaseSync) => void;
+export const STATE_MIGRATIONS: Readonly<Record<number, StateMigration>> = {};
+
+// ─── Row checksums ──────────────────────────────────────────────────────────
+
+const CHECKSUM_DOMAIN = 'vermilian-state/1';
+
+/** The canonical, checksummed fields of each journal table, in order. */
+export const CHECKSUM_FIELDS = {
+  operation: [
+    'operation_id',
+    'installation_id',
+    'kind',
+    'owner',
+    'workspace_id',
+    'tracker_context',
+    'intent',
+    'base_state',
+    'status',
+    'unresolved_reason',
+    'created_at',
+    'updated_at',
+    'compacted_at',
+  ],
+  operation_step: ['operation_id', 'step_no', 'description', 'status', 'outcome', 'updated_at'],
+  operation_event: ['event_id', 'operation_id', 'at', 'from_status', 'to_status', 'note'],
+  workspace_lock: ['workspace_id', 'operation_id', 'acquired_at'],
+} as const satisfies Record<(typeof JOURNAL_TABLES)[number], readonly string[]>;
+
+export type JournalTable = keyof typeof CHECKSUM_FIELDS;
+type Row = Record<string, unknown>;
+
+/**
+ * SHA-256 of a journal row's canonical fields: the table name and each field's
+ * value in a fixed order, JSON-encoded so that NULL, numbers and strings can
+ * never be confused. Every other column, the checksum included, is ignored.
+ */
+export function rowChecksum(table: JournalTable, row: Row): string {
+  const values = CHECKSUM_FIELDS[table].map((field) => {
+    const v = row[field];
+    if (v === undefined || v === null) return null;
+    return typeof v === 'bigint' ? Number(v) : v;
+  });
+  return createHash('sha256').update(`${CHECKSUM_DOMAIN}\0${table}\0${JSON.stringify(values)}`).digest('hex');
+}
+
+export interface ChecksumFailure {
+  table: JournalTable;
+  /** The row's key, for the report. */
+  key: string;
+}
+
+function rowKey(table: JournalTable, row: Row): string {
+  switch (table) {
+    case 'operation':
+      return String(row.operation_id);
+    case 'operation_step':
+      return `${String(row.operation_id)}#${String(row.step_no)}`;
+    case 'operation_event':
+      return `${String(row.operation_id)}@${String(row.event_id)}`;
+    case 'workspace_lock':
+      return String(row.workspace_id);
+  }
+}
+
+/** Every journal row whose stored checksum does not match its fields. Throws if a table cannot be read. */
+export function verifyJournalChecksums(db: DatabaseSync, tables: readonly JournalTable[] = JOURNAL_TABLES): ChecksumFailure[] {
+  const failures: ChecksumFailure[] = [];
+  for (const table of tables) {
+    for (const row of db.prepare(`SELECT * FROM ${table}`).iterate() as Iterable<Row>) {
+      if (row.checksum !== rowChecksum(table, row)) failures.push({ table, key: rowKey(table, row) });
+    }
+  }
+  return failures;
+}
+
+// ─── Journal row primitives (VERM-176 builds the protocol on these) ─────────
+
+export interface OperationRow {
+  operation_id: string;
+  installation_id: string;
+  kind: string;
+  owner: OperationOwner;
+  workspace_id: string | null;
+  tracker_context: string | null;
+  intent: string | null;
+  base_state: string | null;
+  status: OperationStatus;
+  unresolved_reason: UnresolvedReason | null;
+  created_at: string;
+  updated_at: string;
+  compacted_at: string | null;
+}
+
+export interface StepRow {
+  operation_id: string;
+  step_no: number;
+  description: string;
+  status: StepStatus;
+  outcome: string | null;
+  updated_at: string;
+}
+
+export interface EventRow {
+  event_id: number;
+  operation_id: string;
+  at: string;
+  from_status: string | null;
+  to_status: string;
+  note: string | null;
+}
+
+export interface LockRow {
+  workspace_id: string;
+  operation_id: string;
+  acquired_at: string;
+}
+
+function upsert(db: DatabaseSync, table: JournalTable, row: Row): void {
+  const fields = [...CHECKSUM_FIELDS[table], 'checksum'];
+  const values = { ...row, checksum: rowChecksum(table, row) } as Row;
+  db.prepare(`INSERT OR REPLACE INTO ${table} (${fields.join(', ')}) VALUES (${fields.map(() => '?').join(', ')})`).run(
+    ...fields.map((f) => (values[f] ?? null) as string | number | null),
+  );
+}
+
+/** Inserts or replaces an operation row with its checksum. */
+export function writeOperationRow(db: DatabaseSync, row: OperationRow): void {
+  upsert(db, 'operation', row as unknown as Row);
+}
+
+/** Inserts or replaces a step row with its checksum. */
+export function writeStepRow(db: DatabaseSync, row: StepRow): void {
+  upsert(db, 'operation_step', row as unknown as Row);
+}
+
+/** Appends an event row with its checksum; returns its event_id. */
+export function appendEventRow(db: DatabaseSync, row: Omit<EventRow, 'event_id'>): number {
+  const next = db.prepare('SELECT coalesce(max(event_id), 0) + 1 AS n FROM operation_event').get() as { n: number };
+  const event: EventRow = { ...row, event_id: Number(next.n) };
+  upsert(db, 'operation_event', event as unknown as Row);
+  return event.event_id;
+}
+
+/** Records that `operation_id` holds `workspace_id`. Throws if another operation holds it. */
+export function writeLockRow(db: DatabaseSync, row: LockRow): void {
+  const held = db.prepare('SELECT operation_id FROM workspace_lock WHERE workspace_id = ?').get(row.workspace_id) as
+    | { operation_id: string }
+    | undefined;
+  if (held && held.operation_id !== row.operation_id) {
+    throw new Error(`Workspace ${row.workspace_id} is held by operation ${held.operation_id}`);
+  }
+  upsert(db, 'workspace_lock', row as unknown as Row);
+}
+
+export function deleteLockRow(db: DatabaseSync, workspaceId: string): void {
+  db.prepare('DELETE FROM workspace_lock WHERE workspace_id = ?').run(workspaceId);
+}
+
+/** Reads one operation with its steps and events, each verified; throws on a checksum failure. */
+/** A journal record in the live database failed its checksum after start-up. */
+export class JournalDamageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'JournalDamageError';
+  }
+}
+
+export function readOperation(
+  db: DatabaseSync,
+  operationId: string,
+): { operation: OperationRow; steps: StepRow[]; events: EventRow[]; checksums: string[] } | null {
+  const op = db.prepare('SELECT * FROM operation WHERE operation_id = ?').get(operationId) as Row | undefined;
+  if (!op) return null;
+  const steps = db.prepare('SELECT * FROM operation_step WHERE operation_id = ? ORDER BY step_no').all(operationId) as Row[];
+  const events = db.prepare('SELECT * FROM operation_event WHERE operation_id = ? ORDER BY event_id').all(operationId) as Row[];
+  const checksums: string[] = [];
+  const check = (table: JournalTable, row: Row) => {
+    if (row.checksum !== rowChecksum(table, row)) {
+      throw new JournalDamageError(`${table} row ${rowKey(table, row)} fails its checksum`);
+    }
+    checksums.push(String(row.checksum));
+  };
+  check('operation', op);
+  for (const s of steps) check('operation_step', s);
+  for (const e of events) check('operation_event', e);
+  return {
+    operation: op as unknown as OperationRow,
+    steps: steps as unknown as StepRow[],
+    events: events as unknown as EventRow[],
+    checksums,
+  };
+}
+
+/** Operations not yet final, oldest first (checksums are not verified here). */
+export function unfinishedOperations(db: DatabaseSync): OperationRow[] {
+  return db
+    .prepare(`SELECT * FROM operation WHERE status IN (${list(UNFINISHED_STATUSES)}) ORDER BY created_at, operation_id`)
+    .all() as unknown as OperationRow[];
+}
+
+/**
+ * Moves an operation to `to`, recording the transition as an event, both
+ * with their checksums. The caller runs it inside a transaction.
+ */
+export function transitionOperation(
+  db: DatabaseSync,
+  operationId: string,
+  to: OperationStatus,
+  at: string,
+  note: string | null,
+  reason: UnresolvedReason | null = null,
+): void {
+  const current = readOperation(db, operationId);
+  if (!current) throw new Error(`No operation ${operationId}`);
+  const from = current.operation.status;
+  writeOperationRow(db, { ...current.operation, status: to, unresolved_reason: to === 'unresolved' ? reason : null, updated_at: at });
+  appendEventRow(db, { operation_id: operationId, at, from_status: from, to_status: to, note });
+}
+
+// ─── Installation ID ────────────────────────────────────────────────────────
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export class InstallationIdError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InstallationIdError';
+  }
+}
+
+/**
+ * This installation's ID from `vermilian-installation.json`, creating the file
+ * the first time. An existing file that cannot be read or holds no valid ID is
+ * an error, never replaced: replacing it would make this computer's own
+ * operations look like another installation's.
+ */
+export function readOrCreateInstallationId(dataDir: string, now: () => Date = () => new Date()): string {
+  const file = join(dataDir, INSTALLATION_FILENAME);
+  if (!existsSync(file)) {
+    const id = randomUUID();
+    writeFileAtomicSync(file, `${JSON.stringify({ installationId: id, createdAt: now().toISOString() }, null, 2)}\n`, {
+      exclusive: true,
+    });
+    // Exclusive: if another writer won, use its ID.
+    return readOrCreateInstallationId(dataDir, now);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (err) {
+    throw new InstallationIdError(`The installation ID file cannot be read: ${(err as Error).message}`);
+  }
+  const id = (parsed as { installationId?: unknown } | null)?.installationId;
+  if (typeof id !== 'string' || !UUID.test(id)) {
+    throw new InstallationIdError('The installation ID file holds no valid installation ID');
+  }
+  return id;
+}
+
+// ─── Opening ────────────────────────────────────────────────────────────────
+
+export type StateDamageCause =
+  | 'not-a-database'
+  | 'foreign-database'
+  | 'incomplete-schema'
+  | 'integrity'
+  | 'journal-tables'
+  | 'journal-checksums'
+  | 'empty-after-initialization'
+  | 'open-failed';
+
+export type StateUnavailableCause =
+  | 'newer-schema'
+  | 'missing-with-backups'
+  | 'missing-after-initialization'
+  | 'initialization-unknown'
+  | 'installation-id'
+  | 'migration-backup-failed';
+
+export type StateOpenResult =
+  | {
+      kind: 'ready';
+      db: DatabaseSync;
+      installationId: string;
+      created: boolean;
+      /** Set when the database was written by another installation; its unfinished operations were quarantined. */
+      foreignInstallation?: { source: string; quarantined: string[] };
+      /** Set when the database was migrated; the verified pre-migration copy. */
+      migratedFrom?: { version: number; backupPath: string };
+    }
+  | {
+      kind: 'damaged';
+      cause: StateDamageCause;
+      detail: string;
+      /** Where the damaged file and its side files were copied. */
+      preservedDir: string;
+      installationId: string | null;
+    }
+  | {
+      /** Refused without being damaged: nothing was copied and nothing changed. */
+      kind: 'unavailable';
+      cause: StateUnavailableCause;
+      detail: string;
+      installationId: string | null;
+    };
+
+export interface OpenStateDbOptions {
+  now?: () => Date;
+  /** Migrations to use instead of STATE_MIGRATIONS (tests). */
+  migrations?: Readonly<Record<number, StateMigration>>;
+  /** The schema version this build writes (tests, with `migrations`). */
+  currentVersion?: number;
+  /**
+   * Writes and durably publishes the verified pre-migration copy, returning its
+   * path. Supplied by stateBackup.ts; a failure leaves the file unmigrated.
+   */
+  preMigrationBackup?: (db: DatabaseSync, fromVersion: number) => string;
+}
+
+export function statePaths(dataDir: string) {
+  return {
+    db: join(dataDir, STATE_DB_FILENAME),
+    backups: join(dataDir, STATE_BACKUP_DIRNAME),
+    damaged: join(dataDir, STATE_DAMAGED_DIRNAME),
+    initialized: join(dataDir, STATE_INITIALIZED_FILENAME),
+  };
+}
+
+/** Applies the durability settings every connection to the live database uses. */
+export function applyConnectionSettings(db: DatabaseSync): void {
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA synchronous = FULL');
+  db.exec('PRAGMA foreign_keys = ON');
+}
+
+class Damaged extends Error {
+  constructor(
+    readonly cause: StateDamageCause,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+class Unavailable extends Error {
+  constructor(
+    readonly cause: 'newer-schema' | 'migration-backup-failed',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function hasPublishedBackups(dir: string): boolean {
+  try {
+    return readdirSync(dir).some((name) => name.endsWith('.sqlite') && !name.startsWith('.'));
+  } catch {
+    return false;
+  }
+}
+
+function fileExists(path: string): boolean {
+  try {
+    statSync(path);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
+  }
+}
+
+/** Records, durably and once, that the state database has been created and committed. */
+export function recordInitialized(path: string, installationId: string, now: Date): void {
+  writeFileAtomicSync(path, `${JSON.stringify({ installationId, initializedAt: now.toISOString() }, null, 2)}\n`, { exclusive: true });
+}
+
+/**
+ * True when the file at `path` is a Vermilian state database of a newer schema
+ * than `currentVersion`: incompatible, not damaged, and never to be replaced or
+ * changed. Read from the raw header and, when a WAL is present, through
+ * SQLite (which also sees a header page still in the WAL); either is enough.
+ */
+export function isNewerStateDatabase(path: string, currentVersion = STATE_SCHEMA_VERSION): boolean {
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      const header = Buffer.alloc(100);
+      if (readSync(fd, header, 0, 100, 0) === 100 && header.readUInt32BE(68) === STATE_APPLICATION_ID && header.readUInt32BE(60) > currentVersion) {
+        return true;
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    /* unreadable raw header: SQLite may still read it */
+  }
+  // Only a non-empty WAL can hold a newer header page. Without one the raw
+  // header is authoritative, and SQLite is not used: even a read-only
+  // connection would create -wal and -shm files beside the database.
+  try {
+    if (statSync(`${path}-wal`).size === 0) return false;
+  } catch {
+    return false;
+  }
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    return classifyHeader(db, STATE_APPLICATION_ID, currentVersion).kind === 'newer';
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
+/**
+ * Checks the database's integrity: the header, quick_check, the journal
+ * tables and every journal row's checksum. Returns the header when the file
+ * is usable; throws Damaged or Unavailable when it is not.
+ */
+function inspect(db: DatabaseSync, currentVersion: number): StoreHeader {
+  let header: StoreHeader;
+  try {
+    header = classifyHeader(db, STATE_APPLICATION_ID, currentVersion);
+  } catch (err) {
+    if (isNotADatabaseError(err)) throw new Damaged('not-a-database', 'The file is not an SQLite database');
+    if (isCorruptionError(err)) throw new Damaged('integrity', (err as Error).message);
+    throw err;
+  }
+  if (header.kind === 'foreign') throw new Damaged('foreign-database', 'The file is not a Vermilian state database');
+  if (header.kind === 'newer') {
+    throw new Unavailable(
+      'newer-schema',
+      `The state database is schema v${header.version}, newer than this version of Vermilian supports (v${currentVersion})`,
+    );
+  }
+  if (header.kind === 'unversioned') throw new Damaged('incomplete-schema', 'The state database has no schema version');
+  if (header.kind === 'empty') return header;
+  const integrity = checkIntegrity(db, 'quick');
+  if (!integrity.ok) throw new Damaged('integrity', `quick_check failed: ${integrity.messages.slice(0, 3).join('; ')}`);
+  // Every version so far has the v1 tables; a later one that drops any must check its own.
+  const missing = missingTables(db, STATE_V1_TABLES);
+  if (missing.length > 0) {
+    const cause = missing.some((t) => (JOURNAL_TABLES as readonly string[]).includes(t)) ? 'journal-tables' : 'incomplete-schema';
+    throw new Damaged(cause, `The state database is missing ${missing.join(', ')}`);
+  }
+  let failures: ChecksumFailure[];
+  try {
+    failures = verifyJournalChecksums(db);
+  } catch (err) {
+    throw new Damaged('journal-tables', `The journal tables cannot be read: ${(err as Error).message}`);
+  }
+  if (failures.length > 0) {
+    const shown = failures.slice(0, 3).map((f) => `${f.table} ${f.key}`).join(', ');
+    throw new Damaged('journal-checksums', `${failures.length} journal row(s) fail their checksum: ${shown}`);
+  }
+  return header;
+}
+
+/**
+ * Opens the state database in `dataDir`:
+ *   - a missing file is created with schema v1 and this installation's ID,
+ *     unless published backups exist (then the database was lost, and
+ *     creating a new one is Kevin's decision: unavailable);
+ *   - an older schema is migrated under BEGIN IMMEDIATE after a verified,
+ *     published pre-migration backup; if that backup fails, unmigrated;
+ *   - a newer schema is refused untouched;
+ *   - a damaged file is preserved in `state-damaged/<UTC>/` and left in place;
+ *   - a database written by another installation has its unfinished
+ *     operations quarantined, never replayed.
+ */
+export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): StateOpenResult {
+  const now = options.now ?? (() => new Date());
+  const currentVersion = options.currentVersion ?? STATE_SCHEMA_VERSION;
+  const migrations = options.migrations ?? STATE_MIGRATIONS;
+  const paths = statePaths(dataDir);
+
+  let installationId: string;
+  try {
+    installationId = readOrCreateInstallationId(dataDir, now);
+  } catch (err) {
+    return { kind: 'unavailable', cause: 'installation-id', detail: (err as Error).message, installationId: null };
+  }
+
+  // First initialization or lost data? A database that was ever created and
+  // committed left the initialization record; without it, an absent or empty
+  // file is a first start (or a first start that was interrupted, which
+  // established nothing). Anything that cannot be established fails closed.
+  let initialized: boolean;
+  let size: number | null;
+  try {
+    initialized = fileExists(paths.initialized);
+    size = fileExists(paths.db) ? statSync(paths.db).size : null;
+  } catch (err) {
+    return {
+      kind: 'unavailable',
+      cause: 'initialization-unknown',
+      detail: `Whether the state database was ever created cannot be established: ${(err as Error).message}`,
+      installationId,
+    };
+  }
+  const existed = size !== null && size > 0;
+  if (!existed && initialized) {
+    if (size === 0) {
+      // Created and committed once, now empty: lost data. Preserve it, with any side files.
+      const preservedDir = preserveOnce(paths.db, paths.damaged, now());
+      return {
+        kind: 'damaged',
+        cause: 'empty-after-initialization',
+        detail: 'The state database is empty, though it was created and used before; it is not recreated',
+        preservedDir,
+        installationId,
+      };
+    }
+    return {
+      kind: 'unavailable',
+      cause: 'missing-after-initialization',
+      detail: 'The state database is missing, though it was created and used before; restoring or starting a new one is your decision',
+      installationId,
+    };
+  }
+  if (!existed && hasPublishedBackups(paths.backups)) {
+    return {
+      kind: 'unavailable',
+      cause: 'missing-with-backups',
+      detail: 'The state database is missing but backups of it exist; restoring or starting a new one is your decision',
+      installationId,
+    };
+  }
+
+  let db: DatabaseSync | null = null;
+  const preserve = (cause: StateDamageCause, detail: string): StateOpenResult => {
+    db?.close();
+    db = null;
+    const preserved = preserveOnce(paths.db, paths.damaged, now());
+    return { kind: 'damaged', cause, detail, preservedDir: preserved, installationId };
+  };
+
+  // A newer version's database is recognized read-only, before any read-write
+  // connection: closing one could checkpoint its WAL into the file.
+  if (existed && isNewerStateDatabase(paths.db, currentVersion)) {
+    return {
+      kind: 'unavailable',
+      cause: 'newer-schema',
+      detail: `The state database was written by a newer version of Vermilian than this one (schema v${currentVersion}); it is left untouched`,
+      installationId,
+    };
+  }
+
+  try {
+    db = new DatabaseSync(paths.db);
+    let header = inspect(db, currentVersion);
+    let migratedFrom: { version: number; backupPath: string } | undefined;
+    if (header.kind === 'older') {
+      let backupPath: string;
+      try {
+        if (!options.preMigrationBackup) throw new Error('no pre-migration backup writer');
+        backupPath = options.preMigrationBackup(db, header.version);
+      } catch (err) {
+        throw new Unavailable(
+          'migration-backup-failed',
+          `The pre-migration backup could not be written, so the state database was left at schema v${header.version}: ${(err as Error).message}`,
+        );
+      }
+      migratedFrom = { version: header.version, backupPath };
+    }
+    if (header.kind !== 'current') {
+      inImmediateTransaction(db, () => {
+        const locked = inspect(db as DatabaseSync, currentVersion);
+        if (locked.kind === 'empty') {
+          createSchema(db as DatabaseSync, installationId, now(), migrations, currentVersion);
+        } else if (locked.kind === 'older') {
+          for (let v = locked.version; v < currentVersion; v++) {
+            const step = migrations[v];
+            if (!step) throw new Error(`No migration from state schema v${v}`);
+            step(db as DatabaseSync);
+          }
+        }
+        if (locked.kind === 'older') (db as DatabaseSync).exec(`PRAGMA user_version = ${currentVersion}`);
+      });
+      header = { kind: 'current', version: currentVersion };
+    }
+    applyConnectionSettings(db);
+    const foreignInstallation = quarantineForeign(db, installationId, now);
+    if (!initialized) recordInitialized(paths.initialized, installationId, now());
+    const result: StateOpenResult = { kind: 'ready', db, installationId, created: !existed };
+    if (foreignInstallation) result.foreignInstallation = foreignInstallation;
+    if (migratedFrom) result.migratedFrom = migratedFrom;
+    return result;
+  } catch (err) {
+    if (err instanceof Damaged) return preserve(err.cause, err.message);
+    if (err instanceof Unavailable) {
+      db?.close();
+      return { kind: 'unavailable', cause: err.cause, detail: err.message, installationId };
+    }
+    if (isNotADatabaseError(err)) return preserve('not-a-database', 'The file is not an SQLite database');
+    if (isCorruptionError(err)) return preserve('integrity', (err as Error).message);
+    if (!existed && !initialized) {
+      // Nothing of the user's is at risk: a new file that could not be set up.
+      db?.close();
+      throw err;
+    }
+    return preserve('open-failed', (err as Error).message);
+  }
+}
+
+/**
+ * Creates the current schema in an empty database, stamped with this
+ * installation's ID. The caller runs it inside a transaction.
+ */
+export function createSchema(
+  db: DatabaseSync,
+  installationId: string,
+  now: Date,
+  migrations: Readonly<Record<number, StateMigration>> = STATE_MIGRATIONS,
+  currentVersion: number = STATE_SCHEMA_VERSION,
+): void {
+  db.exec(STATE_SCHEMA_V1);
+  db.exec(`PRAGMA application_id = ${STATE_APPLICATION_ID}`);
+  db.prepare('INSERT INTO installation (singleton, installation_id, created_at) VALUES (1, ?, ?)').run(installationId, now.toISOString());
+  for (let v = STATE_SCHEMA_VERSION; v < currentVersion; v++) {
+    const step = migrations[v];
+    if (!step) throw new Error(`No migration from state schema v${v}`);
+    step(db);
+  }
+  db.exec(`PRAGMA user_version = ${currentVersion}`);
+}
+
+/**
+ * A database written by another installation (copied or restored from
+ * another computer): every unfinished operation it holds becomes
+ * `quarantined`, recorded with an event, and the database then belongs to
+ * this installation. Returns undefined when it is this installation's own.
+ */
+export function quarantineForeign(
+  db: DatabaseSync,
+  installationId: string,
+  now: () => Date,
+): { source: string; quarantined: string[] } | undefined {
+  const row = db.prepare('SELECT installation_id FROM installation WHERE singleton = 1').get() as
+    | { installation_id: string }
+    | undefined;
+  if (row && row.installation_id === installationId) return undefined;
+  const source = row?.installation_id ?? 'unknown';
+  const quarantined: string[] = [];
+  inImmediateTransaction(db, () => {
+    const at = now().toISOString();
+    for (const op of unfinishedOperations(db)) {
+      if (op.installation_id === installationId) continue;
+      transitionOperation(db, op.operation_id, 'quarantined', at, `written by installation ${op.installation_id}; never replayed`);
+      quarantined.push(op.operation_id);
+    }
+    db.prepare('INSERT OR REPLACE INTO installation (singleton, installation_id, created_at) VALUES (1, ?, ?)').run(installationId, at);
+  });
+  return { source, quarantined };
+}
+
+/**
+ * Preserves a damaged (or otherwise unusable) database once: if the newest
+ * preservation already holds byte-identical copies of every file, it is
+ * reused, so a damaged database left in place is not copied again at every
+ * start. Returns the preservation directory.
+ */
+export function preserveOnce(dbPath: string, root: string, now: Date): string {
+  const digest = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
+  const base = dbPath.split(/[\\/]/).pop() as string;
+  const current = ['', '-wal', '-shm', '-journal']
+    .filter((s) => existsSync(dbPath + s))
+    .map((s) => `${base}${s}:${digest(dbPath + s)}`)
+    .sort()
+    .join('\n');
+  try {
+    const dirs = readdirSync(root).sort();
+    const newest = dirs[dirs.length - 1];
+    if (newest) {
+      const dir = join(root, newest);
+      const held = readdirSync(dir)
+        .map((name) => `${name}:${digest(join(dir, name))}`)
+        .sort()
+        .join('\n');
+      if (held === current) return dir;
+    }
+  } catch {
+    /* no earlier preservation */
+  }
+  return preserveDamagedDatabase(dbPath, root, now).dir;
+}
+
+// ─── Fail closed: local Runway edits (ADR-0014 §5) ──────────────────────────
+
+export type RunwayEditDecision = { ok: true } | { ok: false; reason: string };
+
+/**
+ * Whether an ordinary local Runway edit of `workspaceId` (or of every
+ * workspace, when undefined) may go ahead, decided from the lock table alone.
+ * It relies on the invariant that every unfinished coordinated operation
+ * holds the lock of each workspace it affects, so a damaged journal does not
+ * make the decision unreliable as long as the lock table itself is intact:
+ *   - the lock table must be readable and every lock row must pass its
+ *     checksum; otherwise every workspace counts as held (an unreadable lock
+ *     counts as held, and a damaged one cannot be told apart);
+ *   - a held lock on the workspace refuses the edit.
+ * `lockDb` is a connection whose file passed quick_check; the caller refuses
+ * the edit outright when no such connection exists.
+ */
+export function runwayEditDecision(lockDb: DatabaseSync, workspaceId: string | undefined): RunwayEditDecision {
+  let rows: Row[];
+  try {
+    rows = lockDb.prepare('SELECT * FROM workspace_lock').all() as Row[];
+  } catch {
+    return { ok: false, reason: 'The workspace locks cannot be read, so every workspace counts as locked' };
+  }
+  for (const row of rows) {
+    if (row.checksum !== rowChecksum('workspace_lock', row)) {
+      return { ok: false, reason: 'A workspace lock record is damaged, so every workspace counts as locked' };
+    }
+  }
+  // A lock that is missing cannot authorize anything either: every unfinished
+  // operation must hold its workspace's lock, and an operation record that
+  // fails its checksum may be unfinished. Their workspaces count as locked.
+  let ops: Row[];
+  try {
+    ops = lockDb.prepare('SELECT * FROM operation WHERE workspace_id IS NOT NULL').all() as Row[];
+  } catch {
+    return { ok: false, reason: 'The operation records cannot be read, so every workspace counts as locked' };
+  }
+  const locked = new Set(rows.map((r) => String(r.workspace_id)));
+  const unlockedOps = ops.filter(
+    (op) =>
+      !locked.has(String(op.workspace_id)) &&
+      ((UNFINISHED_STATUSES as readonly unknown[]).includes(op.status) || op.checksum !== rowChecksum('operation', op)),
+  );
+  const missing = unlockedOps.filter((op) => workspaceId === undefined || op.workspace_id === workspaceId);
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      reason: `This workspace's lock is missing or cannot be verified for operation ${String(missing[0].operation_id)}, so it counts as locked`,
+    };
+  }
+  const held = rows.filter((r) => workspaceId === undefined || r.workspace_id === workspaceId);
+  if (held.length > 0) {
+    return {
+      ok: false,
+      reason:
+        workspaceId === undefined
+          ? 'A workspace is locked by an unfinished operation'
+          : `This workspace is locked by an unfinished operation (${String(held[0].operation_id)})`,
+    };
+  }
+  return { ok: true };
+}
