@@ -696,81 +696,128 @@ disk.
 | Runway | **Export Runway snapshot…** on one computer, **Import Runway snapshot…** on the other ([Exporting a snapshot](#exporting-a-snapshot-verm-50), [Importing a snapshot](#importing-a-snapshot-verm-51)). Unchanged by ADR-0014. From v2.0.0 snapshots are Runway schema 3, which v1.x builds refuse (ADR-0015). |
 | Workspace configuration | Today: the shared configuration articles ([Per-workspace configuration storage](#per-workspace-configuration-storage-verm-53)). After ADR-0015 migration (planned): **Export workspace…** and **Import workspace…** only. |
 | Tracker data | Stays in YouTrack and Jira; each computer reads it through the APIs. |
-| The state database (planned) | **Never moved for normal use.** It will hold this computer's diagnostics, its operation journal and, after ADR-0015 migration, its machine-local workspace configuration. |
+| The state database (`vermilian-state.sqlite`, VERM-175) | **Never moved for normal use.** It holds this computer's diagnostics, its operation journal and workspace locks and, after ADR-0015 migration, its machine-local workspace configuration. |
 
-### Cross-computer disaster recovery (planned; last resort)
+### What exists now (VERM-175)
+
+`vermilian-state.sqlite`, its backups, damage preservation, the fail-closed rules and the recovery
+code path are in place. **The Settings ▸ Health and Consistency tab that presents the recovery
+choices is not built yet** (VERM-177 onward); until it is, the recovery choices below exist only as
+the main-process code path that tab will call (`state:*` IPC channels), exercised by the unit and
+isolated e2e tests. If the state database is damaged before the tab exists, leave the files alone
+and raise it; do not copy, rename or delete anything in the data directory to steer a recovery.
+
+Files in the application data directory:
+
+| Path | What it is |
+| --- | --- |
+| `vermilian-state.sqlite` (with `-wal`, `-shm`) | The live state database: WAL, `synchronous=FULL` |
+| `vermilian-installation.json` | This computer's installation ID; never edit, copy or replace it |
+| `state-backups/vermilian-state-<kind>-<UTC>.sqlite` | Published, verified backups |
+| `state-damaged/<UTC>/` | Preserved damaged databases; kept until you decide to remove them |
+| `state-restore/` | Private staged copies of a backup being previewed |
+
+### Cross-computer disaster recovery (last resort)
 
 Restoring a state database backup taken on **another** computer is disaster recovery only, for
 example after a disk loss with no host backup. It is never the way to move workspaces between
 computers; use workspace export and import for that.
 
-It will be done only in **Settings ▸ Health and Consistency ▸ Restore** (VERM-175, VERM-259), never
-by copying, renaming or moving files to steer which backup is used:
+It is done only through the recovery path (in **Settings ▸ Health and Consistency ▸ Restore** once
+that tab exists; VERM-175, VERM-259), never by copying, renaming or moving files to steer which
+backup is used:
 
 1. Quit Vermilian on the computer being recovered, copy the other computer's verified backup file
    anywhere on it (not into the live data directory), and start Vermilian.
-2. Choose **Restore** and **select that file explicitly**. Vermilian verifies its integrity, schema
-   compatibility, and journal records and checksums; a backup that fails is never offered.
-3. Review the preview: source and destination installations, backup time, workspaces, and every
-   unfinished operation. Operations from the other installation are marked **quarantined**: listed
-   and exportable as a report, never replayed.
-4. Confirm. Vermilian first backs up and verifies this computer's existing recoverable state and
-   keeps every protected backup. The existing timer and worklog safeguards apply: the restore is
-   refused while a held or uncertain worklog exists, and worklogs submitted since the backup was
-   taken are listed for you to confirm. A restore never reverses a worklog already sent to the
-   tracker.
+2. Choose **Restore** and **select that file explicitly**. Vermilian copies it to a private staging
+   file and verifies the copy: `integrity_check`, schema compatibility, every table, and every
+   journal row's checksum. Only a published Vermilian state backup is accepted; a copied live
+   database file, or a backup that fails, is never offered.
+3. Review the preview: source and destination installation IDs, backup time and schema, workspaces,
+   credential references that do not resolve on this computer, and every unfinished operation.
+   Operations from the other installation are marked **quarantined**: listed, never replayed.
+4. Confirm. The confirmation must name exactly the previewed backup (its SHA-256), list exactly the
+   restored workspaces, and acknowledge any unresolved credential reference and the quarantine;
+   anything else changes nothing. Vermilian then backs up and verifies this computer's existing
+   state first (a pre-recovery backup) or, if it is damaged, preserves it, and keeps every backup.
+   The restore is refused while a held or uncertain timer worklog exists. A restore never reverses
+   a worklog already sent to the tracker. **Not yet done automatically:** listing the worklogs
+   submitted since the backup was taken (they are in the tracker, not on this computer); check them
+   in the tracker before confirming.
 5. Confirm each restored workspace's identity, and fix any credential reference Vermilian could not
    resolve on this computer, before using that workspace.
 6. Reconcile each quarantined operation against the tracker by hand before starting any new
    operation that touches the same objects.
 
-### State database backups (planned)
+### State database backups
 
-`vermilian-state.sqlite` will hold this computer's Health and Consistency findings, the **operation
-journal** (what Vermilian intended to change, and what it knows happened) and, after ADR-0015
-migration, the **machine-local workspace configuration**. The journal and the workspace
-configuration cannot be rebuilt, so the database is backed up to `state-backups/`:
+`vermilian-state.sqlite` holds this computer's Health and Consistency findings, the **operation
+journal** (what Vermilian intended to change, and what it knows happened), the workspace locks and,
+after ADR-0015 migration, the **machine-local workspace configuration**. The journal and the
+workspace configuration cannot be rebuilt, so the database is backed up to `state-backups/`:
 
 | Backup | When | Kept |
 | --- | --- | --- |
-| Daily | First startup of the day | 14 days |
-| Boundary | Before the first and after the last remote write of a consequential operation, and every 25 steps or 60 s during a long one | 14 days |
+| Daily | First start of the local day (about 2 s after the window opens) | 14 days |
+| Boundary | Before the first and after the last remote write of a consequential operation, and every 25 steps or 60 s during a long one (VERM-176) | 14 days |
 | Pre-migration | Before each schema migration | 90 days |
 | Pre-recovery | Before any journal recovery action | 90 days |
 
-A backup counts only after it passes `integrity_check`, its journal rows and checksums read back, it
-is synced, and it is renamed into place. **A backup holding the newest copy of an unfinished
-operation is never removed automatically**, whatever its age, so disk use can grow. **Settings ▸
-Health and Consistency** reports backup storage used, free space and which backups are protected.
-If space runs out, consequential operations refuse to start (nothing is written to a tracker) until
-you free space or resolve the unfinished operations. Never delete protected backups by hand to make
-room.
+A backup counts only once it is **durably published**: written with the online backup API to a
+temporary file, `integrity_check` passes, the journal row counts match the live database, every
+unfinished operation's rows (and, for a boundary backup, the operation's own rows) read back with
+the live checksums, the workspace lock rows pass their checksums, the file is synced, it is
+atomically renamed into place (never over another backup), and the directory is synced. On Windows
+the directory cannot be synced, so a just-published backup may not survive a sudden power loss there
+(VERM-169). A failure at any step removes what that publication wrote, and records the failure.
 
-### Damaged state database (planned)
+**A backup holding the newest recoverable copy of an unfinished operation is never removed
+automatically**, whatever its age, so disk use can grow. Retention does not run at all while the
+journal cannot be read. Completed operations are compacted to a summary row after 90 days; failed,
+unresolved and quarantined operations are kept until resolved. If space runs out, consequential
+operations refuse to start (nothing is written to a tracker) until you free space or resolve the
+unfinished operations. Never delete protected backups by hand to make room.
 
-**Symptoms:** a Health and Consistency finding that the state database is damaged; membership
-changes, coordinated imports, consequential configuration writes and repairs refuse to start with a
-message saying the journal cannot be verified. Reading continues where the data can still be read.
-**Runway edits may also be refused:** an edit is allowed only when Vermilian can establish, without
-relying on the damaged journal, that the workspace is not locked and the edit cannot interfere with
-an unfinished operation. Workspace locks are never bypassed; do not try to work around a refusal.
+**Measured cost (VERM-175, 2026-12-12):** a boundary backup of a 50 MB state database took
+150 ms at the 95th percentile on tmpfs, but **4.9 s** on the FLDW's spinning `/home` disk (median
+2.6 s; about 2 s even for a 4 MB database), almost all of it the disk's flushes. The flushes run
+off the main process's event loop, so the window stays responsive.
 
-Vermilian has already closed the damaged file and copied it, with its `-wal` and `-shm` files, to
-`state-damaged/<UTC>/`. It never deletes or recreates it. In **Settings ▸ Health and Consistency**,
-choose one (each is confirmed, and the damaged copy is kept in every case):
+### Damaged state database
+
+**Detected at start-up:** a damaged header, a failed `quick_check`, a missing journal table, or a
+journal row that fails its checksum. A newer schema is not damage: the database is refused, left
+untouched and not copied.
+
+**Symptoms:** membership changes, coordinated imports, consequential configuration writes and
+repairs refuse to start, saying the state database is damaged and nothing was changed. Reading
+continues. **Runway edits may also be refused** (`state-unavailable`): an edit is allowed only when
+Vermilian can establish, without relying on the damaged journal, that no workspace is locked. It
+reads the lock table on its own when only journal rows are damaged and the file itself passes
+`quick_check`; otherwise, or when a lock record is unreadable or damaged, every workspace counts as
+locked. Workspace locks are never bypassed; do not try to work around a refusal.
+
+Vermilian has already copied the damaged file, with its `-wal` and `-shm` files, to
+`state-damaged/<UTC>/` (once: a damaged file left in place is not copied again at every start). It
+never deletes, recreates or overwrites the live file by itself. The recovery choices (each
+confirmed, and the damaged copy kept in every case):
 
 1. **Restore a verified backup**, selected explicitly after its preview lists the operations it
-   holds. Operations whose outcome is not recorded come back as *applied, unverified* and are
-   reconciled against the tracker: *state verified*, or *unresolved* with a reason (*original
-   state*, *conflict*, *unavailable*, *unobservable*). Seeing the original state does **not** prove
-   the change never ran, so nothing is retried automatically; repeating one is a new operation you
-   start after reviewing it.
-2. **Salvage** readable journal rows into a new database.
+   holds. This computer's operations that were *pending* or *applying* come back as *applied,
+   unverified* and are reconciled against the tracker (VERM-176): *state verified*, or *unresolved*
+   with a reason (*original state*, *conflict*, *unavailable*, *unobservable*). Seeing the original
+   state does **not** prove the change never ran, so nothing is retried automatically.
+2. **Salvage** journal rows that still read back with a valid checksum into a new database; every
+   other row is counted as rejected. Diagnostic data is rebuilt by running the checks again.
 3. **Start a new database**, only after confirming that unresolved records may be lost.
 
-**Verify:** the finding is resolved by the next complete **Quick** run, and an operation that needs
-the journal starts again. Keep `state-damaged/` until you decide to remove it; nothing removes it
+**Verify:** the state database reports *ready*, an operation that needs the journal starts again,
+and a Runway edit succeeds. Keep `state-damaged/` until you decide to remove it; nothing removes it
 automatically.
+
+**If the database is missing but backups exist** (for example the file was deleted), Vermilian does
+not silently create a new one: the journal stays refused until you restore a backup or confirm
+starting a new database.
 
 ## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
 

@@ -10,6 +10,7 @@ import { openRunwayDb } from './runwayDb';
 import { RunwayWriteGate } from './runwayImport';
 import { createRunwayItemHandlers, type RunwayItemHandlers, type RunwayWorkspaces } from './runwayItemIpc';
 import { createRunwayItemStore, type RunwayItemStore } from './runwayItemStore';
+import { RunwayEditRefusedError } from './stateStore';
 
 // Synthetic keys and IDs only: this is a public repository.
 const jira = (key: string) => encodeIssueId('jira', key);
@@ -629,6 +630,23 @@ describe('blocker actions: Add to Runway above a dependent, Move prerequisite ab
   it('refuses the other tracker\'s ticket among the aliases before any write', async () => {
     const before = snapshot();
     expectRefused(await handlers.addIssueAbove({ workspaceId: A, issueId: platId, aliases: [platId, jira('PLAT-40')], dependentItemId: s7 }), 'wrong-tracker');
+    expect(snapshot()).toEqual(before);
+  });
+});
+
+describe('fail closed: a refused Runway edit (VERM-175, ADR-0014 §5)', () => {
+  it('reaches the renderer as state-unavailable and writes nothing', async () => {
+    const refusing = createRunwayItemHandlers({
+      store: () => store,
+      gate: {
+        run: () => Promise.reject(new RunwayEditRefusedError('Whether this workspace is locked cannot be established. Nothing was changed.')),
+      },
+      workspaces: async () => config,
+      generation: () => generation,
+    });
+    const before = snapshot();
+    const result = await refusing.addSection({ workspaceId: YT_LEGACY, text: 'Later' });
+    expect(result).toEqual({ ok: false, code: 'state-unavailable', error: expect.stringMatching(/Nothing was changed/) });
     expect(snapshot()).toEqual(before);
   });
 });

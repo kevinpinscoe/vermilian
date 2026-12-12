@@ -72,6 +72,15 @@ export const IPC = {
   runwayImportPreview: 'runway:import-preview',
   runwayImportConfirm: 'runway:import-confirm',
   runwayImportCancel: 'runway:import-cancel',
+  // State database (VERM-175): status, backups and the recovery dialog's code path.
+  stateStatus: 'state:status',
+  stateBackupInventory: 'state:backup-inventory',
+  stateRecoveryCandidates: 'state:recovery-candidates',
+  stateRecoveryPreview: 'state:recovery-preview',
+  stateRecoveryApply: 'state:recovery-apply',
+  stateRecoveryCancel: 'state:recovery-cancel',
+  stateRecoverySalvage: 'state:recovery-salvage',
+  stateRecoveryStartNew: 'state:recovery-start-new',
   // Workspace Runway order (VERM-82): the runway_item rows, sections and notes.
   runwayItemsList: 'runway-items:list',
   runwayItemsAddIssue: 'runway-items:add-issue',
@@ -540,7 +549,8 @@ export type RunwayItemsErrorCode =
   | 'cancelled' // the active workspace was switched since the request began (addIssueOnce, edits, blocker actions)
   | 'nothing-to-clear' // Clear Runway: the Runway is already empty (VERM-224)
   | 'no-recovery' // Restore: no recovery copy for this workspace (VERM-224)
-  | 'recovery-unreadable'; // Restore: the recovery copy is missing or cannot be read (VERM-224)
+  | 'recovery-unreadable' // Restore: the recovery copy is missing or cannot be read (VERM-224)
+  | 'state-unavailable'; // ADR-0014 §5: the workspace cannot be shown to be unlocked, so the edit is refused (VERM-175)
 
 export type RunwayItemsResult =
   | { ok: true; items: import('./runwayItem').RunwayItem[] }
@@ -1105,6 +1115,19 @@ export interface VermilianAPI {
   runwayImportPreview(): Promise<RunwayImportPreviewResult>;
   runwayImportConfirm(args: RunwayImportConfirmArgs): Promise<RunwayImportConfirmResult>;
   runwayImportCancel(args: RunwayImportConfirmArgs): Promise<{ ok: true }>;
+  // State database (VERM-175, ADR-0014 §5): its status and backups, and the
+  // recovery choices, each confirmed: restore a backup the user selects (a
+  // preview first; the confirmation must name exactly what was previewed),
+  // salvage readable journal rows, or start a new database after confirming
+  // that unresolved records may be lost. The damaged file is always kept.
+  stateStatus(): Promise<StateIpcResult<StateStatusView>>;
+  stateBackupInventory(): Promise<StateIpcResult<StateBackupInventoryView>>;
+  stateRecoveryCandidates(): Promise<StateIpcResult<StateBackupCandidateView[]>>;
+  stateRecoveryPreview(args: { path: string }): Promise<StateIpcResult<StateRestorePreviewView>>;
+  stateRecoveryApply(args: StateRestoreApplyArgs): Promise<StateIpcResult<StateRestoreResultView>>;
+  stateRecoveryCancel(): Promise<StateIpcResult<null>>;
+  stateRecoverySalvage(args: { confirmed: boolean }): Promise<StateIpcResult<StateSalvageResultView>>;
+  stateRecoveryStartNew(args: { acceptLossOfUnresolvedRecords: boolean }): Promise<StateIpcResult<{ preservedDir: string | null }>>;
   // Workspace Runway order (VERM-82): list, add, remove and move rows on a
   // workspace's Runway (local SQLite only; never writes to the tracker or the
   // workspace's projects). See RunwayItemsResult for the rules.
@@ -1356,4 +1379,81 @@ export type YouTrackPriorityOrdersResult = PriorityOrdersResult;
 export interface JiraPriorityOrdersArgs {
   workspaceId: string;
   projectKeys: string[];
+}
+
+// ─── State database (VERM-175) ──────────────────────────────────────────────
+
+export type StateIpcResult<T> = { ok: true; result: T } | { ok: false; error: string; code?: string };
+
+export type StateStatusView =
+  | {
+      state: 'ready';
+      installationId: string;
+      created: boolean;
+      foreignInstallation?: { source: string; quarantined: string[] };
+      migratedFrom?: { version: number; backupPath: string };
+      lastBackup?: { name: string; kind: string; takenAt: string };
+      lastFailure?: string;
+    }
+  | { state: 'damaged'; cause: string; detail: string; preservedDir: string; installationId: string | null }
+  | { state: 'unavailable'; cause: string; detail: string; installationId: string | null };
+
+export interface StateBackupInventoryView {
+  count: number;
+  totalBytes: number;
+  oldest: string | null;
+  newest: string | null;
+  byKind: Record<string, number>;
+  protected: string[];
+  protectionKnown: boolean;
+}
+
+export interface StateBackupFactsView {
+  kind: string;
+  takenAt: string;
+  sourceInstallationId: string;
+  schemaVersion: number;
+  operationCount: number;
+}
+
+export interface StateBackupCandidateView {
+  path: string;
+  name: string;
+  verification: { ok: true; facts: StateBackupFactsView } | { ok: false; problem: string };
+}
+
+export interface StateRestorePreviewView {
+  token: string;
+  backup: StateBackupFactsView & { path: string; sha256: string; bytes: number };
+  destinationInstallationId: string;
+  foreign: boolean;
+  liveState: string;
+  unfinishedOperations: { id: string; kind: string; owner: string; workspaceId: string | null; status: string; becomes: string | null }[];
+  workspaces: { id: string; name: string }[];
+  credentialProblems: { reference: string; problem: string }[];
+  blockers: string[];
+  notes: string[];
+}
+
+export interface StateRestoreApplyArgs {
+  token: string;
+  sha256: string;
+  workspaceIds: string[];
+  acknowledgeCredentialProblems?: boolean;
+  acknowledgeQuarantine?: boolean;
+}
+
+export interface StateRestoreResultView {
+  restoredFrom: string;
+  destinationKept: { kind: string; path: string | null };
+  quarantined: string[];
+  markedAppliedUnverified: string[];
+}
+
+export interface StateSalvageResultView {
+  preservedDir: string;
+  salvaged: Record<string, number>;
+  rejected: Record<string, number>;
+  markedAppliedUnverified: string[];
+  quarantined: string[];
 }

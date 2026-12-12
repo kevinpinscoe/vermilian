@@ -322,3 +322,22 @@ until the fake harness grows fault-injection.
 | SQLite self-test (exempt from the lock) writes nothing into a data directory, held or not; result refused inside it | ✅ E2E + 🧪 Unit | `single-instance.spec.ts`; `sqliteSelfTest.test.ts` |
 | Self-test result file: exclusive creation; existing file, hard link, dangling or other symbolic link refused unchanged; resolution errors fail closed; a swap during or after creation cannot redirect the write; descriptors always closed | ✅ E2E + 🧪 Unit | `single-instance.spec.ts` (existing file); `sqliteSelfTest.test.ts` |
 | Native packaged enforcement on macOS and Windows | ✋ Manual | macOS with VERM-261; Windows at a future platform acceptance |
+
+## State database, backups and recovery (VERM-175, ADR-0014 §2, §4–§7)
+
+| Section | Status | Where |
+| --- | --- | --- |
+| Created with its application ID, installation ID, WAL and `synchronous=FULL`; first daily backup published | ✅ E2E + 🧪 Unit | `state-database.spec.ts`; `stateDb.test.ts` |
+| Damaged header and failed `quick_check`: preserved in `state-damaged/<UTC>/`, original untouched, Runway edits refused (`state-unavailable`), reading continues | ✅ E2E + 🧪 Unit | `state-database.spec.ts`; `stateDb.test.ts`, `stateStore.test.ts` |
+| Truncation, a damaged journal table, a failed row checksum, a foreign file: preserved once; a newer schema refused untouched | 🧪 Unit | `stateDb.test.ts` |
+| Demonstrated restoration (truncation, overwritten pages, failed row checksum): preserved, fails closed, restored through the recovery path, rows, checksums and journal work again | ✅ E2E (row checksum) + 🧪 Unit (all three) | `state-database.spec.ts`; `stateStore.test.ts` |
+| Migration v1 to v2 (test migration): verified pre-migration backup first; a failed backup leaves v1 unchanged and the journal refused | 🧪 Unit | `stateDb.test.ts`, `stateStore.test.ts` |
+| Durable publication: fault at integrity, read-back, fsync, rename and directory sync (and copy) counts no partial backup | ✅ E2E (fsync) + 🧪 Unit (every step) | `state-database.spec.ts`; `stateBackup.test.ts` |
+| A failed pre-recovery backup refuses the restore | 🧪 Unit | `stateStore.test.ts` |
+| Retention boundaries per kind; newest recoverable copy of an unfinished operation protected; inventory; completed operations compacted after 90 days | 🧪 Unit | `stateBackup.test.ts`, `stateStore.test.ts` |
+| Fail closed: journal-dependent operations refused; Runway edit with a damaged journal with and without an unfinished operation, an unreadable or damaged lock table, a damaged file | 🧪 Unit | `stateStore.test.ts`, `stateDb.test.ts`; the refusal's IPC code in `runwayItemIpc.test.ts` |
+| Disaster recovery: explicit selection and preview, failed verification refused, non-backup file refused, destination backed up first, protected backups kept, foreign operations quarantined, unresolved credential reference reported, held worklog refuses, no change without the exact confirmation | 🧪 Unit | `stateStore.test.ts` |
+| Salvage (valid rows kept, others counted rejected, locks kept) and start new (only after confirming loss; damaged file kept) | 🧪 Unit | `stateStore.test.ts` |
+| Boundary-backup performance on a 50 MB database | 🧪 Measured | `stateBackup.bench.test.ts` (`VERMILIAN_STATE_BENCH=1`) |
+| Worklogs submitted since a backup listed from the trackers before a restore | ⬜ Gap | not implemented; the restore preview notes it (ADR-0015 D10, with VERM-259) |
+| Recovery choices in Settings ▸ Health and Consistency | ⬜ Gap | the tab is VERM-177 onward; the IPC path it calls is tested |

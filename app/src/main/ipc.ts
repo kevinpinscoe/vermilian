@@ -59,6 +59,7 @@ import {
   type RunwayExportSnapshotResult,
   type RunwayImportPreviewResult,
   type RunwayImportConfirmArgs,
+  type StateRestoreApplyArgs,
   type RunwayImportConfirmResult,
   type MoveIssueArgs,
   type CreateIssueArgs,
@@ -221,6 +222,8 @@ import { jiraIssueUrl, toJiraIssueRow, youtrackIssueUrl } from '../shared/jiraIs
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openRunwayDb, RUNWAY_DB_FILENAME } from './services/runwayDb';
+import { RunwayEditRefusedError, StateStore, timerSafeguardParticipant } from './services/stateStore';
+import { PUBLICATION_STEPS, type PublicationStep } from './services/stateBackup';
 import { defaultSnapshotFileName, exportRunwaySnapshot, runwayRowCounts } from './services/runwaySnapshot';
 import {
   RUNWAY_BACKUP_DIRNAME,
@@ -492,6 +495,81 @@ function openJiraRunwayStore(): { db: DatabaseSync; store: JiraRunwayMetadataSto
 // and refusal of previews and confirmations while an import runs — enforced
 // here in the main process, for every window.
 const runwayGate = new RunwayWriteGate();
+
+// ─── State database (VERM-175, ADR-0014 §4–§7) ──────────────────────────────
+// Opened once, at start-up, by the process that owns the data directory
+// (VERM-174), before any IPC is served. A damaged database is preserved and
+// left in place; journal-dependent operations then refuse (requireJournal),
+// and local Runway edits go ahead only while the workspace locks can still be
+// read independently (runwayEdit).
+let stateStore: StateStore | null = null;
+
+// e2e only: makes one backup publication step fail, so the isolated e2e
+// suite can show that a failed backup is never counted. Compiled out of every
+// non-e2e package.
+function e2eBackupFaults(): Partial<Record<PublicationStep, () => void>> | undefined {
+  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E)) return undefined;
+  const step = process.env.VERMILIAN_E2E_STATE_BACKUP_FAULT as PublicationStep | undefined;
+  if (!step || !(PUBLICATION_STEPS as readonly string[]).includes(step)) return undefined;
+  return {
+    [step]: () => {
+      throw new Error(`the ${step} step failed (e2e fault injection)`);
+    },
+  };
+}
+
+/** Opens the state database. Called once by initialize(), before registerIpc(). */
+export function openStateStore(): void {
+  const dataDir = app.getPath('userData');
+  stateStore = new StateStore({
+    dataDir,
+    participants: [timerSafeguardParticipant(dataDir)],
+    backupFaults: e2eBackupFaults(),
+  });
+  const status = stateStore.open();
+  if (status.state !== 'ready') console.error(`State database ${status.state}: ${status.detail}`);
+  app.on('will-quit', () => stateStore?.close());
+}
+
+/** Daily backup, retention and compaction, after the window is up; never blocks start-up. */
+export function runStateMaintenance(): void {
+  void stateStore?.maintenance().catch((e: unknown) => console.error('State database maintenance failed:', e));
+}
+
+// ADR-0014 §5: an ordinary local Runway edit goes ahead only when no
+// workspace lock can be held against it. Until VERM-176 takes locks per
+// workspace, every Runway write is checked against every workspace.
+function permitRunwayEdit(): void {
+  const decision = stateStore
+    ? stateStore.runwayEdit()
+    : { ok: false as const, reason: 'The state database is not open, so workspace locks cannot be checked' };
+  if (!decision.ok) throw new RunwayEditRefusedError(`${decision.reason}. Nothing was changed.`);
+}
+
+// The gate every local Runway write passes: in turn with the import, and
+// refused (fail closed) when the workspace cannot be shown to be unlocked.
+const runwayEditGate = {
+  run<T>(operation: () => T | Promise<T>): Promise<T> {
+    return runwayGate.run(() => {
+      permitRunwayEdit();
+      return operation();
+    });
+  },
+};
+
+function stateFailure(e: unknown): { ok: false; error: string; code?: string } {
+  const err = e as { message?: string; code?: unknown };
+  return { ok: false, error: err.message ?? 'State database request failed', code: typeof err.code === 'string' ? err.code : undefined };
+}
+
+async function stateCall<T>(work: (store: StateStore) => T | Promise<T>): Promise<{ ok: true; result: T } | { ok: false; error: string; code?: string }> {
+  try {
+    if (!stateStore) throw new Error('The state database is not open');
+    return { ok: true, result: await work(stateStore) };
+  } catch (e) {
+    return stateFailure(e);
+  }
+}
 let runwayImportSession: RunwayImportSession | null = null;
 
 function importSession(): RunwayImportSession {
@@ -2734,7 +2812,7 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.runwayUpdate, async (_e, args: RunwayUpdateArgs): Promise<RunwayResult> => {
     try {
       const issueId = args.issueId as NamespacedIssueId;
-      const entry = await runwayGate.run(() =>
+      const entry = await runwayEditGate.run(() =>
         storeForIssue(runwayStores, issueId).update(args.workspaceId, issueId, args.patch),
       );
       return { ok: true, entry };
@@ -2771,7 +2849,7 @@ export function registerIpc(): void {
     createRunwayClearRecoveryStore(app.getPath('userData'), path.join(app.getPath('userData'), RUNWAY_BACKUP_DIRNAME));
   const runwayItems = createRunwayItemHandlers({
     store: openRunwayItemStore,
-    gate: runwayGate,
+    gate: runwayEditGate,
     workspaces: runwayWorkspaces,
     generation: activeWorkspaceGeneration,
     clear: {
@@ -3115,7 +3193,7 @@ export function registerIpc(): void {
     match: matchRunwayImport,
     identify: identifyRunwayImport,
     connectionKey: applyConnectionKey,
-    gate: runwayGate,
+    gate: runwayEditGate,
     store: () => {
       const items = openRunwayItemStore();
       // e2e only: the rows cannot be written, so a failed Apply can be tested (VERM-225).
@@ -3220,7 +3298,7 @@ export function registerIpc(): void {
         const { db } = openJiraRunwayStore();
         const holdMs = e2eImportHoldMs();
         const result = await importSession().confirm(String(args?.token ?? ''), (staged) =>
-          runwayGate.run(() =>
+          runwayEditGate.run(() =>
             importRunwaySnapshot(db, staged, {
               backupDir: path.join(app.getPath('userData'), RUNWAY_BACKUP_DIRNAME),
               hooks: holdMs ? { afterBackup: () => new Promise((r) => setTimeout(r, holdMs)) } : {},
@@ -3250,6 +3328,34 @@ export function registerIpc(): void {
   });
 
   app.on('will-quit', closeRunwayDb);
+
+  // State database (VERM-175): status, backups and the recovery code path.
+  ipcMain.handle(IPC.stateStatus, () => stateCall((s) => s.status()));
+  ipcMain.handle(IPC.stateBackupInventory, () => stateCall((s) => s.inventory()));
+  ipcMain.handle(IPC.stateRecoveryCandidates, () => stateCall((s) => s.recovery.candidates()));
+  ipcMain.handle(IPC.stateRecoveryPreview, (_e, args: { path?: unknown }) =>
+    stateCall((s) => {
+      if (typeof args?.path !== 'string' || args.path.length === 0) throw new Error('Select a backup to preview');
+      return s.recovery.preview(args.path);
+    }),
+  );
+  ipcMain.handle(IPC.stateRecoveryApply, (_e, args: StateRestoreApplyArgs) =>
+    stateCall((s) =>
+      s.recovery.apply(String(args?.token ?? ''), {
+        sha256: String(args?.sha256 ?? ''),
+        workspaceIds: Array.isArray(args?.workspaceIds) ? args.workspaceIds.map(String) : [],
+        acknowledgeCredentialProblems: args?.acknowledgeCredentialProblems === true,
+        acknowledgeQuarantine: args?.acknowledgeQuarantine === true,
+      }),
+    ),
+  );
+  ipcMain.handle(IPC.stateRecoveryCancel, () => stateCall((s) => (s.recovery.cancel(), null)));
+  ipcMain.handle(IPC.stateRecoverySalvage, (_e, args: { confirmed?: unknown }) =>
+    stateCall((s) => s.recovery.salvage({ confirmed: args?.confirmed === true })),
+  );
+  ipcMain.handle(IPC.stateRecoveryStartNew, (_e, args: { acceptLossOfUnresolvedRecords?: unknown }) =>
+    stateCall((s) => s.recovery.startNew({ acceptLossOfUnresolvedRecords: args?.acceptLossOfUnresolvedRecords === true })),
+  );
 
   ipcMain.handle(IPC.saveDismissal, async (_e, entry: NotThisWeekDismissal): Promise<void> => {
     if (workspaceStorageMode() === 'per-workspace') {

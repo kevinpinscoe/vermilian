@@ -5,7 +5,7 @@ import { isAbsolute } from 'node:path';
 import { app, BrowserWindow, dialog } from 'electron';
 import started from 'electron-squirrel-startup';
 import { createWindow, registerQuitProtection, registerTerminationSignals } from './main/window';
-import { registerIpc } from './main/ipc';
+import { openStateStore, registerIpc, runStateMaintenance } from './main/ipc';
 import { windowCloseQuits } from './main/windowClose';
 import { ensureSettingsBackup } from './main/services/config';
 import { encryptPlaintextSecrets } from './main/services/credentials';
@@ -86,6 +86,9 @@ function initialize(): void {
     applicationVersion: stamp.version,
     version: `${stamp.channel}, ${stamp.commit === 'unknown' ? 'commit unknown' : stamp.commit.slice(0, 12)}, built ${stamp.buildDate}`,
   });
+  // The state database (VERM-175) opens before any IPC is served, so every
+  // journal-dependent request and every Runway edit sees its real status.
+  openStateStore();
   registerIpc();
   // Plain-text credentials left by versions before VERM-57 are encrypted
   // as soon as safeStorage can; Settings reports any that remain.
@@ -94,6 +97,8 @@ function initialize(): void {
   registerQuitProtection();
   registerTerminationSignals();
   createWindow();
+  // Daily backup, retention and compaction, off the start-up path.
+  setTimeout(runStateMaintenance, 2_000);
 
   app.on('window-all-closed', () => {
     if (windowCloseQuits()) {

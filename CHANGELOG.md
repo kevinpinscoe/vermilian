@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **State database with verified backups** (VERM-175, ADR-0014 §4–§7). Vermilian now keeps
+  `vermilian-state.sqlite` in its data directory, beside the Runway database: diagnostic tables, the
+  operation journal (every row with a SHA-256 checksum) and workspace locks, in WAL mode with
+  `synchronous=FULL`, and this computer's installation ID in `vermilian-installation.json`. It is
+  backed up to `state-backups/` daily at the first start of the day, before every migration and
+  before any recovery action; a backup counts only once it is verified and durably published
+  (synced, atomically renamed, directory synced where the platform allows). Retention is 14 days
+  for daily and boundary backups and 90 days for pre-migration and pre-recovery ones, and a backup
+  holding the newest recoverable copy of an unfinished operation is never removed automatically. A
+  damaged database is copied with its side files to `state-damaged/<UTC>/` and left in place, never
+  deleted or recreated; journal-dependent operations then refuse to start, and local Runway edits
+  are refused unless the workspace locks can still be read independently. The recovery code path
+  (restore a backup the user selects after a preview, salvage, or start new, each confirmed; with
+  cross-computer disaster recovery that quarantines another installation's unfinished operations)
+  is in place; the Settings tab that presents it comes with Health and Consistency.
 - **One Vermilian process per data directory** (VERM-174, ADR-0014 §10). Launching Vermilian again
   on the same data directory, by any path to it (symbolic links, `..` and case variants included),
   now shows and focuses the window that is already open instead of starting a second process,
