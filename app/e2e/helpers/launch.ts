@@ -1,7 +1,7 @@
 import { test, type ElectronApplication } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
-import { launchElectron } from './electronLaunch';
+import { launchElectron, launchExpectingExit, spawnIsolated, type ExitedLaunch, type IsolatedProcess } from './electronLaunch';
 import { newProfileDir } from './profiles';
 
 // Uses the packaged binary built by `pnpm package` (electron-forge package).
@@ -100,6 +100,35 @@ export async function launchAppWithUserDataDir(
   return launch({
     executablePath: EXECUTABLE,
     args: [`--user-data-dir=${userDataDir}`, ...ELECTRON_ARGS],
+    env: { ...process.env, VERMILIAN_E2E: '1', ...extraEnv },
+  });
+}
+
+// Launches a second process on `userDataDir` exactly as launchAppWithUserDataDir
+// would, for a test that expects it to exit by itself because another instance
+// already holds that data directory (VERM-174).
+export function launchSecondInstance(userDataDir: string, timeoutMs?: number): Promise<ExitedLaunch> {
+  return launchExpectingExit(
+    {
+      executablePath: EXECUTABLE,
+      args: [`--user-data-dir=${userDataDir}`, ...ELECTRON_ARGS],
+      env: { ...process.env, VERMILIAN_E2E: '1' },
+    },
+    timeoutMs,
+  );
+}
+
+// Starts the app on `userDataDir` without Playwright's connection and without
+// waiting for a window, so a test can start several at the same moment
+// (VERM-174). The caller ends every process it starts.
+export function startInstance(
+  userDataDir: string,
+  extraEnv: Record<string, string> = {},
+  extraArgs: string[] = [],
+): IsolatedProcess {
+  return spawnIsolated({
+    executablePath: EXECUTABLE,
+    args: [`--user-data-dir=${userDataDir}`, ...ELECTRON_ARGS, ...extraArgs],
     env: { ...process.env, VERMILIAN_E2E: '1', ...extraEnv },
   });
 }

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **One Vermilian process per data directory** (VERM-174, ADR-0014 §10). Launching Vermilian again
+  on the same data directory, by any path to it (symbolic links, `..` and case variants included),
+  now shows and focuses the window that is already open instead of starting a second process,
+  including when both launches start at the same moment or the first is still starting. Ownership
+  is an operating-system lock (an abstract socket on Linux, `O_EXLOCK` on macOS, a first-instance
+  named pipe on Windows), keyed on the directory's file-system identity, taken before any database,
+  timer recovery or write and held until the process exits; the operating system releases it
+  however the process ends. An unresponsive instance is never terminated or taken over. A launch
+  that cannot establish ownership exits with code 5 before initializing, and an unusable
+  `--user-data-dir` never falls back to the default profile. Electron's single-instance
+  lock is not used. Separate data directories (`--user-data-dir`) still run side by side. It is not
+  a lock between computers. The CI-only SQLite self-test stays exempt, never writes into a data
+  directory, and creates its result file exclusively, never over an existing file.
 - **ADR-0014: local storage policy and the state database** (VERM-172, VERM-171). Each computer
   owns its data directory; live databases are never shared or file-synced, while finished exports
   and verified backups may be copied. A separate `vermilian-state.sqlite` will hold Health and

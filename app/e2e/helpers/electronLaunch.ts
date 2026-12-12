@@ -1,4 +1,5 @@
 import { _electron as electron, ElectronApplication } from '@playwright/test';
+import { spawn } from 'child_process';
 import fs from 'fs';
 import { isolatedEnv, OZONE_ARG, readRecord, RUN_ARG, RUN_FILE_ENV, RunRecord } from './display';
 import { sameProcess } from './processes';
@@ -58,4 +59,78 @@ export async function launchElectron(options: LaunchOptions): Promise<ElectronAp
 export function processProblem(pid: number): string | null {
   const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf-8').replace(/\0/g, ' ');
   return ` ${args} `.includes(` ${OZONE_ARG} `) ? null : `process ${pid} was not started with ${OZONE_ARG}`;
+}
+
+/** How a launched process ended. */
+export interface ExitedLaunch {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  /** Milliseconds from spawn to exit. */
+  elapsedMs: number;
+  output: string;
+}
+
+/** A process started by spawnIsolated. */
+export interface IsolatedProcess {
+  pid: number;
+  /** Settles when the process exits. */
+  exited: Promise<ExitedLaunch>;
+  /** True until the process has exited. */
+  running(): boolean;
+  /** Everything it has written to stdout and stderr so far. */
+  output(): string;
+}
+
+/**
+ * Starts the app with the same isolation as launchElectron, without
+ * Playwright's connection and without waiting for a window (VERM-174: a
+ * second instance that must exit by itself, and concurrent launches racing
+ * for one data directory). The caller must end every process it starts.
+ */
+export function spawnIsolated(options: LaunchOptions): IsolatedProcess {
+  const run = currentRun();
+  const opts = launchOptions(options, run);
+  const args = opts.args ?? [];
+  if (run.mode === 'isolated' && !args.includes(OZONE_ARG)) throw new Error(`REFUSED: launch without ${OZONE_ARG}`);
+  const started = Date.now();
+  const child = spawn(opts.executablePath as string, args, {
+    env: opts.env as NodeJS.ProcessEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (!child.pid) throw new Error('the app could not be started');
+  let output = '';
+  let done = false;
+  child.stdout?.on('data', (d) => (output += String(d)));
+  child.stderr?.on('data', (d) => (output += String(d)));
+  const exited = new Promise<ExitedLaunch>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('exit', (code, signal) => {
+      done = true;
+      resolve({ code, signal, elapsedMs: Date.now() - started, output });
+    });
+  });
+  return { pid: child.pid, exited, running: () => !done, output: () => output };
+}
+
+/**
+ * Launches the app with the same isolation as launchElectron, for a process
+ * that is expected to exit by itself without opening a window (VERM-174: a
+ * second instance on a data directory another instance holds). Resolves when
+ * it exits; kills it and rejects if it is still running after `timeoutMs`.
+ * Playwright's launcher cannot be used: it waits for a window that never comes.
+ */
+export async function launchExpectingExit(options: LaunchOptions, timeoutMs = 30_000): Promise<ExitedLaunch> {
+  const proc = spawnIsolated(options);
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      process.kill(proc.pid, 'SIGKILL');
+      reject(new Error(`the launch was still running after ${timeoutMs} ms`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([proc.exited, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
