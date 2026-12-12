@@ -210,7 +210,7 @@ describe('C. first initialization or lost data', () => {
 });
 
 describe('D. backup protection across recovery and restart', () => {
-  it('restoring an older database keeps the newest copy of an operation it no longer holds', async () => {
+  it('restoring an older database keeps the oldest and newest copies of an operation it no longer holds', async () => {
     const dataDir = newDir();
     let now = new Date('2026-09-01T10:00:00Z');
     const opts: Opts = { now: () => now };
@@ -227,15 +227,15 @@ describe('D. backup protection across recovery and restart', () => {
 
     now = new Date('2026-12-15T10:00:00Z'); // every backup above is past its retention
     const r = await s.maintenance();
-    expect(r.protectedBackups).toEqual([b2.split('/').pop()]);
-    expect(r.removedBackups.sort()).toEqual([b0.name, b1.name].sort());
-    expect(existsSync(b2)).toBe(true);
+    expect(r.protectedBackups).toEqual([b2.split('/').pop(), b1.name]);
+    expect(r.removedBackups).toEqual([b0.name]);
+    expect(existsSync(b1.path) && existsSync(b2)).toBe(true);
 
     // After a restart, still protected.
     s.close();
     const again = store(dataDir, opts);
-    expect((await again.maintenance()).protectedBackups).toEqual([b2.split('/').pop()]);
-    expect(existsSync(b2)).toBe(true);
+    expect((await again.maintenance()).protectedBackups).toEqual([b2.split('/').pop(), b1.name]);
+    expect(existsSync(b1.path) && existsSync(b2)).toBe(true);
   });
 
   it('an incompatible newer backup neither counts as the protected copy nor is removed', async () => {

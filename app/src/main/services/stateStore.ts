@@ -48,6 +48,7 @@ import {
   type RunwayEditDecision,
   type StateMigration,
   type StateOpenResult,
+  verifyJournalChecksums,
 } from './stateDb';
 import { checkIntegrity, inImmediateTransaction, isCorruptionError } from './sqliteStore';
 import { StateRecovery, type DestinationState, type LiveState, type RestoreParticipant } from './stateRecovery';
@@ -99,12 +100,14 @@ export interface StateStoreOptions {
 export interface MaintenanceReport {
   daily: PublishedBackup | null;
   removedBackups: string[];
-  /** Backups past retention kept because each holds the newest recoverable copy of an unresolved operation. */
+  /** Backups past retention kept because each is a recovery point of an operation whose records must be preserved. */
   protectedBackups: string[];
   /** Backups past retention kept because they could not be verified. */
   unverifiableBackups: string[];
   compactedOperations: string[];
   abandonedTemps: string[];
+  /** Why no backup was removed and nothing compacted, when retention was suspended; null when it ran. */
+  retentionSuspended: string | null;
 }
 
 export class StateStore {
@@ -321,8 +324,9 @@ export class StateStore {
       unverifiableBackups: [],
       compactedOperations: [],
       abandonedTemps: [],
+      retentionSuspended: null,
     };
-    if (this.opened?.kind !== 'ready') return report;
+    if (this.opened?.kind !== 'ready') return { ...report, retentionSuspended: 'the state database is not ready' };
     report.abandonedTemps = await this.run(() => removeAbandonedTemps(this.paths.backups));
     try {
       report.daily = await this.run(() =>
@@ -334,7 +338,23 @@ export class StateStore {
     await this.run(() => {
       // Re-checked inside the queue: a recovery or later damage may have intervened.
       const o = this.opened;
-      if (o?.kind !== 'ready') return;
+      if (o?.kind !== 'ready') {
+        report.retentionSuspended = 'the state database is not ready';
+        return;
+      }
+      // Retention reads operation statuses from the live journal, so the journal
+      // is verified first: a startup check is no evidence about it now. Damage
+      // suspends every removal and turns the store damaged (fail closed).
+      const integrity = checkIntegrity(o.db, 'quick');
+      const failures = integrity.ok ? verifyJournalChecksums(o.db) : [];
+      if (!integrity.ok || failures.length > 0) {
+        const detail = !integrity.ok
+          ? `the state database failed its integrity check before backup retention: ${integrity.messages.join('; ')}`
+          : `${failures.length} journal row(s) failed their checksum before backup retention`;
+        report.retentionSuspended = `${detail}; no backup was removed`;
+        this.reportJournalDamage(detail, integrity.ok ? 'journal-checksums' : 'integrity');
+        return;
+      }
       const entries = listPublishedBackups(this.paths.backups);
       const expired = expiredBackups(entries, this.now());
       const protection = backupProtection(entries, liveOperationStatuses(o.db), expired);

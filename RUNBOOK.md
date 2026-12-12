@@ -772,14 +772,25 @@ atomically renamed into place (never over another backup), and the directory is 
 the directory cannot be synced, so a just-published backup may not survive a sudden power loss there
 (VERM-169). A failure at any step removes what that publication wrote, and records the failure.
 
-**A backup holding the newest recoverable copy of an unresolved operation is never removed
-automatically**, whatever its age, so disk use can grow. Protection is read from the backups
-themselves, not only from the live database, so it survives a restore and a restart: an operation
-still unfinished in a backup stays protected after restoring an older database that no longer
-records it, until the live database records it as finished. A backup that cannot be verified
-(damaged, unreadable, or written by a newer version) never counts as an operation's recoverable
-copy, and is itself kept, because what it holds cannot be established; the backup inventory lists
-it as *unverifiable*. Retention does not run at all while the journal cannot be read. Completed operations are compacted to a summary row after 90 days; failed,
+**The recovery points of an operation whose records must be preserved are never removed
+automatically**, whatever their age, so disk use can grow. Preserved means unfinished, failed or
+quarantined: final for execution, perhaps, but not resolved. For each such operation, the oldest
+and the newest verified backups that hold it are kept; a newer copy never displaces an older one,
+and backups between them may go. Retention decides this once, against every backup, before it
+removes anything. Protection is read from the backups themselves, not only from the live database,
+so it survives a restore and a restart: an operation preserved in a backup stays protected after
+restoring an older database that no longer records it, until the live database records it as
+resolved. A backup is a recovery point only if it passes the restore's own checks (a schema this
+version can read, the full integrity check, every journal row's checksum). One that fails them
+(damaged, unreadable, or written by a newer version) never counts as a recovery point, so it never
+displaces a valid one, and is itself kept, because what it holds cannot be established; the backup
+inventory lists it as *unverifiable*. Before removing anything, retention verifies the live
+journal again (integrity check and every row's checksum), because a clean check at start-up says
+nothing about it now. If that fails, nothing is removed or compacted, the maintenance report says
+why, and the database is preserved and treated as damaged. Retention does not run at all while the
+journal cannot be read. If the backup directory exists but cannot be read, Vermilian does not
+treat a missing database as a first start: it reports that initialization cannot be established.
+Completed operations are compacted to a summary row after 90 days; failed,
 unresolved and quarantined operations are kept until resolved. If space runs out, consequential
 operations refuse to start (nothing is written to a tracker) until you free space or resolve the
 unfinished operations. Never delete protected backups by hand to make room.

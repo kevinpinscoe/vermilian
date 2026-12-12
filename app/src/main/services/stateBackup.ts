@@ -32,6 +32,7 @@ import {
   STATE_APPLICATION_ID,
   STATE_MIGRATIONS,
   STATE_SCHEMA_VERSION,
+  PRESERVED_STATUSES,
   UNFINISHED_STATUSES,
   readOperation,
   verifyJournalChecksums,
@@ -349,7 +350,7 @@ export interface BackupInventory {
   oldest: string | null;
   newest: string | null;
   byKind: Record<BackupKind, number>;
-  /** Backups that hold the newest recoverable copy of an unresolved operation: never deleted automatically. */
+  /** Recovery points of operations whose records must be preserved (unfinished, failed, quarantined): never deleted automatically. */
   protected: string[];
   /** Backups that could not be verified, so their protection cannot be established: kept, never deleted automatically. */
   unverifiable: string[];
@@ -378,7 +379,8 @@ export type BackupSummary = { ok: true; operations: Map<string, OperationStatus>
 
 /**
  * What a backup holds recoverably: a published Vermilian state backup of a
- * schema this build can read, passing quick_check and every journal row's
+ * schema this build can read, passing the full integrity_check (as a restore
+ * requires) and every journal row's
  * checksum, with each operation's status. Not ok when any of that fails:
  * such a backup is never counted as a recoverable copy.
  */
@@ -397,7 +399,7 @@ export function summarizeBackup(
       if (!migrations[v]) return { ok: false, problem: `schema v${header.version} cannot be migrated by this version of Vermilian` };
     }
     if (!db.prepare('SELECT 1 FROM backup_meta WHERE singleton = 1').get()) return { ok: false, problem: 'not a published backup' };
-    if (!checkIntegrity(db, 'quick').ok) return { ok: false, problem: 'quick_check failed' };
+    if (!checkIntegrity(db, 'full').ok) return { ok: false, problem: 'integrity_check failed' };
     if (verifyJournalChecksums(db).length > 0) return { ok: false, problem: 'journal rows fail their checksum' };
     const rows = db.prepare('SELECT operation_id, status FROM operation').all() as { operation_id: string; status: OperationStatus }[];
     return { ok: true, operations: new Map(rows.map((r) => [r.operation_id, r.status])) };
@@ -427,10 +429,10 @@ function cachedSummary(e: BackupEntry): BackupSummary {
   return summary;
 }
 
-const UNFINISHED: ReadonlySet<string> = new Set(UNFINISHED_STATUSES);
+const PRESERVED: ReadonlySet<string> = new Set(PRESERVED_STATUSES);
 
 export interface BackupProtection {
-  /** Backups holding the newest recoverable copy of an unresolved operation. */
+  /** Backups kept whatever their age: the recovery points of operations whose records must be preserved. */
   protected: string[];
   /** Backups that could not be verified: protection cannot be established, so they are kept. */
   unverifiable: string[];
@@ -438,18 +440,22 @@ export interface BackupProtection {
 
 /**
  * Which of `targets` (default: every backup) must be kept whatever their age.
- * Protection is decided from the backups themselves, not only from the live
- * database, so it survives a restore of an older database and a restart:
- *   - an operation is unresolved when it is unfinished in the live database,
- *     or unfinished in a backup while the live database does not record it as
- *     finished (for example, after an older database was restored);
- *   - a backup is protected when it holds an unresolved operation that no
- *     newer verified backup holds: it is that operation's newest recoverable
- *     copy;
- *   - a backup that fails verification (damaged, incompatible, unreadable) is
- *     never counted as a recoverable copy, so it never displaces a valid
- *     one, and is itself kept, because what it holds cannot be established.
- * `liveStatuses` maps every operation in the live database to its status.
+ * Decided once, against the complete inventory `entries`, before anything is
+ * deleted, and from the backups themselves as well as the live database, so
+ * it survives a restore of an older database and a restart:
+ *   - an operation must be preserved when its live status is in
+ *     PRESERVED_STATUSES (unfinished, failed, quarantined), or when a backup
+ *     records it so and the live database does not record it as resolved
+ *     (absent from it, for example after an older database was restored);
+ *   - its recovery points are the verified backups that hold it; the oldest
+ *     (nearest the state before it) and the newest are both protected, so a
+ *     newer copy never displaces an older one, and since protected backups are
+ *     never removed, at least one recovery point survives every pass;
+ *   - verification is the restore's: schema this build can read, full
+ *     integrity_check and every journal row's checksum. A backup that fails it
+ *     (damaged, incompatible, unreadable) is never a recovery point, so it
+ *     never displaces a valid one, and is itself kept.
+ * `liveStatuses` maps every operation in the (verified) live journal to its status.
  */
 export function backupProtection(
   entries: readonly BackupEntry[],
@@ -457,30 +463,45 @@ export function backupProtection(
   targets: readonly BackupEntry[] = entries,
   summarize: (e: BackupEntry) => BackupSummary = cachedSummary,
 ): BackupProtection {
-  const cache = new Map<string, BackupSummary>();
-  const summary = (e: BackupEntry) => {
-    let s = cache.get(e.path);
-    if (!s) cache.set(e.path, (s = summarize(e)));
-    return s;
-  };
-  const ordered = [...entries].sort((a, b) => b.takenAt.getTime() - a.takenAt.getTime() || b.name.localeCompare(a.name));
-  const result: BackupProtection = { protected: [], unverifiable: [] };
-  for (const target of targets) {
-    const s = summary(target);
-    if (!s.ok) {
-      result.unverifiable.push(target.name);
-      continue;
+  const all = new Map<string, BackupEntry>();
+  for (const e of [...entries, ...targets]) all.set(e.path, e);
+  const ordered = [...all.values()].sort((a, b) => b.takenAt.getTime() - a.takenAt.getTime() || b.name.localeCompare(a.name));
+  const summaries = new Map<string, BackupSummary>();
+  for (const e of ordered) {
+    let s: BackupSummary;
+    try {
+      s = summarize(e);
+    } catch (err) {
+      s = { ok: false, problem: (err as Error).message };
     }
-    const newer = ordered.slice(0, ordered.findIndex((e) => e.path === target.path));
+    summaries.set(e.path, s);
+  }
+
+  const preserved = new Set<string>();
+  for (const [id, status] of liveStatuses) if (PRESERVED.has(status)) preserved.add(id);
+  for (const s of summaries.values()) {
+    if (!s.ok) continue;
     for (const [id, status] of s.operations) {
       const live = liveStatuses.get(id);
-      const unresolved = (live !== undefined && UNFINISHED.has(live)) || (UNFINISHED.has(status) && (live === undefined || UNFINISHED.has(live)));
-      if (!unresolved) continue;
-      if (!newer.some((n) => { const ns = summary(n); return ns.ok && ns.operations.has(id); })) {
-        result.protected.push(target.name);
-        break;
-      }
+      if (PRESERVED.has(status) && (live === undefined || PRESERVED.has(live))) preserved.add(id);
     }
+  }
+
+  const keep = new Set<string>();
+  for (const id of preserved) {
+    const points = ordered.filter((e) => {
+      const s = summaries.get(e.path)!;
+      return s.ok && s.operations.has(id);
+    });
+    if (points.length === 0) continue;
+    keep.add(points[0].path);
+    keep.add(points[points.length - 1].path);
+  }
+
+  const result: BackupProtection = { protected: [], unverifiable: [] };
+  for (const t of targets) {
+    if (!summaries.get(t.path)!.ok) result.unverifiable.push(t.name);
+    else if (keep.has(t.path)) result.protected.push(t.name);
   }
   return result;
 }

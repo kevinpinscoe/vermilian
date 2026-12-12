@@ -368,10 +368,11 @@ describe('maintenance', () => {
     now = new Date('2026-12-30T09:00:00');
     const later = await s.maintenance();
     expect(later.daily?.kind).toBe('daily');
-    // The expired first backup is not the newest copy of the open operation, so it goes.
-    expect(later.protectedBackups).toEqual([]);
-    expect(later.removedBackups).toEqual([first.daily?.name]);
-    expect(s.inventory()).toMatchObject({ count: 1, protected: [later.daily?.name], protectionKnown: true });
+    // The expired first backup is the open operation's oldest recovery point: a newer copy never displaces it.
+    expect(later.protectedBackups).toEqual([first.daily?.name]);
+    expect(later.removedBackups).toEqual([]);
+    expect(later.retentionSuspended).toBeNull();
+    expect(s.inventory()).toMatchObject({ count: 2, protected: [later.daily?.name, first.daily?.name], protectionKnown: true });
   });
 
   it('records a failed daily backup and still removes nothing it cannot classify', async () => {

@@ -76,6 +76,15 @@ export type OperationStatus = (typeof OPERATION_STATUSES)[number];
 /** Not yet final: a restore or another installation's database must not leave these to be replayed. */
 export const UNFINISHED_STATUSES: readonly OperationStatus[] = ['pending', 'applying', 'applied-unverified', 'unresolved'];
 
+/**
+ * Statuses whose recoverable records must be kept (backup retention never
+ * removes their last recovery points) until the operation is explicitly
+ * resolved or its removal authorized: the unfinished ones, and failed and
+ * quarantined ones, which are final for execution but not resolved. Kept
+ * separate from UNFINISHED_STATUSES, which drives execution and recovery.
+ */
+export const PRESERVED_STATUSES: readonly OperationStatus[] = [...UNFINISHED_STATUSES, 'failed', 'quarantined'];
+
 export const UNRESOLVED_REASONS = ['original-state', 'conflict', 'unavailable', 'unobservable'] as const;
 export type UnresolvedReason = (typeof UNRESOLVED_REASONS)[number];
 
@@ -550,12 +559,21 @@ class Unavailable extends Error {
   }
 }
 
+/**
+ * Whether published backups exist. False only for a directory that does not
+ * exist or was read and holds none; any other error is thrown, because a
+ * directory that cannot be inspected is no evidence that nothing was ever
+ * backed up, so it must never authorize a first initialization.
+ */
 function hasPublishedBackups(dir: string): boolean {
+  let names: string[];
   try {
-    return readdirSync(dir).some((name) => name.endsWith('.sqlite') && !name.startsWith('.'));
-  } catch {
-    return false;
+    names = readdirSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw err;
   }
+  return names.some((name) => name.endsWith('.sqlite') && !name.startsWith('.'));
 }
 
 function fileExists(path: string): boolean {
@@ -718,7 +736,20 @@ export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): 
       installationId,
     };
   }
-  if (!existed && hasPublishedBackups(paths.backups)) {
+  let backupsExist = false;
+  if (!existed) {
+    try {
+      backupsExist = hasPublishedBackups(paths.backups);
+    } catch (err) {
+      return {
+        kind: 'unavailable',
+        cause: 'initialization-unknown',
+        detail: `Whether backups of the state database exist cannot be established, so it is not created: ${(err as Error).message}`,
+        installationId,
+      };
+    }
+  }
+  if (backupsExist) {
     return {
       kind: 'unavailable',
       cause: 'missing-with-backups',

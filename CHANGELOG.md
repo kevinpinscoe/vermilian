@@ -16,8 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backed up to `state-backups/` daily at the first start of the day, before every migration and
   before any recovery action; a backup counts only once it is verified and durably published
   (synced, atomically renamed, directory synced where the platform allows). Retention is 14 days
-  for daily and boundary backups and 90 days for pre-migration and pre-recovery ones, and a backup
-  holding the newest recoverable copy of an unfinished operation is never removed automatically. A
+  for daily and boundary backups and 90 days for pre-migration and pre-recovery ones; the oldest and
+  newest verified backups holding an unfinished, failed or quarantined operation are never removed
+  automatically, and retention re-verifies the live journal first and removes nothing if it fails. A
   damaged database is copied with its side files to `state-damaged/<UTC>/` and left in place, never
   deleted or recreated; journal-dependent operations then refuse to start, and local Runway edits
   are refused unless the workspace locks can still be read independently. The recovery code path
@@ -28,7 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database on a computer where it was created before is treated as lost data, never as a new
   installation; recovery runs exclusively and reports success only after the replacement is
   durable, reopened and verified; and backup protection is read from the backups themselves, so it
-  survives restoring an older database.
+  survives restoring an older database. A backup directory that cannot be read never lets a missing
+  database be treated as a first start.
 - **One Vermilian process per data directory** (VERM-174, ADR-0014 §10). Launching Vermilian again
   on the same data directory, by any path to it (symbolic links, `..` and case variants included),
   now shows and focuses the window that is already open instead of starting a second process,

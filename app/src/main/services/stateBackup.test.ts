@@ -164,15 +164,16 @@ describe('retention (approved 2026-12-04)', () => {
     expect(left).toEqual(['daily-inside', 'boundary-inside', 'pre-migration-inside', 'pre-recovery-inside'].map((k) => made[k]).sort());
   });
 
-  it('never removes the newest recoverable copy of an unfinished operation, whatever its age', async () => {
+  it('never removes the oldest or newest recovery point of an unfinished operation, whatever its age', async () => {
     seedOperation(db, { id: 'op-open', installationId, status: 'applying' });
-    const old = await publish('daily', ago(60));
-    const older = await publish('daily', ago(61));
+    const oldest = await publish('daily', ago(62));
+    const middle = await publish('daily', ago(61));
+    const newest = await publish('daily', ago(60));
     const entries = listPublishedBackups(paths.backups);
     const protection = backupProtection(entries, liveOperationStatuses(db), expiredBackups(entries, now));
-    expect(protection).toEqual({ protected: [old.name], unverifiable: [] });
-    expect(applyBackupRetention(entries, protection.protected, now).removed).toEqual([older.name]);
-    expect(existsSync(old.path)).toBe(true);
+    expect(protection).toEqual({ protected: [newest.name, oldest.name], unverifiable: [] });
+    expect(applyBackupRetention(entries, protection.protected, now).removed).toEqual([middle.name]);
+    expect(existsSync(oldest.path) && existsSync(newest.path)).toBe(true);
   });
 
   it('protects an older copy when the newest one is not recoverable', async () => {
