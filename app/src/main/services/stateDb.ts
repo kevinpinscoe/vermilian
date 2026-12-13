@@ -921,28 +921,41 @@ export function preserveOnce(dbPath: string, root: string, now: Date): string {
 export type RunwayEditDecision = { ok: true } | { ok: false; reason: string };
 
 /**
- * Whether an ordinary local Runway edit of `workspaceId` (or of every
- * workspace, when undefined) may go ahead, decided from the lock table alone.
- * It relies on the invariant that every unfinished coordinated operation
- * holds the lock of each workspace it affects, so a damaged journal does not
- * make the decision unreliable as long as the lock table itself is intact:
- *   - the lock table must be readable and every lock row must pass its
- *     checksum; otherwise every workspace counts as held (an unreadable lock
- *     counts as held, and a damaged one cannot be told apart);
- *   - a held lock on the workspace refuses the edit.
- * `lockDb` is a connection whose file passed quick_check; the caller refuses
- * the edit outright when no such connection exists.
+ * A workspace's lock as the journal can establish it (VERM-176). `unknown`
+ * is reported whenever the lock or operation records cannot be read or
+ * verified, and is never to be treated as unlocked: callers treat it as
+ * locked (ADR-0014 §5).
  */
-export function runwayEditDecision(lockDb: DatabaseSync, workspaceId: string | undefined): RunwayEditDecision {
+export type WorkspaceLockState =
+  | { state: 'unlocked' }
+  | { state: 'locked'; operationId: string; reason: string }
+  | { state: 'unknown'; reason: string };
+
+/**
+ * The lock state of `workspaceId` (or of any workspace, when undefined),
+ * decided from the lock table alone. It relies on the invariant that every
+ * unfinished coordinated operation holds the lock of each workspace it
+ * affects, so a damaged journal does not make the decision unreliable as long
+ * as the lock table itself is intact:
+ *   - the lock table must be readable and every lock row must pass its
+ *     checksum; otherwise every workspace is `unknown` (an unreadable lock
+ *     counts as held, and a damaged one cannot be told apart);
+ *   - an unfinished operation whose lock is missing, or an operation record
+ *     that fails its checksum (it may be unfinished), is `locked`;
+ *   - a held lock on the workspace is `locked`.
+ * `lockDb` is a connection whose file passed quick_check; with none, the
+ * caller reports `unknown`.
+ */
+export function workspaceLockState(lockDb: DatabaseSync, workspaceId: string | undefined): WorkspaceLockState {
   let rows: Row[];
   try {
     rows = lockDb.prepare('SELECT * FROM workspace_lock').all() as Row[];
   } catch {
-    return { ok: false, reason: 'The workspace locks cannot be read, so every workspace counts as locked' };
+    return { state: 'unknown', reason: 'The workspace locks cannot be read, so every workspace counts as locked' };
   }
   for (const row of rows) {
     if (row.checksum !== rowChecksum('workspace_lock', row)) {
-      return { ok: false, reason: 'A workspace lock record is damaged, so every workspace counts as locked' };
+      return { state: 'unknown', reason: 'A workspace lock record is damaged, so every workspace counts as locked' };
     }
   }
   // A lock that is missing cannot authorize anything either: every unfinished
@@ -952,7 +965,7 @@ export function runwayEditDecision(lockDb: DatabaseSync, workspaceId: string | u
   try {
     ops = lockDb.prepare('SELECT * FROM operation WHERE workspace_id IS NOT NULL').all() as Row[];
   } catch {
-    return { ok: false, reason: 'The operation records cannot be read, so every workspace counts as locked' };
+    return { state: 'unknown', reason: 'The operation records cannot be read, so every workspace counts as locked' };
   }
   const locked = new Set(rows.map((r) => String(r.workspace_id)));
   const unlockedOps = ops.filter(
@@ -963,19 +976,31 @@ export function runwayEditDecision(lockDb: DatabaseSync, workspaceId: string | u
   const missing = unlockedOps.filter((op) => workspaceId === undefined || op.workspace_id === workspaceId);
   if (missing.length > 0) {
     return {
-      ok: false,
+      state: 'locked',
+      operationId: String(missing[0].operation_id),
       reason: `This workspace's lock is missing or cannot be verified for operation ${String(missing[0].operation_id)}, so it counts as locked`,
     };
   }
   const held = rows.filter((r) => workspaceId === undefined || r.workspace_id === workspaceId);
   if (held.length > 0) {
     return {
-      ok: false,
+      state: 'locked',
+      operationId: String(held[0].operation_id),
       reason:
         workspaceId === undefined
           ? 'A workspace is locked by an unfinished operation'
           : `This workspace is locked by an unfinished operation (${String(held[0].operation_id)})`,
     };
   }
-  return { ok: true };
+  return { state: 'unlocked' };
+}
+
+/**
+ * Whether an ordinary local Runway edit of `workspaceId` (or of every
+ * workspace, when undefined) may go ahead: only when the workspace is known
+ * to be unlocked (workspaceLockState).
+ */
+export function runwayEditDecision(lockDb: DatabaseSync, workspaceId: string | undefined): RunwayEditDecision {
+  const s = workspaceLockState(lockDb, workspaceId);
+  return s.state === 'unlocked' ? { ok: true } : { ok: false, reason: s.reason };
 }

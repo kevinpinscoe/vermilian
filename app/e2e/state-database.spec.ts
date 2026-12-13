@@ -174,7 +174,12 @@ test.describe('State database (VERM-175)', () => {
     const preview = await page.evaluate((p) => window.vermilian.stateRecoveryPreview({ path: p }), candidates.result[0].path);
     expect(preview.ok).toBe(true);
     if (!preview.ok) return;
-    expect(preview.result.unfinishedOperations).toEqual([expect.objectContaining({ id: 'open-op', becomes: 'applied-unverified' })]);
+    // Start-up settled the interrupted operation from its records before the
+    // daily backup copied it (VERM-176): the backup already holds it as
+    // applied-unverified, so the restore leaves it so. (A backup taken while
+    // an operation is in flight, a boundary backup, is turned applied-unverified
+    // by the restore: operationJournal.harness.test.ts.)
+    expect(preview.result.unfinishedOperations).toEqual([expect.objectContaining({ id: 'open-op', status: 'applied-unverified', becomes: null })]);
     expect(preview.result.foreign).toBe(false);
 
     // Nothing is applied without the exact confirmation.
@@ -186,7 +191,7 @@ test.describe('State database (VERM-175)', () => {
       (p) => window.vermilian.stateRecoveryApply({ token: p.token, sha256: p.backup.sha256, workspaceIds: [] }),
       preview.result,
     );
-    expect(applied).toMatchObject({ ok: true, result: { destinationKept: { kind: 'preserved' }, markedAppliedUnverified: ['open-op'] } });
+    expect(applied).toMatchObject({ ok: true, result: { destinationKept: { kind: 'preserved' }, markedAppliedUnverified: [] } });
     expect(await status(page)).toMatchObject({ ok: true, result: { state: 'ready' } });
 
     // Runway editing works again.
@@ -201,6 +206,11 @@ test.describe('State database (VERM-175)', () => {
       const after = readOperation(db, 'open-op');
       expect(after?.steps).toEqual(before?.steps);
       expect(after?.operation.status).toBe('applied-unverified');
+      expect(after?.events.map((e) => [e.from_status, e.to_status])).toEqual([
+        [null, 'applying'],
+        ['applying', 'applied-unverified'],
+      ]);
+      expect(after?.events.at(-1)?.note).toMatch(/^interrupted: the outcome is not fully recorded/);
       expect((db.prepare('SELECT count(*) AS n FROM operation').get() as { n: number }).n).toBe(41);
     });
     // The damaged file is kept.

@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Operation journal** (VERM-176, ADR-0014 §4–§6). The one journal for consequential operations
+  (membership changes, coordinated imports, configuration writes, repairs), on the state database.
+  Each operation gets a unique ID; its intent (every planned step, the base state and the intended
+  change, with credentials refused) is committed with its workspace locks, then protected by a
+  verified boundary backup before any remote write. If that backup fails, the operation does not
+  start and nothing is sent. Each step is committed before its remote call and its outcome as soon as
+  it is known, with further boundary backups every 25 steps or 60 seconds (measured and kept) and
+  after the last step. Every transition is timestamped. At start-up, interrupted operations are
+  listed and settled from their own records only; an operation whose outcome is not recorded becomes
+  `applied-unverified`, and reconciliation against the tracker classifies it `state-verified` or
+  `unresolved` (`original-state`, `conflict`, `unavailable`, `unobservable`), never `completed` or
+  `failed`. Nothing is replayed: a repeat is a new operation, and for a non-idempotent kind
+  (creation, comments, time logging) it needs acknowledgement that it may duplicate the effect.
+  Each operation kind records whether it is idempotent and how its effect is recognized. A database
+  from another installation quarantines its unfinished operations. Callers can read a workspace's
+  lock state and the unfinished operations, which report *unknown*, never *unlocked*, when they
+  cannot be read. A fault-injection harness against the fake tracker demonstrates recovery from a
+  kill at every step and from a restore after damage, with no repeated write.
 - **State database with verified backups** (VERM-175, ADR-0014 §4–§7). Vermilian now keeps
   `vermilian-state.sqlite` in its data directory, beside the Runway database: diagnostic tables, the
   operation journal (every row with a SHA-256 checksum) and workspace locks, in WAL mode with

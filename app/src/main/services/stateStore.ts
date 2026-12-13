@@ -43,13 +43,26 @@ import {
   UNFINISHED_STATUSES,
   openStateDb,
   preserveOnce,
-  runwayEditDecision,
+  rowChecksum,
   statePaths,
+  workspaceLockState,
+  type OperationStatus,
   type RunwayEditDecision,
   type StateMigration,
   type StateOpenResult,
+  type WorkspaceLockState,
   verifyJournalChecksums,
 } from './stateDb';
+
+const STATE_UNREADABLE = 'The state database cannot be read reliably, so whether this workspace is locked cannot be established.';
+
+/** Unfinished operations as the journal can establish them; `unknown` never means "none". */
+export type UnfinishedState =
+  | {
+      state: 'known';
+      operations: { operationId: string; kind: string; owner: string; workspaceId: string | null; status: OperationStatus }[];
+    }
+  | { state: 'unknown'; reason: string };
 import { checkIntegrity, inImmediateTransaction, isCorruptionError } from './sqliteStore';
 import { StateRecovery, type DestinationState, type LiveState, type RestoreParticipant } from './stateRecovery';
 
@@ -259,29 +272,95 @@ export class StateStore {
 
   /** Whether an ordinary local Runway edit of `workspaceId` (every workspace when undefined) may go ahead. */
   runwayEdit(workspaceId?: string): RunwayEditDecision {
-    if (this.recovering) {
-      return { ok: false, reason: 'A recovery of the state database is in progress, so whether this workspace is locked cannot be established.' };
+    const s = this.lockState(workspaceId);
+    if (s.state === 'unlocked') return { ok: true };
+    if (s.state === 'unknown' && s.reason === STATE_UNREADABLE) {
+      return {
+        ok: false,
+        reason:
+          'The state database cannot be read reliably, so whether this workspace is locked by an unfinished operation cannot be established. Local Runway edits are refused until it is recovered.',
+      };
     }
+    return { ok: false, reason: s.reason };
+  }
+
+  /**
+   * The lock state of `workspaceId` (any workspace when undefined), for
+   * callers that must decide whether they can interfere with an unfinished
+   * coordinated operation (VERM-176). `unknown` whenever it cannot be
+   * established, never `unlocked`; callers treat `unknown` as locked.
+   */
+  lockState(workspaceId?: string): WorkspaceLockState {
+    if (this.recovering) {
+      return { state: 'unknown', reason: 'A recovery of the state database is in progress, so whether this workspace is locked cannot be established.' };
+    }
+    return this.withLockDb((db) => workspaceLockState(db, workspaceId)) ?? { state: 'unknown', reason: STATE_UNREADABLE };
+  }
+
+  /**
+   * Every unfinished operation, each row verified, or `unknown` when the
+   * journal cannot be read or any operation record fails its checksum (it may
+   * be unfinished). Read-only; reads a damaged journal's file independently
+   * when the file itself passes quick_check.
+   */
+  unfinishedState(): UnfinishedState {
+    if (this.recovering) return { state: 'unknown', reason: 'A recovery of the state database is in progress.' };
+    return (
+      this.withLockDb((db): UnfinishedState => {
+        let rows: Record<string, unknown>[];
+        try {
+          rows = db.prepare('SELECT * FROM operation').all() as Record<string, unknown>[];
+        } catch {
+          return { state: 'unknown', reason: 'The operation records cannot be read.' };
+        }
+        if (rows.some((r) => r.checksum !== rowChecksum('operation', r))) {
+          return { state: 'unknown', reason: 'An operation record is damaged, so unfinished operations cannot be ruled out.' };
+        }
+        const operations = rows
+          .filter((r) => (UNFINISHED_STATUSES as readonly unknown[]).includes(r.status))
+          .map((r) => ({
+            operationId: String(r.operation_id),
+            kind: String(r.kind),
+            owner: String(r.owner),
+            workspaceId: r.workspace_id === null ? null : String(r.workspace_id),
+            status: r.status as OperationStatus,
+          }))
+          .sort((a, b) => a.operationId.localeCompare(b.operationId));
+        return { state: 'known', operations };
+      }) ?? { state: 'unknown', reason: STATE_UNREADABLE }
+    );
+  }
+
+  /**
+   * Runs `read` against the live connection, or, when only journal records
+   * failed (the file passed its header and quick_check), against an
+   * independent read-only connection. Undefined when neither is possible.
+   */
+  private withLockDb<T>(read: (db: DatabaseSync) => T): T | undefined {
     const o = this.opened;
-    if (o?.kind === 'ready') return runwayEditDecision(o.db, workspaceId);
+    if (o?.kind === 'ready') return read(o.db);
     if (o?.kind === 'damaged' && (o.cause === 'journal-checksums' || o.cause === 'journal-tables')) {
-      // The file itself passed its header and quick_check; only journal records
-      // failed. The lock table may still be read independently, read-only.
       let ro: DatabaseSync | null = null;
       try {
         ro = new DatabaseSync(this.paths.db, { readOnly: true });
-        if (checkIntegrity(ro, 'quick').ok) return runwayEditDecision(ro, workspaceId);
+        if (checkIntegrity(ro, 'quick').ok) return read(ro);
       } catch {
-        /* falls through to a refusal */
+        /* undefined: cannot be established */
       } finally {
         ro?.close();
       }
     }
-    return {
-      ok: false,
-      reason:
-        'The state database cannot be read reliably, so whether this workspace is locked by an unfinished operation cannot be established. Local Runway edits are refused until it is recovered.',
-    };
+    return undefined;
+  }
+
+  /** This installation's ID, when it could be read. */
+  get installationId(): string | null {
+    return this.opened?.installationId ?? null;
+  }
+
+  /** The store's clock. */
+  clock(): Date {
+    return this.now();
   }
 
   /** Writes and durably publishes a backup now, through the write queue. */

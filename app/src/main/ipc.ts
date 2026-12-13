@@ -223,6 +223,7 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openRunwayDb, RUNWAY_DB_FILENAME } from './services/runwayDb';
 import { RunwayEditRefusedError, StateStore, timerSafeguardParticipant } from './services/stateStore';
+import { OperationJournal } from './services/operationJournal';
 import { PUBLICATION_STEPS, type PublicationStep } from './services/stateBackup';
 import { defaultSnapshotFileName, exportRunwaySnapshot, runwayRowCounts } from './services/runwaySnapshot';
 import {
@@ -534,14 +535,46 @@ export function openStateStore(): void {
   app.on('will-quit', () => stateStore?.close());
 }
 
-/** Daily backup, retention and compaction, after the window is up; never blocks start-up. */
+/** The one operation journal (VERM-176), over the state store. */
+let operationJournal: OperationJournal | null = null;
+
+/** The operation journal, for the components that own consequential operations. */
+export function getOperationJournal(): OperationJournal | null {
+  return operationJournal;
+}
+
+/**
+ * After the window is up, never blocking start-up: interrupted operations are
+ * listed and settled from their own records (never replayed; VERM-176), then
+ * the daily backup, retention and compaction run.
+ */
 export function runStateMaintenance(): void {
-  void stateStore?.maintenance().catch((e: unknown) => console.error('State database maintenance failed:', e));
+  const store = stateStore;
+  if (!store) return;
+  void (async () => {
+    if (store.status().state === 'ready') {
+      operationJournal = new OperationJournal(store);
+      try {
+        const report = await operationJournal.settleInterrupted();
+        if (report.interrupted.length > 0) {
+          console.warn(
+            `Interrupted operations: ${report.interrupted.map((o) => `${o.operationId} ${o.kind} ${o.status}`).join('; ')}. ` +
+              `Settled from their records: ${report.settled.map((s) => `${s.operationId} -> ${s.to}`).join('; ') || 'none'}. ` +
+              `Awaiting reconciliation: ${report.needsReconciliation.join(', ') || 'none'}.`,
+          );
+        }
+      } catch (e) {
+        console.error('Interrupted operations could not be settled:', e);
+      }
+    }
+    await store.maintenance();
+  })().catch((e: unknown) => console.error('State database maintenance failed:', e));
 }
 
 // ADR-0014 §5: an ordinary local Runway edit goes ahead only when no
-// workspace lock can be held against it. Until VERM-176 takes locks per
-// workspace, every Runway write is checked against every workspace.
+// workspace lock can be held against it. The journal takes locks per
+// workspace (VERM-176); until Runway writes name their workspace at this gate
+// (VERM-247), every Runway write is checked against every workspace.
 function permitRunwayEdit(): void {
   const decision = stateStore
     ? stateStore.runwayEdit()

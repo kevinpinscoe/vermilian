@@ -343,3 +343,19 @@ until the fake harness grows fault-injection.
 | Boundary-backup performance on a 50 MB database (cost accepted by Kevin, 2026-12-12) | 🧪 Measured | `stateBackup.bench.test.ts` (`VERMILIAN_STATE_BENCH=1`) |
 | Worklogs submitted since a backup listed from the trackers before a restore | ⬜ Gap | not implemented; the restore preview notes it (ADR-0015 D10, with VERM-259) |
 | Recovery choices in Settings ▸ Health and Consistency | ⬜ Gap | the tab is VERM-177 onward; the IPC path it calls is tested |
+
+## Operation journal (VERM-176, ADR-0014 §4–§6)
+
+| Section | Status | Where |
+| --- | --- | --- |
+| Unique IDs; intent, base state, steps and locks committed, then a verified boundary backup holding them; credentials refused; lock conflicts write nothing | 🧪 Unit | `operationJournal.test.ts` |
+| Pre-operation boundary backup fails: not started, locks released, nothing sent; final backup fails: outcome kept and reported; interval backup fails: operation continues | 🧪 Unit | `operationJournal.test.ts` |
+| Steps committed before the call and outcomes after; 4xx rejected, lost answer uncertain; boundary backups every 25 steps and every 60 s | 🧪 Unit | `operationJournal.test.ts` |
+| Start-up settles interrupted operations from their records (not started, completed, failed, applied-unverified) before the daily backup | ✅ E2E + 🧪 Unit | `state-database.spec.ts` (restoration case); `operationJournal.test.ts` |
+| Reconciliation classifications (state-verified, unresolved with each reason), never completed or failed; unobservable kinds not asked; quarantined refused | 🧪 Unit | `operationJournal.test.ts` |
+| Repeats: duplicate-risk acknowledgement for non-idempotent kinds, lock takeover, in-progress refused | 🧪 Unit | `operationJournal.test.ts` |
+| Lock and unfinished-operation state: unknown (never unlocked) with a damaged journal with and without an unfinished operation, a damaged or unreadable lock table, an unreadable file | 🧪 Unit | `operationJournal.test.ts` |
+| Harness (AI-151): killed at every fault point; damaged after remote submission and restored from the boundary backup; reverted by another actor (field, creation, comment, time logging) classified original-state, never failed; another installation quarantined; no repeated write in any case | 🧪 Unit (harness) | `operationJournal.harness.test.ts` |
+| Snapshot import cannot reach the journal: modules independent, state database unchanged by an import, a snapshot carrying journal tables refused | 🧪 Unit | `runwaySnapshotJournal.test.ts` |
+| Boundary interval measured (4.3 MB database, FLDW `/home`) | 🧪 Measured | `operationJournal.bench.test.ts` (`VERMILIAN_JOURNAL_BENCH=1`) |
+| Progress shown while a boundary backup runs | ⬜ Gap | the journal emits progress events (`onProgress`); each owner's UI shows them (VERM-137, VERM-146, VERM-244) |
