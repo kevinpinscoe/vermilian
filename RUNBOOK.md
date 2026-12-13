@@ -805,6 +805,120 @@ durable publication, the mandatory pre-operation boundary backups and the 25-ste
 intermediate backups all stay, and an operation whose required backup fails does not start.
 Consequential operations show progress while a boundary backup runs (VERM-176).
 
+### Operation journal (VERM-176)
+
+The **operation journal** in `vermilian-state.sqlite` is the one record of every consequential
+operation (membership changes, coordinated imports, consequential configuration writes, repairs
+and ADR-0015's coordinated local operations). No feature builds its own. Code:
+`app/src/main/services/operationJournal.ts` (protocol) and `operationKinds.ts` (kinds).
+
+**What an operation goes through:**
+
+1. Its **intent** (every planned step, the base state it was planned from and the intended change)
+   is committed with its **workspace locks**, then a **boundary backup** is durably published.
+   Credentials are refused: an intent or recorded response that holds a token, password,
+   authorization header, JWT or private key is not written (credential *references* are fine). If
+   the boundary backup fails, the operation **does not start**: it is recorded `failed` with the
+   note "not started", its locks are released and nothing is sent to the tracker.
+2. Before each remote call the step is committed `applying`; its outcome is committed as soon as
+   it is known: `succeeded` or `rejected` from the tracker's own answer (a 4xx is a rejection),
+   `uncertain` when the answer was lost (a 5xx, a dropped connection, a timeout).
+3. Every **25 steps or 60 seconds**, another boundary backup. A failure there is recorded and the
+   operation continues, because its intent is already protected.
+4. At the end the status is decided **from the recorded answers only**: all succeeded →
+   `completed`; a rejection and nothing uncertain → `failed`; anything uncertain →
+   `applied-unverified` (locks kept). Then a final boundary backup; if it fails the outcome is still
+   committed, the failure is reported (`lastFailure`) and the next backup carries it.
+
+**At start-up** (after the window opens, before the daily backup) interrupted operations are
+listed and settled **from their own records**, never by calling the tracker and never by replaying:
+
+| Found | Becomes | Why |
+| --- | --- | --- |
+| `pending`, no step started | `failed` ("not started"), locks released | Nothing was sent |
+| `applying`, every step answered `succeeded` | `completed` | The answers were recorded |
+| `applying`, a rejection and nothing uncertain | `failed` | The rejection was recorded |
+| `applying` with a step left `applying`, or steps never sent | `applied-unverified` (that step becomes `uncertain`) | The outcome is not fully recorded |
+| Another installation's operation | untouched (already `quarantined` when the database opened) | Shown, never replayed |
+
+A log line names them: `Interrupted operations: … Settled from their records: … Awaiting
+reconciliation: …`.
+
+**Reconciliation** (the owning feature observes the tracker; the journal classifies):
+
+| Observed | Classification |
+| --- | --- |
+| The intended state | `state-verified`: the desired state is present; **not** proof this operation made it |
+| The original state | `unresolved` (`original-state`): whether it ran is uncertain; never `failed`, never repeated |
+| Neither | `unresolved` (`conflict`) |
+| The tracker could not be read | `unresolved` (`unavailable`); can be reconciled again later |
+| The effect cannot be recognized | `unresolved` (`unobservable`); also used without asking for an `unobservable` kind |
+
+Reconciliation never yields `completed` or `failed`. `state-verified` releases the locks;
+`unresolved` keeps them until Kevin resolves it.
+
+**Nothing is replayed.** There is no way to resume an operation. A repeat is a new operation Kevin
+starts, linked by `repeatOf`; it takes over the original's workspace locks (the workspace stays
+locked). For a **non-idempotent** kind whose original outcome is uncertain (`applied-unverified`,
+`unresolved`, `state-verified`, `quarantined`) the repeat is refused until he acknowledges that it
+may duplicate the effect.
+
+**Operation kinds** record whether a repeat is safe and how the effect is recognized:
+
+| Kind | Idempotent | Effect recognized by |
+| --- | --- | --- |
+| `tracker.field-set` | yes | The field's value against the recorded base and intended values |
+| `tracker.article-write` | yes | The article's content against the recorded base and intended content |
+| `tracker.issue-create` | **no** | An issue carrying the operation's marker (its ID); none = original state |
+| `tracker.comment-append` | **no** | A comment carrying the marker; comments can be edited or deleted by others |
+| `tracker.worklog-add` | **no** | Work items with the marker, else count and total against the base; another person's time makes it a conflict |
+
+Owners (VERM-137, VERM-146, VERM-152, VERM-244) register their own kinds with the same three facts.
+
+**Lock and unfinished-operation state for callers:** `StateStore.lockState(workspace)` returns
+`unlocked`, `locked` (with the operation) or **`unknown`**, never `unlocked` when the locks or
+operation records cannot be read or verified; `unknown` is treated as locked. `unfinishedState()`
+returns the unfinished operations or `unknown`. Both read a journal-damaged file independently
+(read-only) when the file itself passes `quick_check`. The Runway edit rule is built on them.
+
+**Boundary interval: measured and kept (2026-12-12).** On the FLDW's spinning `/home` disk, with a
+4.3 MB state database (the expected size after compaction) and `synchronous=FULL`: a journal step
+(two flushed commits, before and after the remote call) took **175 ms** median (p95 576 ms); a
+boundary backup **1.4 s** median (p95 4.0 s, max 6.0 s); a 100-step operation 21–58 s, with six
+boundary backups. At those medians a boundary backup is about 24% of a 25-step stretch before any
+tracker time (with an assumed 200 ms per tracker call, not measured here, about 13%). The
+approved **25 steps or 60 seconds** is kept: a longer interval would leave more outcomes to be
+classified, not proven, after damage, and Kevin decided on 2026-12-12 not to trade durability for
+speed. Evidence: `~/evidence/VERM-176/20261213T013409Z-bench/`. Re-measure with:
+
+```bash
+cd app
+TMPDIR=/path/on/the/disk VERMILIAN_JOURNAL_BENCH=1 VERMILIAN_JOURNAL_BENCH_OUT=/tmp/journal-bench.json \
+  pnpm vitest run src/main/services/operationJournal.bench.test.ts
+```
+
+**Recovery harness (AI-151).** `operationJournal.harness.test.ts` runs real operations against the
+fake tracker and kills them at every fault point (before and after the pre-operation backup, between
+steps, before and after the remote call, before and after the final commit), damages the live
+database after remote submission and restores it from the boundary backup, reverts the remote
+change as another actor would, and opens another installation's database. Every case asserts its
+classification and that the tracker received no repeated write. It runs with `pnpm test`; to keep
+its evidence:
+
+```bash
+cd app
+VERMILIAN_JOURNAL_EVIDENCE_DIR=~/evidence/<ISSUE>/$(date -u +%Y%m%dT%H%M%SZ) \
+  pnpm vitest run src/main/services/operationJournal.harness.test.ts
+```
+
+A failing case exits non-zero and writes its case, expected, observed and the journal's records to
+that directory (or to a temporary directory it names). The "killed" process is simulated in one
+Node process: the store is abandoned without closing, and a new store opens the same files, as the
+next start would.
+
+**Not provided:** atomicity of remote writes, and any lock between computers. Locks are local to
+this installation.
+
 ### Damaged state database
 
 **Detected at start-up:** a damaged header, a failed `quick_check`, a missing journal table, or a

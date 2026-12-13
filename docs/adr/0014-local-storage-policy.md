@@ -258,6 +258,64 @@ disk failure that also destroys the backups); for outcomes it is the last bounda
 which outcomes are classified, not proven; for diagnostic data it is the last backup of any kind,
 the rest being rebuilt by running the checks.
 
+#### Record by VERM-176 (2026-12-12): the journal as implemented
+
+**Recovery guarantees and recovery-point limits.**
+
+- *Intent:* recovery point zero, **provided the verified pre-operation boundary backup remains
+  recoverable**. No remote write happens before that backup is published; if it cannot be, the
+  operation does not start.
+- *Outcomes after a crash* (the live database intact): every committed step outcome survives (WAL,
+  `synchronous=FULL`). A step committed `applying` whose answer was not committed becomes
+  `uncertain` and the operation `applied-unverified`.
+- *Outcomes after damage and a restore:* the last boundary backup (at most 25 steps or 60 seconds
+  of outcomes, plus the outcomes of a step in flight). Later outcomes are **classified** by
+  reconciliation, never proven.
+- *Diagnostic data:* the last backup of any kind; the rest is rebuilt by running the checks.
+
+**`failed` from the journal's own record.** Besides a recorded tracker rejection, `failed` records
+an operation the journal shows **never sent anything**: its pre-operation boundary backup failed,
+or it was interrupted (or abandoned) before its first step was committed `applying`. The event note
+says "not started". This is a record, not an observation: it is never derived from the tracker's
+state, and reconciliation never produces `failed`.
+
+**Start-up.** Interrupted operations are listed and settled from their records before the daily
+backup: `pending` with no step started → `failed` ("not started"); `applying` → `completed` or
+`failed` when every answer was recorded, otherwise `applied-unverified`. The owning component then
+reconciles. Another installation's operations stay `quarantined`.
+
+**Idempotence and effect recognition per kind** are recorded in code (`operationKinds.ts`) and in
+the RUNBOOK ("Operation journal"); a kind cannot start until both are recorded. A repeat is a new
+operation linked by `repeatOf`; for a non-idempotent kind whose original outcome is uncertain it
+needs the acknowledgement that it may duplicate the effect.
+
+**Performance (measured 2026-12-12, FLDW spinning `/home` disk, 4.3 MB database).** A journal step
+(two flushed commits) 175 ms median; a boundary backup 1.4 s median, 4.0 s at the 95th percentile.
+The approved interval of 25 steps or 60 seconds is **kept**: a boundary backup is about a quarter of
+a 25-step stretch before tracker time, an accepted cost (Kevin, 2026-12-12: no durability traded for
+speed), and a longer interval would widen the window of outcomes that can only be classified after
+damage.
+
+**Remaining failure scenarios** (proposal §3.8.1, as they apply to the implementation):
+
+- **Same-disk failure** destroying the live database and every backup: only the host backup helps;
+  reconciliation against the tracker is by hand.
+- **Lost post-call commit:** the operation becomes `applied-unverified` and is reconciled; it is
+  uncertain, never lost.
+- **Concurrent remote edits or reverts** before reconciliation: the classification describes the
+  state seen (`unresolved`, or at most `state-verified`), never execution history.
+- **Unobservable effects:** `unresolved` (`unobservable`), without asking the owner for kinds that
+  declare it.
+- **Failed interval or final boundary backup:** the operation continues or completes, with its
+  outcome only in the live database until the next backup; the failure is reported.
+- **Unreliable flush**, including Windows' missing directory sync (VERM-169), and **logical damage**
+  outside journal rows, as section 5 states.
+- **A multi-workspace operation** records its first workspace on the operation row and holds a lock
+  row for every workspace; the "unfinished operation without its lock" safeguard covers the first.
+  VERM-244 records the full affected set and its images.
+- **No atomicity and no distributed locking:** remote writes are not transactional, and locks bind
+  only this installation.
+
 ### 7. Retention (approved 2026-12-04)
 
 | What | Kept |
