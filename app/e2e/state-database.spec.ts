@@ -23,6 +23,7 @@ import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
+import { publishStateBackup } from '../src/main/services/stateBackup';
 import { readOperation, verifyJournalChecksums } from '../src/main/services/stateDb';
 import { damageHeader, damagePage, seedOperation, tamperOperation } from '../src/main/services/stateTestFixtures';
 
@@ -57,6 +58,17 @@ async function waitForDailyBackup(page: Page): Promise<string> {
     .toBe('daily');
   const s = await status(page);
   return s.ok && s.result.state === 'ready' ? (s.result.lastBackup?.name ?? '') : '';
+}
+
+/** As withStateDb, for async work. */
+async function withStateDbAsync<T>(dir: string, fn: (db: DatabaseSync, installationId: string) => Promise<T>): Promise<T> {
+  const db = new DatabaseSync(stateDb(dir));
+  try {
+    const { installation_id } = db.prepare('SELECT installation_id FROM installation').get() as { installation_id: string };
+    return await fn(db, installation_id);
+  } finally {
+    db.close();
+  }
 }
 
 /** Opens the profile's state database in the test, runs `fn`, closes it. */
@@ -147,16 +159,29 @@ test.describe('State database (VERM-175)', () => {
 
     // Journal rows, then a new day's backup of them taken by the app itself.
     let before: ReturnType<typeof readOperation> = null;
-    withStateDb(dir, (db, id) => {
+    for (const name of backupsOf(dir)) rmSync(path.join(dir, 'state-backups', name));
+    // A boundary backup taken while the operation is in flight, written with
+    // the app's own publication code: the restore must turn it
+    // applied-unverified (VERM-176).
+    let boundaryName = '';
+    await withStateDbAsync(dir, async (db, id) => {
       for (let i = 0; i < 40; i++) seedOperation(db, { id: `done-${i}`, installationId: id, status: 'completed' });
       seedOperation(db, { id: 'open-op', installationId: id, status: 'applying', steps: 3 });
       before = readOperation(db, 'open-op');
+      boundaryName = (await publishStateBackup(db, { dir: path.join(dir, 'state-backups'), kind: 'boundary', installationId: id, operationId: 'open-op' })).name;
     });
-    for (const name of backupsOf(dir)) rmSync(path.join(dir, 'state-backups', name));
     app = await launchAppWithUserDataDir(dir);
     await waitForDailyBackup(await ready(app));
     await app.close();
     app = undefined;
+
+    // Start-up settled the interrupted operation from its records, before the
+    // daily backup copied it; nothing was replayed.
+    withStateDb(dir, (db) => {
+      const settled = readOperation(db, 'open-op');
+      expect(settled?.operation.status).toBe('applied-unverified');
+      expect(settled?.events.at(-1)?.note).toMatch(/^interrupted: the outcome is not fully recorded/);
+    });
 
     tamperOperation(stateDb(dir), 'done-3');
     const damagedSha = sha(stateDb(dir));
@@ -168,18 +193,17 @@ test.describe('State database (VERM-175)', () => {
     const candidates = await page.evaluate(() => window.vermilian.stateRecoveryCandidates());
     expect(candidates.ok).toBe(true);
     if (!candidates.ok) return;
-    expect(candidates.result).toHaveLength(1);
-    expect(candidates.result[0].verification.ok).toBe(true);
+    // The boundary backup (operation in flight) and the daily one (settled).
+    expect(candidates.result).toHaveLength(2);
+    expect(candidates.result.every((c) => c.verification.ok)).toBe(true);
+    const boundary = candidates.result.find((c) => c.name === boundaryName);
+    expect(boundary).toBeDefined();
+    if (!boundary) return;
 
-    const preview = await page.evaluate((p) => window.vermilian.stateRecoveryPreview({ path: p }), candidates.result[0].path);
+    const preview = await page.evaluate((p) => window.vermilian.stateRecoveryPreview({ path: p }), boundary.path);
     expect(preview.ok).toBe(true);
     if (!preview.ok) return;
-    // Start-up settled the interrupted operation from its records before the
-    // daily backup copied it (VERM-176): the backup already holds it as
-    // applied-unverified, so the restore leaves it so. (A backup taken while
-    // an operation is in flight, a boundary backup, is turned applied-unverified
-    // by the restore: operationJournal.harness.test.ts.)
-    expect(preview.result.unfinishedOperations).toEqual([expect.objectContaining({ id: 'open-op', status: 'applied-unverified', becomes: null })]);
+    expect(preview.result.unfinishedOperations).toEqual([expect.objectContaining({ id: 'open-op', status: 'applying', becomes: 'applied-unverified' })]);
     expect(preview.result.foreign).toBe(false);
 
     // Nothing is applied without the exact confirmation.
@@ -191,7 +215,7 @@ test.describe('State database (VERM-175)', () => {
       (p) => window.vermilian.stateRecoveryApply({ token: p.token, sha256: p.backup.sha256, workspaceIds: [] }),
       preview.result,
     );
-    expect(applied).toMatchObject({ ok: true, result: { destinationKept: { kind: 'preserved' }, markedAppliedUnverified: [] } });
+    expect(applied).toMatchObject({ ok: true, result: { destinationKept: { kind: 'preserved' }, markedAppliedUnverified: ['open-op'] } });
     expect(await status(page)).toMatchObject({ ok: true, result: { state: 'ready' } });
 
     // Runway editing works again.
@@ -206,11 +230,12 @@ test.describe('State database (VERM-175)', () => {
       const after = readOperation(db, 'open-op');
       expect(after?.steps).toEqual(before?.steps);
       expect(after?.operation.status).toBe('applied-unverified');
+      // From the boundary backup: created applying, then turned applied-unverified by the restore.
       expect(after?.events.map((e) => [e.from_status, e.to_status])).toEqual([
         [null, 'applying'],
         ['applying', 'applied-unverified'],
       ]);
-      expect(after?.events.at(-1)?.note).toMatch(/^interrupted: the outcome is not fully recorded/);
+      expect(after?.events.at(-1)?.note).not.toMatch(/^interrupted:/);
       expect((db.prepare('SELECT count(*) AS n FROM operation').get() as { n: number }).n).toBe(41);
     });
     // The damaged file is kept.

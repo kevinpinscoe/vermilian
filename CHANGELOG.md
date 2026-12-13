@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unresolved` (`original-state`, `conflict`, `unavailable`, `unobservable`), never `completed` or
   `failed`. Nothing is replayed: a repeat is a new operation, and for a non-idempotent kind
   (creation, comments, time logging) it needs acknowledgement that it may duplicate the effect.
-  Each operation kind records whether it is idempotent and how its effect is recognized. A database
+  Each operation kind records whether it is idempotent and how its effect is recognized. A
+  machine-readable `nothingSent` marks an operation the records show never sent anything. A database
   from another installation quarantines its unfinished operations. Callers can read a workspace's
   lock state and the unfinished operations, which report *unknown*, never *unlocked*, when they
   cannot be read. A fault-injection harness against the fake tracker demonstrates recovery from a

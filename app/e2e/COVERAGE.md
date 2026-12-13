@@ -352,6 +352,8 @@ until the fake harness grows fault-injection.
 | Pre-operation boundary backup fails: not started, locks released, nothing sent; final backup fails: outcome kept and reported; interval backup fails: operation continues | 🧪 Unit | `operationJournal.test.ts` |
 | Steps committed before the call and outcomes after; 4xx rejected, lost answer uncertain; boundary backups every 25 steps and every 60 s | 🧪 Unit | `operationJournal.test.ts` |
 | Start-up settles interrupted operations from their records (not started, completed, failed, applied-unverified) before the daily backup | ✅ E2E + 🧪 Unit | `state-database.spec.ts` (restoration case); `operationJournal.test.ts` |
+| Restoring a backup taken while an operation is in flight turns it applied-unverified, through the recovery path | ✅ E2E + 🧪 Unit (harness) | `state-database.spec.ts` (restoration case, a boundary backup written with the app's publication code); `operationJournal.harness.test.ts` |
+| Machine-readable "nothing sent" (`nothingSent`): true only for a failed operation with no step started; false for rejections, uncertain and restored operations | 🧪 Unit (+ harness) | `operationJournal.test.ts`, `operationJournal.harness.test.ts` |
 | Reconciliation classifications (state-verified, unresolved with each reason), never completed or failed; unobservable kinds not asked; quarantined refused | 🧪 Unit | `operationJournal.test.ts` |
 | Repeats: duplicate-risk acknowledgement for non-idempotent kinds, lock takeover, in-progress refused | 🧪 Unit | `operationJournal.test.ts` |
 | Lock and unfinished-operation state: unknown (never unlocked) with a damaged journal with and without an unfinished operation, a damaged or unreadable lock table, an unreadable file | 🧪 Unit | `operationJournal.test.ts` |

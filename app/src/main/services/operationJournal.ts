@@ -160,6 +160,27 @@ export interface JournalOperation {
   updatedAt: string;
   steps: { stepNo: number; description: string; status: StepStatus; outcome: unknown; updatedAt: string }[];
   events: { at: string; from: string | null; to: string; note: string | null }[];
+  /**
+   * True only when the records establish that this operation sent nothing to
+   * the tracker (see nothingSent()). Recovery decisions use this, never the
+   * event note.
+   */
+  nothingSent: boolean;
+}
+
+/**
+ * Whether the journal's records establish that an operation sent nothing to
+ * the tracker: it is `failed` and none of its steps was ever committed
+ * `applying`. Reliable because every step is committed `applying` before its
+ * remote call, and because only the "not started" paths (a failed
+ * pre-operation backup, abandon(), or start-up settling a `pending`
+ * operation) leave a `failed` operation with every step `planned`: a
+ * rejection is recorded on its step, and a restored `pending` or `applying`
+ * operation becomes `applied-unverified`, never `failed`. Any other status,
+ * a compacted operation or one without steps is never "nothing sent".
+ */
+export function nothingSent(status: OperationStatus, stepStatuses: readonly StepStatus[]): boolean {
+  return status === 'failed' && stepStatuses.length > 0 && stepStatuses.every((s) => s === 'planned');
 }
 
 function parse(value: string | null): unknown {
@@ -194,6 +215,7 @@ function toJournalOperation(r: { operation: OperationRow; steps: StepRow[]; even
       updatedAt: s.updated_at,
     })),
     events: r.events.map((e) => ({ at: e.at, from: e.from_status, to: e.to_status, note: e.note })),
+    nothingSent: nothingSent(o.status, r.steps.map((s) => s.status)),
   };
 }
 
