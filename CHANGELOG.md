@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Recoverable coordinated local operations** (VERM-244, ADR-0015 D13). An operation that changes
+  several local stores (the state database, the Runway database, a preferences file) records,
+  before anything changes, its affected workspaces' locks and the before- and after-image of every
+  item it may change (checksummed), then a verified Runway backup and the state boundary backup.
+  Each step leaves its own evidence (a Runway step writes a marker in the same transaction). After an
+  interruption nothing is replayed: Complete, Discard and Leave unresolved are offered only when
+  their evidence verifies, compensation touches only items still holding the operation's own values,
+  and Complete and Discard are themselves recoverable, including switching between them. The state
+  database moves to schema v2 and the Runway database to schema v3, each after a verified
+  pre-migration copy; older versions refuse both files rather than write to them.
 - **Operation journal** (VERM-176, ADR-0014 §4–§6). The one journal for consequential operations
   (membership changes, coordinated imports, configuration writes, repairs), on the state database.
   Each operation gets a unique ID; its intent (every planned step, the base state and the intended

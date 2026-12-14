@@ -93,7 +93,7 @@ test.describe('Runway snapshot export', () => {
     try {
       expect(pragma(copy, 'integrity_check')).toBe('ok');
       expect(pragma(copy, 'application_id')).toBe(RUNWAY_APPLICATION_ID);
-      expect(pragma(copy, 'user_version')).toBe(2);
+      expect(pragma(copy, 'user_version')).toBe(3);
       const count = (t: string) => (copy.prepare(`SELECT count(*) AS n FROM ${t}`).get() as { n: number }).n;
       expect(count('runway_entry')).toBe(3);
       expect(count('dismissal')).toBe(0);

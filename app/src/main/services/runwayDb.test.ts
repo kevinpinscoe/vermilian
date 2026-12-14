@@ -3,10 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { classifyHeader } from './sqliteStore';
 import {
   RUNWAY_APPLICATION_ID,
   RUNWAY_BACKUP_DIRNAME,
   RUNWAY_SCHEMA_V1,
+  RUNWAY_SCHEMA_V2,
   RUNWAY_SCHEMA_VERSION,
   RunwayDbError,
   openRunwayDb,
@@ -97,13 +99,13 @@ function expectCode(fn: () => unknown, code: string): void {
 }
 
 describe('openRunwayDb: create and open', () => {
-  it('creates a new database with schema v2 and identifying pragmas', () => {
+  it('creates a new database with schema v3 and identifying pragmas', () => {
     const db = openRunwayDb(dbPath);
-    expect(RUNWAY_SCHEMA_VERSION).toBe(2);
+    expect(RUNWAY_SCHEMA_VERSION).toBe(3);
     expect(pragma(db, 'application_id')).toBe(RUNWAY_APPLICATION_ID);
-    expect(pragma(db, 'user_version')).toBe(2);
+    expect(pragma(db, 'user_version')).toBe(3);
     expect(pragma(db, 'integrity_check')).toBe('ok');
-    expect(tableNames(db)).toEqual(['dismissal', 'runway_entry', 'runway_item']);
+    expect(tableNames(db)).toEqual(['dismissal', 'operation_step_marker', 'runway_entry', 'runway_item']);
     expect(indexNames(db)).toEqual(['runway_entry_rank_unique', 'runway_item_position']);
     db.close();
     // A fresh file has nothing to migrate, so no pre-migration copy is written.
@@ -174,7 +176,7 @@ describe('openRunwayDb: version and identity guard', () => {
   });
 });
 
-describe('openRunwayDb: v1 to v2 migration', () => {
+describe('openRunwayDb: v1 to current migration', () => {
   function fillDesk(db: DatabaseSync): void {
     insertEntry(db, 'ws-a', 'jira:DEMO-1', { rank: 1, whyNow: 'Due Friday' });
     insertEntry(db, 'ws-a', 'jira:DEMO-2', { rank: null, focus: 0, whyNow: 'Kept after unfocus' });
@@ -202,10 +204,10 @@ describe('openRunwayDb: v1 to v2 migration', () => {
     expect(before.dismissals).toHaveLength(1);
 
     const db = openRunwayDb(dbPath);
-    expect(pragma(db, 'user_version')).toBe(2);
+    expect(pragma(db, 'user_version')).toBe(3);
     expect(pragma(db, 'application_id')).toBe(RUNWAY_APPLICATION_ID);
     expect(pragma(db, 'integrity_check')).toBe('ok');
-    expect(tableNames(db)).toEqual(['dismissal', 'runway_entry', 'runway_item']);
+    expect(tableNames(db)).toEqual(['dismissal', 'operation_step_marker', 'runway_entry', 'runway_item']);
     expect(allRows(db, 'runway_entry')).toEqual(before.entries);
     expect(allRows(db, 'dismissal')).toEqual(before.dismissals);
     expect(db.prepare('SELECT count(*) AS n FROM runway_item').get()).toEqual({ n: 0 });
@@ -221,7 +223,7 @@ describe('openRunwayDb: v1 to v2 migration', () => {
     const backupDir = join(dir, RUNWAY_BACKUP_DIRNAME);
     const names = readdirSync(backupDir);
     expect(names).toHaveLength(1);
-    expect(names[0]).toMatch(/^runway-pre-v2-migration-\d{8}-\d{6}\.sqlite$/);
+    expect(names[0]).toMatch(/^runway-pre-v3-migration-\d{8}-\d{6}\.sqlite$/);
     const copy = new DatabaseSync(join(backupDir, names[0]), { readOnly: true });
     try {
       expect(pragma(copy, 'user_version')).toBe(1);
@@ -251,8 +253,8 @@ describe('openRunwayDb: v1 to v2 migration', () => {
     writeV1File(dbPath);
     openRunwayDb(dbPath, { now }).close();
     expect(readdirSync(join(dir, RUNWAY_BACKUP_DIRNAME)).sort()).toEqual([
-      'runway-pre-v2-migration-20260105-090000-2.sqlite',
-      'runway-pre-v2-migration-20260105-090000.sqlite',
+      'runway-pre-v3-migration-20260105-090000-2.sqlite',
+      'runway-pre-v3-migration-20260105-090000.sqlite',
     ]);
   });
 
@@ -273,7 +275,7 @@ describe('openRunwayDb: v1 to v2 migration', () => {
     // Once the cause is cleared the next open migrates normally.
     rmSync(blocked);
     const db = openRunwayDb(dbPath, { backupDir: blocked });
-    expect(pragma(db, 'user_version')).toBe(2);
+    expect(pragma(db, 'user_version')).toBe(3);
     db.close();
   });
 
@@ -295,11 +297,11 @@ describe('openRunwayDb: v1 to v2 migration', () => {
     expect(readdirSync(backupDir)).toEqual([]);
   });
 
-  it('opens a v2 file without migrating or copying it again', () => {
+  it('opens a migrated file without migrating or copying it again', () => {
     writeV1File(dbPath, fillDesk);
     openRunwayDb(dbPath).close();
     const db = openRunwayDb(dbPath);
-    expect(pragma(db, 'user_version')).toBe(2);
+    expect(pragma(db, 'user_version')).toBe(3);
     db.close();
     expect(readdirSync(join(dir, RUNWAY_BACKUP_DIRNAME))).toHaveLength(1);
   });
@@ -312,6 +314,65 @@ describe('openRunwayDb: v1 to v2 migration', () => {
     expectCode(() => openRunwayDb(dbPath), 'incomplete-schema');
     expect(readFileSync(dbPath).equals(bytes)).toBe(true);
     expect(existsSync(join(dir, RUNWAY_BACKUP_DIRNAME))).toBe(false);
+  });
+});
+
+describe('openRunwayDb: v2 to v3 migration (VERM-244)', () => {
+  function writeV2File(path: string): void {
+    const raw = new DatabaseSync(path);
+    raw.exec(RUNWAY_SCHEMA_V2);
+    raw.exec(`PRAGMA application_id = ${RUNWAY_APPLICATION_ID}; PRAGMA user_version = 2`);
+    insertEntry(raw, 'ws-a', 'jira:DEMO-1', { rank: 1, whyNow: 'Due Friday' });
+    insertItem(raw, 'ws-a', 'yt:DEMO-7', 1);
+    raw.close();
+  }
+
+  it('adds the step-marker table after a verified v2 copy, keeping every row', () => {
+    writeV2File(dbPath);
+    const raw = new DatabaseSync(dbPath, { readOnly: true });
+    const items = (db: DatabaseSync) => db.prepare('SELECT * FROM runway_item ORDER BY workspace_id, item_id').all();
+    const before = { entries: allRows(raw, 'runway_entry'), items: items(raw) };
+    raw.close();
+
+    const db = openRunwayDb(dbPath);
+    expect(pragma(db, 'user_version')).toBe(3);
+    expect(tableNames(db)).toEqual(['dismissal', 'operation_step_marker', 'runway_entry', 'runway_item']);
+    expect(allRows(db, 'runway_entry')).toEqual(before.entries);
+    expect(items(db)).toEqual(before.items);
+    db.close();
+
+    const names = readdirSync(join(dir, RUNWAY_BACKUP_DIRNAME));
+    expect(names).toHaveLength(1);
+    expect(names[0]).toMatch(/^runway-pre-v3-migration-\d{8}-\d{6}\.sqlite$/);
+    const copy = new DatabaseSync(join(dir, RUNWAY_BACKUP_DIRNAME, names[0]), { readOnly: true });
+    try {
+      expect(pragma(copy, 'user_version')).toBe(2);
+      expect(tableNames(copy)).toEqual(['dismissal', 'runway_entry', 'runway_item']);
+      expect(items(copy)).toEqual(before.items);
+    } finally {
+      copy.close();
+    }
+  });
+
+  it('leaves a v2 file at v2, byte for byte, when its copy cannot be written', () => {
+    writeV2File(dbPath);
+    const bytes = readFileSync(dbPath);
+    const blocked = join(dir, 'not-a-directory');
+    writeFileSync(blocked, 'x');
+    expectCode(() => openRunwayDb(dbPath, { backupDir: blocked }), 'migration-backup-failed');
+    expect(readFileSync(dbPath).equals(bytes)).toBe(true);
+  });
+
+  it('a v3 file is refused, unchanged, by a build that reads only v2 (R-a)', () => {
+    openRunwayDb(dbPath).close();
+    const bytes = readFileSync(dbPath);
+    const raw = new DatabaseSync(dbPath);
+    try {
+      expect(classifyHeader(raw, RUNWAY_APPLICATION_ID, 2)).toEqual({ kind: 'newer', version: 3 });
+    } finally {
+      raw.close();
+    }
+    expect(readFileSync(dbPath).equals(bytes)).toBe(true);
   });
 });
 

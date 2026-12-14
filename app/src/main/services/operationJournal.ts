@@ -239,6 +239,18 @@ export interface BeginInput {
   /** A repeat of an earlier operation, which Kevin started after reviewing it. */
   repeatOf?: { operationId: string; acknowledgeDuplicateRisk?: boolean };
   onProgress?: (progress: JournalProgress) => void;
+  /**
+   * Further intent rows (VERM-244: before- and after-images), written in the
+   * same transaction as the operation, its steps and its locks. A throw
+   * writes nothing.
+   */
+  withinIntent?: (db: DatabaseSync, operationId: string, at: string) => void;
+  /**
+   * Further protection taken after the intent and before the pre-operation
+   * boundary backup (VERM-244: the verified Runway backup), so that backup
+   * records it. A rejection means the operation does not start.
+   */
+  protect?: (operationId: string) => Promise<void>;
 }
 
 export interface BackupRecord {
@@ -415,11 +427,20 @@ export class OperationJournal {
         }
         writeLockRow(db, { workspace_id: workspaceId, operation_id: operationId, acquired_at: at });
       }
+      input.withinIntent?.(db, operationId, at);
     });
     this.fault('after-intent', operationId);
 
-    const handle = new OperationHandle(this, operationId, input.steps.length, input.onProgress);
-    const backup = await handle.boundary('pre-operation');
+    const handle = new OperationHandle(this, operationId, input.steps.length, input.onProgress, Boolean(spec.coordinated));
+    let protectError: string | null = null;
+    if (input.protect) {
+      try {
+        await input.protect(operationId);
+      } catch (err) {
+        protectError = (err as Error)?.message ?? String(err);
+      }
+    }
+    const backup: BackupRecord = protectError === null ? await handle.boundary('pre-operation') : { reason: 'pre-operation', ok: false, ms: 0, error: protectError };
     if (!backup.ok) {
       // Fail closed: nothing has touched the tracker. Recorded, and the locks released.
       let recorded = '';
@@ -502,9 +523,11 @@ export class OperationJournal {
             writeStepRow(db, { ...s, step_no: Number(s.step_no), status: 'uncertain', outcome: JSON.stringify({ detail: 'interrupted after the request may have been sent; its response was not recorded' }), updated_at: at });
           }
           const statuses = readOperation(db, operation_id)?.steps.map((s) => s.status) ?? [];
-          const decided = decideFromRecords(statuses);
+          const coordinated = Boolean(operationKind(op.kind)?.coordinated);
+          const decided = coordinated ? decideCoordinated(statuses) : decideFromRecords(statuses);
           if (decided === 'completed') settle('completed', 'every step was recorded as succeeded before the interruption');
-          else if (decided === 'failed') settle('failed', 'the tracker rejected a step (recorded) and no step is uncertain');
+          else if (decided === 'failed') settle('failed', coordinated ? 'no local step applied (recorded) before the interruption' : 'the tracker rejected a step (recorded) and no step is uncertain');
+          else if (coordinated) settle('applied-unverified', 'interrupted: some local steps may have applied; Complete, Discard or Leave unresolved is Kevin\'s decision');
           else settle('applied-unverified', 'interrupted: the outcome is not fully recorded; reconcile against the tracker');
         }
         if (readOperation(db, operation_id)?.operation.status === 'applied-unverified') report.needsReconciliation.push(operation_id);
@@ -529,6 +552,9 @@ export class OperationJournal {
     }
     if (!RECONCILABLE.includes(op.status)) {
       throw new JournalRefusedError('not-reconcilable', `Operation ${operationId} is ${op.status}; only an operation whose outcome is uncertain is reconciled.`, operationId);
+    }
+    if (operationKind(op.kind)?.coordinated) {
+      throw new JournalRefusedError('not-reconcilable', `Operation ${operationId} is a coordinated local operation: it is recovered by Kevin's Complete, Discard or Leave unresolved, from its own evidence.`, operationId);
     }
     const spec = operationKind(op.kind);
     let observation: Observation;
@@ -569,6 +595,10 @@ export class OperationJournal {
     return this.write(purpose, work);
   }
   /** @internal */
+  _read<T>(purpose: string, work: (db: DatabaseSync) => T): Promise<T> {
+    return this.read(purpose, work);
+  }
+  /** @internal */
   _now(): number {
     return this.store.clock().getTime();
   }
@@ -579,6 +609,18 @@ function releaseLocks(db: DatabaseSync, operationId: string): void {
 }
 
 /** The final status the recorded step outcomes establish, or null when they do not establish one. */
+/**
+ * A coordinated local operation is decided by its records only when they
+ * leave no doubt: every step succeeded, or none applied (each still planned
+ * or rejected, which for a local step means rolled back). Anything else
+ * waits for Kevin's recovery decision.
+ */
+function decideCoordinated(statuses: readonly StepStatus[]): 'completed' | 'failed' | null {
+  if (statuses.length > 0 && statuses.every((s) => s === 'succeeded')) return 'completed';
+  if (statuses.every((s) => s === 'planned' || s === 'rejected')) return 'failed';
+  return null;
+}
+
 function decideFromRecords(statuses: readonly StepStatus[]): 'completed' | 'failed' | null {
   if (statuses.some((s) => s === 'uncertain' || s === 'applying')) return null;
   if (statuses.some((s) => s === 'rejected')) return 'failed';
@@ -650,6 +692,8 @@ export class OperationHandle {
     readonly operationId: string,
     readonly stepCount: number,
     private readonly onProgress?: (p: JournalProgress) => void,
+    /** A coordinated local operation (VERM-244): a partial outcome waits for recovery. */
+    private readonly coordinated = false,
   ) {
     this.lastBoundaryAt = journal._now();
   }
@@ -772,6 +816,19 @@ export class OperationHandle {
       const statuses = r.steps.map((s) => s.status);
       if (statuses.includes('applying')) throw new Error(`Operation ${this.operationId} has a step in progress`);
       let to: OperationStatus;
+      if (this.coordinated) {
+        const decided = decideCoordinated(statuses);
+        to = decided ?? 'applied-unverified';
+        const note =
+          to === 'completed'
+            ? 'every local step applied with its evidence'
+            : to === 'failed'
+              ? 'no local step applied'
+              : 'a local step did not apply after others did; Complete, Discard or Leave unresolved is Kevin\'s decision';
+        transitionOperation(db, this.operationId, to, at, note);
+        if (to !== 'applied-unverified') releaseLocks(db, this.operationId);
+        return to;
+      }
       if (statuses.includes('uncertain')) to = 'applied-unverified';
       else if (statuses.includes('rejected')) to = 'failed';
       else if (statuses.every((s) => s === 'succeeded')) to = 'completed';

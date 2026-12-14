@@ -45,12 +45,14 @@ import {
   STATE_APPLICATION_ID,
   STATE_MIGRATIONS,
   STATE_SCHEMA_VERSION,
-  STATE_V1_TABLES,
+  JOURNAL_V1_TABLES,
+  STATE_V2_TABLES,
   UNFINISHED_STATUSES,
   createSchema,
   isNewerStateDatabase,
   quarantineForeign,
   rowChecksum,
+  stateTablesFor,
   statePaths,
   transitionOperation,
   verifyJournalChecksums,
@@ -148,7 +150,7 @@ export function verifyStateBackup(
     }
     const integrity = checkIntegrity(db, 'full');
     if (!integrity.ok) return { ok: false, problem: `integrity_check failed: ${integrity.messages.slice(0, 3).join('; ')}` };
-    const missing = missingTables(db, STATE_V1_TABLES);
+    const missing = missingTables(db, stateTablesFor(header.version));
     if (missing.length > 0) return { ok: false, problem: `missing ${missing.join(', ')}` };
     const failures = verifyJournalChecksums(db);
     if (failures.length > 0) return { ok: false, problem: `${failures.length} journal row(s) fail their checksum` };
@@ -399,7 +401,7 @@ export class StateRecovery {
       for (const name of this.opts.requiredParticipants ?? []) {
         if (!present.has(name)) blockers.push(`The ${name} check is not available, so this restore cannot be verified`);
       }
-      const known = new Set<string>([...STATE_V1_TABLES, ...participants.flatMap((p) => p.covers ?? [])]);
+      const known = new Set<string>([...STATE_V2_TABLES, ...participants.flatMap((p) => p.covers ?? [])]);
       const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[])
         .map((r) => r.name)
         .filter((t) => !known.has(t));
@@ -541,7 +543,12 @@ export class StateRecovery {
         target.exec('PRAGMA journal_mode = DELETE');
         inImmediateTransaction(target, () => {
           createSchema(target, this.opts.installationId, this.now(), this.opts.migrations, this.opts.currentVersion);
+          // An older damaged database has fewer journal tables; those it never had are not unreadable.
+          const sourceTables = new Set(
+            (source.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name),
+          );
           for (const table of JOURNAL_TABLES) {
+            if (!sourceTables.has(table) && !(JOURNAL_V1_TABLES as readonly string[]).includes(table)) continue;
             const rows = readableRows(
               source,
               table,
