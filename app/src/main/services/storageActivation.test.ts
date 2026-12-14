@@ -633,3 +633,64 @@ describe('shared project membership', () => {
     expect(parseStorageMarker(raw).ok).toBe(false);
   });
 });
+
+// ─── Machine-local computers (VERM-246, ADR-0015 D8/D12) ─────────────────────
+
+describe('machine-local storage', () => {
+  const ML_FILE = JSON.stringify({ schema: 2, mode: 'machine-local', operationId: 'op-migrate-1', changedAt: '2026-12-14T10:00:00Z' });
+  const mlState = () => parseLocalStorageState(ML_FILE).state;
+
+  function countingMarkerReads() {
+    let reads = 0;
+    const listMarkers = yt.listMarkers.bind(yt);
+    yt.listMarkers = async () => {
+      reads++;
+      return listMarkers();
+    };
+    return () => reads;
+  }
+
+  it('the schema-2 file reads as machine-local; anything else at schema 2 is corrupt', () => {
+    expect(parseLocalStorageState(ML_FILE)).toEqual({
+      state: { schema: 2, mode: 'machine-local', generation: null, changedAt: '2026-12-14T10:00:00Z', backupFile: null, operationId: 'op-migrate-1' },
+      corrupt: false,
+    });
+    expect(parseLocalStorageState(JSON.stringify({ schema: 2, mode: 'per-workspace' })).corrupt).toBe(true);
+    expect(parseLocalStorageState(JSON.stringify({ schema: 1, mode: 'machine-local' })).corrupt).toBe(true);
+  });
+
+  it('the shipped v1.9.0 parser reads the machine-local file as corrupt, so it refuses every configuration write', () => {
+    const old = shipped.parseLocalStorageState(ML_FILE);
+    expect(old.corrupt).toBe(true);
+    expect(shipped.storageWriteGuard(old.state, { status: 'none' }, old.corrupt).allowed).toBe(false);
+  });
+
+  it('every configuration write is refused without reading the marker', async () => {
+    const reads = countingMarkerReads();
+    for (const mode of ['legacy', 'per-workspace', 'machine-local'] as const) {
+      const g = await authorizeConfigWrite(mode, { state: mlState(), corrupt: false }, yt);
+      expect(g).toMatchObject({ allowed: false, reason: 'machine-local' });
+    }
+    expect(storageWriteGuard(mlState(), { status: 'error', message: 'down' }).reason).toBe('machine-local');
+    expect(reads()).toBe(0);
+  });
+
+  it('status is answered from this computer alone', async () => {
+    const reads = countingMarkerReads();
+    fldw.state = mlState();
+    const s = await storageStatus(fldw.deps());
+    expect(s.guard.reason).toBe('machine-local');
+    expect(s.local.mode).toBe('machine-local');
+    expect(reads()).toBe(0);
+  });
+
+  it('activation and the return to legacy storage refuse and change nothing', async () => {
+    fldw.state = mlState();
+    const before = JSON.stringify([...yt.articles.values()]);
+    expect(await activate(fldw)).toMatchObject({ ok: false, reason: 'machine-local' });
+    expect(await rollback(fldw)).toMatchObject({ ok: false, reason: 'machine-local' });
+    expect(fldw.state).toEqual(mlState());
+    expect(fldw.files.size).toBe(0);
+    expect(JSON.stringify([...yt.articles.values()])).toBe(before);
+  });
+});

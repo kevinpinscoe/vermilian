@@ -1012,8 +1012,8 @@ store ends at the before- or after-image with no duplicate rows.
 ### Machine-local workspace store (VERM-245)
 
 ADR-0015 D2–D4: workspace configuration moves into `vermilian-state.sqlite`, schema **v3**. Code:
-`app/src/main/services/workspaceStore.ts`. Nothing reads or writes it in the app yet: the read
-paths are VERM-246, the write paths and lock checks VERM-247, and the migration from YouTrack
+`app/src/main/services/workspaceStore.ts`. The app reads it only on a machine-local computer
+(VERM-246, below); the write paths and lock checks are VERM-247, and the migration from YouTrack
 articles comes later.
 
 - **`workspace`**: one row per workspace. `document` is the validated `WorkspaceDocument` JSON
@@ -1117,6 +1117,33 @@ automatically.
 **If the database is missing but backups exist** (for example the file was deleted), Vermilian does
 not silently create a new one: the journal stays refused until you restore a backup or confirm
 starting a new database.
+
+### Machine-local reads (VERM-246)
+
+ADR-0015 I3a. A computer is **machine-local** when `workspace-storage.json` reads
+`{"schema": 2, "mode": "machine-local", "operationId": …}` (ADR-0015 D8). Only the migration
+writes that file (not yet built), so no computer is machine-local today. On such a computer:
+
+- **Every workspace read comes from `vermilian-state.sqlite`**: the rail and workspace switcher,
+  Settings, board settings, dismissals and the master-plan pointer
+  (`app/src/main/services/machineLocalWorkspaces.ts`). No configuration article is read: not
+  `_vermilian-config`, the workspace articles, the storage marker, the Jira overlay or the
+  migration sources (D12). Tracker data and the master-plan article itself are still read from
+  the tracker.
+- **Hidden states are never listed or activated.** Only `ready` rows appear; `importing`,
+  `migrating` and `quarantined` rows do not, and a `ready` row that no longer validates is
+  reported, never used. An unreadable state database is a failed listing, never an empty one.
+- **Every configuration write is refused** ("…changing them here is not available in this build
+  yet. Nothing was saved.") until VERM-247 adds the local write paths. Per-workspace storage
+  activation, the return to legacy storage and the migration preview refuse too.
+- **Settings ▸ Workspace storage** shows "Workspaces stored on this computer". Storage status is
+  answered from this computer alone; the marker is not read.
+- **v1.9.0 and older** read the schema-2 file as damaged, which refuses every configuration write,
+  so an older build cannot write the articles behind a migrated computer's back.
+- **Testing:** e2e forces the mode with `VERMILIAN_E2E_WORKSPACE_STORAGE=machine-local` and seeds
+  workspaces with `VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES`. The fake YouTrack logs every
+  configuration-article read (`debugGetConfigArticleReads`); `e2e/machine-local-reads.spec.ts`
+  asserts the log stays empty, with a legacy-mode positive control.
 
 ## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
 

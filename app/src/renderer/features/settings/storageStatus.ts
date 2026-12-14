@@ -13,6 +13,15 @@ export interface StorageSummary {
 }
 
 export function storageSummary(v: StorageStatusView): StorageSummary {
+  if (v.mode === 'machine-local' && !v.localCorrupt) {
+    return {
+      tone: 'primary',
+      title: 'Workspaces stored on this computer',
+      text:
+        'Workspaces are read from this computer\'s state database; no configuration article is read or written. ' +
+        'Changing workspaces here is not available in this build yet.',
+    };
+  }
   if (!v.guard.allowed) {
     return { tone: 'negative', title: 'Configuration changes are not being saved', text: v.guard.message };
   }

@@ -26,8 +26,14 @@ import {
   type RollbackResult,
   type StorageGuard,
   type StorageStatusView,
+  MACHINE_LOCAL_GUARD,
+  MACHINE_LOCAL_WRITES_PENDING,
+  isDocumentStorage,
   sharedMembershipOn,
 } from '../shared/storageActivation';
+import { listLocalWorkspaces, readLocalWorkspace } from './services/machineLocalWorkspaces';
+import { inImmediateTransaction } from './services/sqliteStore';
+import { WorkspaceStore, getWorkspaceIn, insertWorkspaceDocumentIn, type WorkspaceRead, type WorkspaceState } from './services/workspaceStore';
 import { planLayoutWrites, planWorkspaceDelete } from '../shared/workspaceLayout';
 import { e2eFakeCredentialAllowed } from '../shared/e2eFakeCredentials';
 import type { ConfigSyncStatus } from '../shared/ipc';
@@ -416,7 +422,7 @@ let activeWorkspaceTrackerConnection: (cfg: AppConfig) => Promise<TrackerConnect
   error: 'The active workspace is not available yet.',
 });
 async function trackerConnection(cfg: AppConfig): Promise<TrackerConnection> {
-  if (workspaceStorageMode() === 'per-workspace') return activeWorkspaceTrackerConnection(cfg);
+  if (isDocumentStorage(workspaceStorageMode())) return activeWorkspaceTrackerConnection(cfg);
   const token = await loadYtToken(cfg);
   const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.' };
   trackerContext.observe('youtrack:legacy', ['legacy', ...connectionMaterial(yt)]);
@@ -519,6 +525,24 @@ function e2eBackupFaults(): Partial<Record<PublicationStep, () => void>> | undef
   };
 }
 
+// e2e only (VERM-246): workspaces for a machine-local computer, written into
+// the state database before any IPC is served. A JSON array of
+// { document, state? }; a workspace already stored is left as it is.
+// Compiled out of every non-e2e package.
+function e2eSeedMachineLocalWorkspaces(store: StateStore): void {
+  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E)) return;
+  const raw = process.env.VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES;
+  if (!raw) return;
+  const db = store.requireJournal('Seeding e2e workspaces');
+  const at = new Date().toISOString();
+  inImmediateTransaction(db, () => {
+    for (const seed of JSON.parse(raw) as Array<{ document: WorkspaceDocument; state?: WorkspaceState }>) {
+      if (getWorkspaceIn(db, seed.document.workspaceId)) continue;
+      insertWorkspaceDocumentIn(db, seed.document, at, { state: seed.state ?? 'ready' });
+    }
+  });
+}
+
 /** Opens the state database. Called once by initialize(), before registerIpc(). */
 export function openStateStore(): void {
   const dataDir = app.getPath('userData');
@@ -532,6 +556,7 @@ export function openStateStore(): void {
   });
   const status = stateStore.open();
   if (status.state !== 'ready') console.error(`State database ${status.state}: ${status.detail}`);
+  else e2eSeedMachineLocalWorkspaces(stateStore);
   app.on('will-quit', () => stateStore?.close());
 }
 
@@ -875,6 +900,8 @@ export function registerIpc(): void {
   // Null when YouTrack is not configured or unreachable: the Jira section then
   // starts empty rather than blocking Settings, which must always open.
   ipcMain.handle(IPC.getJiraProfile, async (): Promise<JiraProfile | null> => {
+    // The legacy Jira profile is a configuration article: never read on a machine-local computer (VERM-246).
+    if (workspaceStorageMode() === 'machine-local') return null;
     try {
       const cfg = await readConfig();
       const token = await loadYtToken(cfg);
@@ -888,6 +915,7 @@ export function registerIpc(): void {
   ipcMain.handle(
     IPC.saveJiraProfile,
     async (_e, input: Partial<JiraProfile>): Promise<SaveJiraProfileResult> => {
+      if (workspaceStorageMode() === 'machine-local') return { ok: false, message: MACHINE_LOCAL_WRITES_PENDING };
       try {
         const cfg = await readConfig();
         const token = await loadYtToken(cfg);
@@ -952,7 +980,7 @@ export function registerIpc(): void {
     let token: string | null = null;
     try {
       const cfg = await readConfig();
-      if (workspaceStorageMode() === 'per-workspace') {
+      if (isDocumentStorage(workspaceStorageMode())) {
         // The active Jira workspace's own connection and credential
         // reference, with no fallback to the Settings Jira token (VERM-53).
         const doc = await perWorkspaceDocument((await activeWorkspaceContext()).workspaceId);
@@ -991,7 +1019,7 @@ export function registerIpc(): void {
     // Settings connection.
     async connection(workspaceId) {
       const cfg = await readConfig();
-      const yt = workspaceStorageMode() === 'per-workspace'
+      const yt = isDocumentStorage(workspaceStorageMode())
         ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
         : await trackerConnection(cfg);
       if (!yt.ok) return { ok: false, error: yt.error };
@@ -1086,9 +1114,8 @@ export function registerIpc(): void {
     listingOk: boolean;
   }> {
     const cfg = await readConfig();
-    if (workspaceStorageMode() === 'per-workspace') {
-      const client = await workspaceArticleClient();
-      const listed = client ? await workspaceArticles.listWorkspaceArticles(client) : null;
+    if (isDocumentStorage(workspaceStorageMode())) {
+      const listed = await workspaceListing();
       const docs = listed?.ok
         ? listed.workspaces.flatMap((e) => (e.status === 'ok' ? [e.document] : []))
         : [];
@@ -1130,7 +1157,7 @@ export function registerIpc(): void {
   // A workspace's stand-up inputs — its backend and folders — from whichever
   // store the activation gate selects; null when it does not exist (VERM-48).
   async function standupWorkspace(workspaceId: string): Promise<StandupWorkspace | null> {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       const doc = await perWorkspaceDocument(workspaceId);
       return doc ? { id: doc.workspaceId, backend: backendContextOf(doc), folders: doc.folders, youtrackProjects: doc.youtrackProjects } : null;
     }
@@ -1157,8 +1184,7 @@ export function registerIpc(): void {
   // One per-workspace document by ID, or null.
   async function perWorkspaceDocument(workspaceId: string): Promise<WorkspaceDocument | null> {
     if (!workspaceId) return null;
-    const client = await workspaceArticleClient();
-    const listed = client ? await workspaceArticles.listWorkspaceArticles(client) : null;
+    const listed = await workspaceListing();
     if (!listed?.ok) return null;
     const entry = listed.workspaces.find((e) => e.workspaceId === workspaceId);
     return entry?.status === 'ok' ? entry.document : null;
@@ -1228,10 +1254,9 @@ export function registerIpc(): void {
   }
 
   ipcMain.handle(IPC.getWorkspaceConfig, async (): Promise<VermilianConfig | null> => {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       // Read-only view of the per-workspace articles in the rail's shape.
-      const client = await workspaceArticleClient();
-      const listed = client ? await workspaceArticles.listWorkspaceArticles(client) : null;
+      const listed = await workspaceListing();
       if (!listed?.ok) return null;
       const docs = listed.workspaces.flatMap((e) => (e.status === 'ok' ? [e.document] : []));
       if (docs.length === 0) return null;
@@ -1277,7 +1302,7 @@ export function registerIpc(): void {
   ipcMain.handle(
     IPC.saveWorkspaceConfig,
     async (_e, config: VermilianConfig, base: VermilianConfig | null): Promise<{ ok: boolean; error?: string }> => {
-      if (workspaceStorageMode() === 'per-workspace') {
+      if (isDocumentStorage(workspaceStorageMode())) {
         // One merge-and-verify update per changed workspace article (VERM-53),
         // from the layout the edit was made from (VERM-151).
         const r = await savePerWorkspaceLayout(config, base);
@@ -1328,7 +1353,7 @@ export function registerIpc(): void {
   ipcMain.handle(
     IPC.deleteWorkspace,
     async (_e, workspaceId: unknown, destinationId: unknown): Promise<{ ok: boolean; error?: string }> => {
-      if (workspaceStorageMode() !== 'per-workspace') {
+      if (!isDocumentStorage(workspaceStorageMode())) {
         return { ok: false, error: 'Workspaces are deleted this way only under per-workspace storage.' };
       }
       if (typeof workspaceId !== 'string' || workspaceId === '' || (destinationId !== null && typeof destinationId !== 'string')) {
@@ -1341,7 +1366,7 @@ export function registerIpc(): void {
   ipcMain.handle(
     IPC.forceResyncWorkspaceConfig,
     async (): Promise<{ ok: boolean; error?: string }> => {
-      if (workspaceStorageMode() === 'per-workspace') {
+      if (isDocumentStorage(workspaceStorageMode())) {
         // Per-workspace articles are read fresh on every request; there is no
         // cached layout to discard, and _vermilian-config is not used (VERM-53).
         for (const win of BrowserWindow.getAllWindows()) {
@@ -1692,6 +1717,8 @@ export function registerIpc(): void {
       ipcMain.handle('e2e:renameField', (_e, field: string, newName: string | null) => fakeYouTrackForE2E.renameFakeFieldForTests(field, newName));
       ipcMain.handle('e2e:affectedHostDecoy', (_e, value: string | null) => fakeYouTrackForE2E.setAffectedHostDecoyForTests(value));
       ipcMain.handle('e2e:getRequiredTokenReads', () => fakeYouTrackForE2E.requiredTokenReadsForTests());
+      // VERM-246: configuration-article reads that reached the fake YouTrack.
+      ipcMain.handle('e2e:getConfigArticleReads', () => fakeYouTrackForE2E.configArticleReadsForTests());
       ipcMain.handle('e2e:getContowerCalls', () => contowerCalls);
       // VERM-204: how many ticket writes reached the fake YouTrack.
       ipcMain.handle('e2e:getIssueWrites', () => fakeYouTrackForE2E.issueWritesForTests());
@@ -1754,20 +1781,34 @@ export function registerIpc(): void {
     return cfg.youtrackUrl && token ? youtrackWorkspaceArticleClient(cfg.youtrackUrl, token) : null;
   }
 
-  ipcMain.handle(IPC.listWorkspaceArticles, async (): Promise<ListWorkspaceArticlesResult> => {
+  // Every workspace listing read (VERM-246): on a machine-local computer the
+  // state database, and never an article; otherwise the per-workspace articles.
+  function localWorkspaceList(): (() => Promise<WorkspaceRead[]>) | null {
+    const store = stateStore;
+    return store ? () => new WorkspaceStore(store).list() : null;
+  }
+
+  async function workspaceListing(): Promise<ListWorkspaceArticlesResult> {
+    if (workspaceStorageMode() === 'machine-local') return listLocalWorkspaces(localWorkspaceList());
     const client = await workspaceArticleClient();
     return client ? workspaceArticles.listWorkspaceArticles(client) : NOT_CONFIGURED_WS;
-  });
+  }
+
+  async function workspaceEntry(workspaceId: string): Promise<ReadWorkspaceArticleResult> {
+    if (workspaceStorageMode() === 'machine-local') return readLocalWorkspace(localWorkspaceList(), workspaceId);
+    const client = await workspaceArticleClient();
+    return client ? workspaceArticles.readWorkspaceArticle(client, workspaceId) : NOT_CONFIGURED_WS;
+  }
+
+  ipcMain.handle(IPC.listWorkspaceArticles, (): Promise<ListWorkspaceArticlesResult> => workspaceListing());
 
   ipcMain.handle(
     IPC.readWorkspaceArticle,
     async (_e, workspaceId: unknown): Promise<ReadWorkspaceArticleResult> => {
-      const client = await workspaceArticleClient();
-      if (!client) return NOT_CONFIGURED_WS;
       if (typeof workspaceId !== 'string') {
         return { ok: false, reason: 'not-found', message: 'No workspace ID was given.' };
       }
-      return workspaceArticles.readWorkspaceArticle(client, workspaceId);
+      return workspaceEntry(workspaceId);
     },
   );
 
@@ -1859,9 +1900,7 @@ export function registerIpc(): void {
     if (given && given.workspaceId === workspaceId) {
       doc = given;
     } else {
-      const client = await workspaceArticleClient();
-      if (!client) return fail(NOT_CONFIGURED_WS.message);
-      const read = await workspaceArticles.readWorkspaceArticle(client, workspaceId);
+      const read = await workspaceEntry(workspaceId);
       if (!read.ok) return fail(read.message);
       if (read.entry.status !== 'ok') return fail(read.entry.message);
       doc = read.entry.document;
@@ -2163,6 +2202,7 @@ export function registerIpc(): void {
   }
 
   ipcMain.handle(IPC.planWorkspaceMigration, async (_e, options: unknown): Promise<WorkspaceMigrationResult> => {
+    if (workspaceStorageMode() === 'machine-local') return { ok: false, reason: 'not-configured', message: 'Workspaces on this computer are already stored on this computer; there is nothing to plan.' };
     const cfg = await readConfig();
     const token = await loadYtToken(cfg);
     if (!cfg.youtrackUrl || !token) return NOT_CONFIGURED_WS;
@@ -2214,6 +2254,14 @@ export function registerIpc(): void {
 
   ipcMain.handle(IPC.getStorageStatus, async (): Promise<StorageStatusView> => {
     const local = readLocalStorageState();
+    // Machine-local: answered from this computer alone; the marker is never read (VERM-246).
+    if (!local.corrupt && local.state.mode === 'machine-local') {
+      return {
+        mode: 'machine-local', generation: null, localCorrupt: false, backupFile: null,
+        marker: 'none', markerGeneration: null, activatedAt: null,
+        guard: MACHINE_LOCAL_GUARD, legacyChangedSinceActivation: null, sharedMembership: false,
+      };
+    }
     const client = await storageClient();
     const status = client
       ? await storageStatus({ client, local: { read: async () => local, write: writeLocalStorageState } })
@@ -2434,7 +2482,7 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.getCredentialRefStatus, async (_e, ref: unknown): Promise<CredentialRefStatusResult> => {
     if (!isCredentialRef(ref)) return { ok: false, message: 'That is not a valid credential reference.' };
     try {
-      const workspaceId = workspaceStorageMode() === 'per-workspace' ? (await activeWorkspaceContext()).workspaceId : '';
+      const workspaceId = isDocumentStorage(workspaceStorageMode()) ? (await activeWorkspaceContext()).workspaceId : '';
       return { ok: true, status: await credentialRefStatus(ref, await readConfig(), credentialSourceIO, workspaceId) };
     } catch {
       return { ok: false, message: 'The credential configuration could not be read.' };
@@ -2470,7 +2518,7 @@ export function registerIpc(): void {
         settings: true,
       };
     }
-    if (scope !== 'workspace' || workspaceStorageMode() !== 'per-workspace') return null;
+    if (scope !== 'workspace' || !isDocumentStorage(workspaceStorageMode())) return null;
     const doc = await perWorkspaceDocument((await activeWorkspaceContext()).workspaceId);
     if (!doc) return null;
     const refs = [doc.backend.credentialRef, aiCredentialRefOf('per-workspace', doc)]
@@ -2648,8 +2696,7 @@ export function registerIpc(): void {
     const binding = stored?.credentials[credentialRef];
     let otherUsers: number | null = 0;
     if (!target.settings) {
-      const client = await workspaceArticleClient();
-      const listed = client ? await workspaceArticles.listWorkspaceArticles(client) : null;
+      const listed = await workspaceListing();
       const cfg = await readConfig();
       otherUsers = listed?.ok
         ? listed.workspaces.flatMap((e) => (e.status === 'ok' ? [e.document] : [])).filter((d) =>
@@ -2775,7 +2822,7 @@ export function registerIpc(): void {
   // ─── Board configuration ────────────────────────────────────────────────────
 
   ipcMain.handle(IPC.getBoardConfig, async (_e, projectId: string, workspaceId?: unknown): Promise<BoardConfig> => {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       // The workspace's own board settings (VERM-53): the one the board shows
       // when the renderer names it (VERM-134), else the active one.
       const wsId = typeof workspaceId === 'string' && workspaceId ? workspaceId : (await activeWorkspaceContext()).workspaceId;
@@ -2792,7 +2839,7 @@ export function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.saveBoardConfig, async (_e, config: BoardConfig, base: BoardConfig, workspaceId?: unknown): Promise<{ ok: boolean; error?: string }> => {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       const r = await editActiveWorkspace((doc) => {
         if (!workspaceProjectIds(doc).includes(config.boardId)) {
           return `Project ${config.boardId} is not in the active workspace; its board settings were not saved.`;
@@ -2822,7 +2869,7 @@ export function registerIpc(): void {
   // to function offline.
 
   ipcMain.handle(IPC.getDismissals, async (): Promise<Dismissals> => {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       const doc = await perWorkspaceDocument((await activeWorkspaceContext()).workspaceId);
       return doc?.dismissals ?? {};
     }
@@ -2922,7 +2969,7 @@ export function registerIpc(): void {
   // (rules in services/contowerClient.ts, unit-tested there). Only these two
   // handlers reach it; no Runway, sort or import handler does (VERM-106).
   async function contowerWorkspace(workspaceId: string): Promise<ContowerWorkspaceTarget> {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       const doc = await perWorkspaceDocument(workspaceId);
       if (!doc) return null;
       return doc.backend.kind === 'jira'
@@ -2990,10 +3037,10 @@ export function registerIpc(): void {
     }
     const cfg = await readConfig();
     const yt =
-      workspaceStorageMode() === 'per-workspace'
+      isDocumentStorage(workspaceStorageMode())
         ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
         : await trackerConnection(cfg);
-    if (workspaceStorageMode() === 'per-workspace') trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)]);
+    if (isDocumentStorage(workspaceStorageMode())) trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)]);
     if (!yt.ok) return { ok: false, code: 'credential', error: yt.error };
     return { ok: true, reader: youtrackRunwayReader(youtrackTracker(yt.url, yt.token)), serverKey: youtrackServerKey(yt.url) };
   }
@@ -3028,7 +3075,7 @@ export function registerIpc(): void {
       if (runwayWorkspaceTracker(workspace) !== 'youtrack') return { ok: false, error: 'Not a YouTrack workspace.' };
       const cfg = await readConfig();
       const yt =
-        workspaceStorageMode() === 'per-workspace'
+        isDocumentStorage(workspaceStorageMode())
           ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
           : await trackerConnection(cfg);
       if (!yt.ok) return { ok: false, error: yt.error };
@@ -3069,7 +3116,7 @@ export function registerIpc(): void {
   // URL, '' when it has none for that tracker. Shared by the add by reference
   // and the import match, so both check links against the same host.
   async function runwayTrackerBaseUrl(workspaceId: string, tracker: TrackerKind): Promise<string> {
-    if (tracker === 'jira' || workspaceStorageMode() === 'per-workspace') {
+    if (tracker === 'jira' || isDocumentStorage(workspaceStorageMode())) {
       const backend = (await perWorkspaceDocument(workspaceId))?.backend;
       if (backend?.kind === 'jira') return tracker === 'jira' ? backend.siteUrl : '';
       if (backend?.kind === 'youtrack') return tracker === 'youtrack' ? backend.serverUrl : '';
@@ -3096,7 +3143,7 @@ export function registerIpc(): void {
   // Under legacy storage every workspace uses the one configured YouTrack.
   const LEGACY_YOUTRACK_CREDENTIAL_REF = 'legacy-youtrack-token';
   async function applyConnectionKey(workspaceId: string): Promise<string | null> {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       const doc = await perWorkspaceDocument(workspaceId);
       return doc ? trackerConnectionKey(doc.backend) : null;
     }
@@ -3109,7 +3156,7 @@ export function registerIpc(): void {
   // reader all come from that reading, so a result read on one site cannot be
   // labelled as another's. Same connection rules as runwayReader.
   async function runwayImportConnection(workspaceId: string, tracker: TrackerKind): Promise<RunwayImportConnection | null> {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       const doc = await perWorkspaceDocument(workspaceId);
       if (!doc) return null;
       const b = doc.backend;
@@ -3212,14 +3259,19 @@ export function registerIpc(): void {
   });
   const applyWorkspaces: ApplyWorkspaceStore = {
     async list() {
-      return workspaceStorageMode() === 'per-workspace' ? perWorkspaceApply.list() : legacyApply.list();
+      if (workspaceStorageMode() === 'machine-local') {
+        const listed = await workspaceListing();
+        if (!listed.ok) throw new Error(listed.message);
+        return listed.workspaces.flatMap((e) => (e.status === 'ok' ? [{ id: e.document.workspaceId, name: e.document.name }] : []));
+      }
+      return isDocumentStorage(workspaceStorageMode()) ? perWorkspaceApply.list() : legacyApply.list();
     },
     async create(name, connectionWorkspaceId, expectedKey) {
-      if (workspaceStorageMode() === 'per-workspace') return perWorkspaceApply.create(name, connectionWorkspaceId, expectedKey);
+      if (isDocumentStorage(workspaceStorageMode())) return perWorkspaceApply.create(name, connectionWorkspaceId, expectedKey);
       return legacyApply.create(name, connectionWorkspaceId, expectedKey);
     },
     async remove(workspaceId, articleIds) {
-      if (workspaceStorageMode() === 'per-workspace') return perWorkspaceApply.remove(workspaceId, articleIds);
+      if (isDocumentStorage(workspaceStorageMode())) return perWorkspaceApply.remove(workspaceId, articleIds);
       return legacyApply.remove(workspaceId, articleIds);
     },
   };
@@ -3394,7 +3446,7 @@ export function registerIpc(): void {
   );
 
   ipcMain.handle(IPC.saveDismissal, async (_e, entry: NotThisWeekDismissal): Promise<void> => {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       const r = await editActiveWorkspace((doc) =>
         entry.workspace === doc.workspaceId
           ? { ...doc, dismissals: { ...doc.dismissals, [dismissalKey(entry.workspace, entry.issueId)]: entry } }
@@ -3413,7 +3465,7 @@ export function registerIpc(): void {
   });
 
   ipcMain.handle(IPC.resetBoardConfig, async (_e, projectId: string, workspaceId?: unknown): Promise<void> => {
-    if (workspaceStorageMode() === 'per-workspace') {
+    if (isDocumentStorage(workspaceStorageMode())) {
       const r = await editActiveWorkspace((doc) => {
         const boards = { ...doc.boards };
         delete boards[projectId];
@@ -3438,6 +3490,8 @@ export function registerIpc(): void {
   // event to any open renderer windows.
   void (async () => {
     try {
+      // A machine-local computer reads no configuration article (ADR-0015 D12).
+      if (workspaceStorageMode() === 'machine-local') return;
       const cfg = await readConfig();
       const token = await loadYtToken(cfg);
       if (!cfg.youtrackUrl || !token) return;

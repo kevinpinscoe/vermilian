@@ -181,7 +181,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   const activeContext = useActiveWorkspace();
   // The same condition that routes the main area to the Jira board/desk.
   const isJiraWorkspace =
-    activeContext.data?.backend?.kind === 'jira' && activeContext.data.storage === 'per-workspace';
+    activeContext.data?.backend?.kind === 'jira' && activeContext.data.storage !== 'legacy';
   // The active Jira workspace's chosen project keys, in folder order (VERM-33).
   const activeJiraProjectKeys =
     workspaceConfig.data?.workspaces
@@ -234,7 +234,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   const openJiraIssueKey =
     selectedJiraIssue &&
     activeContext.data?.backend?.kind === 'jira' &&
-    activeContext.data.storage === 'per-workspace' &&
+    activeContext.data.storage !== 'legacy' &&
     activeContext.data.workspaceId === selectedJiraIssue.workspaceId &&
     // An issue on one of the chosen boards can come from any project; the
     // main process checks its board membership when the panel reads it.
@@ -686,7 +686,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
                 }
               }}
             />
-          ) : activeContext.data?.backend?.kind === 'jira' && activeContext.data.storage === 'per-workspace' && priorityDeskActive ? (
+          ) : activeContext.data?.backend?.kind === 'jira' && activeContext.data.storage !== 'legacy' && priorityDeskActive ? (
             // The Jira Priority Desk (VERM-38): ranks from the local Runway store.
             <JiraPriorityDesk
               workspaceId={activeContext.data.workspaceId}
@@ -696,7 +696,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
               onSelectIssue={(issueKey) => setSelectedJiraIssue({ workspaceId: activeContext.data!.workspaceId, issueKey })}
               onOpenSettings={onOpenSettings}
             />
-          ) : activeContext.data?.backend?.kind === 'jira' && activeContext.data.storage === 'per-workspace' ? (
+          ) : activeContext.data?.backend?.kind === 'jira' && activeContext.data.storage !== 'legacy' ? (
             <JiraWorkspaceBoard
               workspaceId={activeContext.data.workspaceId}
               workspaceName={activeContext.data.workspaceName}
