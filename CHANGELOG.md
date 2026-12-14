@@ -195,6 +195,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Durable commits on macOS** (VERM-265). On macOS `fsync()` does not flush the drive's write
+  cache, and SQLite asks for `F_FULLFSYNC` only when `fullfsync` is on, which it is not by default.
+  So, on a Mac, `synchronous=FULL` did not make a commit to the state database (operation journal
+  intent, workspace locks) or the Runway database durable against power loss. Every writable
+  connection to either database now sets `synchronous=FULL`, `fullfsync=ON` and
+  `checkpoint_fullfsync=ON` on macOS, before anything is written (creation and migration included),
+  and reads them back; if they cannot be established the database is refused (the state database
+  reports `durability-settings`, the Runway database a `durability-settings` error) rather than
+  written without durable commits. Linux and Windows are unchanged. Cost on an Apple SSD: a journal
+  step commit went from about 0.4 ms to about 10 ms (median); boundary backups are unchanged.
 - **Import from Markdown… is easy to find in every Runway state** (VERM-242). It was always in
   the Runway header, but as plain text beside Refresh and Clear Runway…, so it was easy to miss.
   It is now a bordered button, first among the header actions, and an empty Runway, or one whose

@@ -34,6 +34,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, s
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { writeFileAtomicSync } from './stateFiles';
+import { applyDurabilitySettings, DurabilitySettingsError, verifyDurabilitySettings } from './sqliteDurability';
 import {
   checkIntegrity,
   classifyHeader,
@@ -583,7 +584,9 @@ export type StateUnavailableCause =
   | 'missing-after-initialization'
   | 'initialization-unknown'
   | 'installation-id'
-  | 'migration-backup-failed';
+  | 'migration-backup-failed'
+  // macOS: durable commits (fullfsync) could not be established (VERM-265).
+  | 'durability-settings';
 
 export type StateOpenResult =
   | {
@@ -623,6 +626,10 @@ export interface OpenStateDbOptions {
    * path. Supplied by stateBackup.ts; a failure leaves the file unmigrated.
    */
   preMigrationBackup?: (db: DatabaseSync, fromVersion: number) => string;
+  /** Selects the durability settings (VERM-265); default process.platform. */
+  platform?: NodeJS.Platform;
+  /** Establishes the durability settings on a writable connection. Replaceable for tests only. */
+  durability?: (db: DatabaseSync) => void;
 }
 
 export function statePaths(dataDir: string) {
@@ -634,11 +641,16 @@ export function statePaths(dataDir: string) {
   };
 }
 
-/** Applies the durability settings every connection to the live database uses. */
-export function applyConnectionSettings(db: DatabaseSync): void {
+/**
+ * Applies the durability settings every connection to the live database uses.
+ * On macOS, fullfsync and checkpoint_fullfsync are set at open by
+ * applyDurabilitySettings (sqliteDurability.ts) and verified again here.
+ */
+export function applyConnectionSettings(db: DatabaseSync, platform: NodeJS.Platform = process.platform): void {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = FULL');
   db.exec('PRAGMA foreign_keys = ON');
+  verifyDurabilitySettings(db, platform);
 }
 
 class Damaged extends Error {
@@ -652,7 +664,7 @@ class Damaged extends Error {
 
 class Unavailable extends Error {
   constructor(
-    readonly cause: 'newer-schema' | 'migration-backup-failed',
+    readonly cause: 'newer-schema' | 'migration-backup-failed' | 'durability-settings',
     message: string,
   ) {
     super(message);
@@ -789,6 +801,8 @@ export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): 
   const now = options.now ?? (() => new Date());
   const currentVersion = options.currentVersion ?? STATE_SCHEMA_VERSION;
   const migrations = options.migrations ?? STATE_MIGRATIONS;
+  const platform = options.platform ?? process.platform;
+  const durability = options.durability ?? ((d: DatabaseSync) => applyDurabilitySettings(d, platform));
   const paths = statePaths(dataDir);
 
   let installationId: string;
@@ -879,6 +893,14 @@ export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): 
   try {
     db = new DatabaseSync(paths.db);
     let header = inspect(db, currentVersion);
+    // After the read-only header check (so a damaged file is still classified
+    // and preserved) and before anything is written, migration and creation
+    // included (VERM-265).
+    try {
+      durability(db);
+    } catch (err) {
+      throw new Unavailable('durability-settings', `The state database was not opened: ${(err as Error).message}`);
+    }
     let migratedFrom: { version: number; backupPath: string } | undefined;
     if (header.kind === 'older') {
       let backupPath: string;
@@ -909,7 +931,12 @@ export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): 
       });
       header = { kind: 'current', version: currentVersion };
     }
-    applyConnectionSettings(db);
+    try {
+      applyConnectionSettings(db, platform);
+    } catch (err) {
+      if (!(err instanceof DurabilitySettingsError)) throw err;
+      throw new Unavailable('durability-settings', `The state database was not opened: ${err.message}`);
+    }
     const foreignInstallation = quarantineForeign(db, installationId, now);
     if (!initialized) recordInitialized(paths.initialized, installationId, now());
     const result: StateOpenResult = { kind: 'ready', db, installationId, created: !existed };

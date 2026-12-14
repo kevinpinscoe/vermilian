@@ -11,5 +11,9 @@ export default defineConfig({
     // harness-tests/ checks the e2e harness's own rules; it is outside e2e/ so Playwright never collects it.
     include: ['src/**/*.test.ts', 'harness-tests/**/*.test.ts', 'scripts/**/*.test.ts'],
     exclude: ['node_modules/**', 'out/**', 'e2e/**'],
+    // On macOS every commit to the state and Runway databases is flushed with
+    // F_FULLFSYNC (VERM-265), so commit-heavy tests take several seconds on a
+    // real disk. The default 5 s stays everywhere else.
+    ...(process.platform === 'darwin' ? { testTimeout: 30_000 } : {}),
   },
 });

@@ -42,6 +42,7 @@
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseIssueId, type NamespacedIssueId } from '../../shared/tracker';
+import { applyDurabilitySettings } from './sqliteDurability';
 import {
   classifyHeader,
   inImmediateTransaction,
@@ -161,7 +162,8 @@ export type RunwayDbErrorCode =
   | 'foreign-database' // SQLite, but not a Vermilian Runway database
   | 'newer-schema' // written by a newer Vermilian; refuse rather than guess
   | 'incomplete-schema' // Vermilian's application_id but no schema version, or missing tables
-  | 'migration-backup-failed'; // the pre-migration copy failed; the file keeps its older version
+  | 'migration-backup-failed' // the pre-migration copy failed; the file keeps its older version
+  | 'durability-settings'; // macOS: durable commits (fullfsync) could not be established (VERM-265)
 
 export class RunwayDbError extends Error {
   constructor(
@@ -265,6 +267,10 @@ export interface OpenRunwayDbOptions {
   now?: () => Date;
   /** Verifies the copy (of a file at `version`) before migrating. Replaceable for tests only. */
   verifyBackup?: (copyPath: string, live: DatabaseSync, version: number) => void;
+  /** Selects the durability settings (VERM-265); default process.platform. */
+  platform?: NodeJS.Platform;
+  /** Establishes the durability settings on the writable connection. Replaceable for tests only. */
+  durability?: (db: DatabaseSync) => void;
 }
 
 /**
@@ -281,10 +287,20 @@ export function openRunwayDb(path: string, options: OpenRunwayDbOptions = {}): D
     backupDir: options.backupDir ?? join(dirname(path), RUNWAY_BACKUP_DIRNAME),
     now: options.now ?? (() => new Date()),
     verifyBackup: options.verifyBackup ?? verifyPreMigrationCopy,
+    platform: options.platform ?? process.platform,
+    durability: options.durability ?? ((d: DatabaseSync) => applyDurabilitySettings(d, options.platform ?? process.platform)),
   };
   const db = new DatabaseSync(path);
   try {
     const state = checkHeader(db, path);
+    // After the read-only header check (so a foreign or damaged file is still
+    // refused as before) and before anything is written, the pre-migration
+    // copy, migration and creation included (VERM-265).
+    try {
+      opts.durability(db);
+    } catch (err) {
+      throw new RunwayDbError('durability-settings', `The Runway database was not opened: ${(err as Error).message}`);
+    }
     // VACUUM INTO cannot run inside a transaction, so the copy is taken
     // first. Each migration only adds a table, so a Desk write landing
     // between the copy and the lock loses nothing.
