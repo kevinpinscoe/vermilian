@@ -13,7 +13,7 @@ import {
   STATE_DB_FILENAME,
   STATE_SCHEMA_VERSION,
   STATE_V1_TABLES,
-  STATE_V2_TABLES,
+  STATE_V3_TABLES,
   openStateDb,
   readOperation,
   rowChecksum,
@@ -224,7 +224,7 @@ describe('refused untouched', () => {
   });
 });
 
-describe('migration (v1 to v2, VERM-244)', () => {
+describe('migration (v1 to v2, VERM-244; v2 to v3, VERM-245)', () => {
   it('takes the pre-migration backup first, then migrates under BEGIN IMMEDIATE', () => {
     populated(3, 1);
     const calls: number[] = [];
@@ -237,16 +237,34 @@ describe('migration (v1 to v2, VERM-244)', () => {
     });
     expect(calls).toEqual([1]);
     expect(r.migratedFrom).toEqual({ version: 1, backupPath: '/backups/pre' });
-    expect(pragmaInt(r.db, 'user_version')).toBe(2);
-    expect(missingTables(r.db, STATE_V2_TABLES)).toEqual([]);
+    expect(pragmaInt(r.db, 'user_version')).toBe(STATE_SCHEMA_VERSION);
+    expect(missingTables(r.db, STATE_V3_TABLES)).toEqual([]);
     expect(r.db.prepare('SELECT count(*) AS n FROM operation').get()).toEqual({ n: 3 });
     expect(verifyJournalChecksums(r.db)).toEqual([]);
   });
 
-  it('a new database is created at v2 with every table', () => {
+  it('a v2 database migrates to v3 after its pre-migration backup, keeping its journal', () => {
+    populated(3, 2);
+    const calls: number[] = [];
+    const r = ready({
+      preMigrationBackup: (db, from) => {
+        calls.push(from);
+        expect(missingTables(db, ['workspace'])).toEqual(['workspace']); // before the migration
+        return '/backups/pre-v3';
+      },
+    });
+    expect(calls).toEqual([2]);
+    expect(r.migratedFrom).toEqual({ version: 2, backupPath: '/backups/pre-v3' });
+    expect(pragmaInt(r.db, 'user_version')).toBe(3);
+    expect(missingTables(r.db, STATE_V3_TABLES)).toEqual([]);
+    expect(r.db.prepare('SELECT count(*) AS n FROM operation').get()).toEqual({ n: 3 });
+    expect(verifyJournalChecksums(r.db)).toEqual([]);
+  });
+
+  it('a new database is created at the current version with every table', () => {
     const r = ready();
-    expect(pragmaInt(r.db, 'user_version')).toBe(2);
-    expect(missingTables(r.db, STATE_V2_TABLES)).toEqual([]);
+    expect(pragmaInt(r.db, 'user_version')).toBe(STATE_SCHEMA_VERSION);
+    expect(missingTables(r.db, STATE_V3_TABLES)).toEqual([]);
   });
 
   it('a v2 database missing a coordination table is damaged, not migrated', () => {

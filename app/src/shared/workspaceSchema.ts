@@ -270,6 +270,32 @@ function secretError(path: string, kind: string): WorkspaceValidationError {
 }
 
 /**
+ * A copy of `value` with every secret-shaped string, credential-named value
+ * and secret-shaped key replaced by "[redacted]": what may be kept of a
+ * document that failed validation (VERM-245's quarantine).
+ */
+export function redactSecretShapedValues(value: unknown): unknown {
+  const walk = (v: unknown, parentKey: string | null): unknown => {
+    if (typeof v === 'string') {
+      if (secretKind(v) || (parentKey !== null && v !== '' && isSecretKeyName(parentKey))) return '[redacted]';
+      return v;
+    }
+    if (Array.isArray(v)) return v.map((item) => walk(item, parentKey));
+    if (isPlainObject(v)) {
+      const out: Record<string, unknown> = {};
+      let n = 0;
+      for (const [k, child] of Object.entries(v)) {
+        if (secretKind(k)) out[`[redacted key ${++n}]`] = walk(child, null);
+        else out[k] = walk(child, k);
+      }
+      return out;
+    }
+    return v;
+  };
+  return walk(value, null);
+}
+
+/**
  * Every string anywhere in `value` (object keys included) that looks like a
  * secret, by path. A secret-shaped key is redacted from the path itself.
  */

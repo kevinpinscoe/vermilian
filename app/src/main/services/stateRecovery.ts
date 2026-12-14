@@ -46,7 +46,8 @@ import {
   STATE_MIGRATIONS,
   STATE_SCHEMA_VERSION,
   JOURNAL_V1_TABLES,
-  STATE_V2_TABLES,
+  STATE_V3_TABLES,
+  WORKSPACE_TABLES,
   UNFINISHED_STATUSES,
   createSchema,
   isNewerStateDatabase,
@@ -57,6 +58,7 @@ import {
   transitionOperation,
   verifyJournalChecksums,
   type JournalTable,
+  type WorkspaceTable,
   type OperationRow,
   type OperationStatus,
   type StateMigration,
@@ -293,7 +295,9 @@ export interface SalvageResult {
   unreadableTables: JournalTable[];
   /** Operations that steps, events or locks refer to, whose own record was not salvaged. */
   missingOperations: string[];
-  /** True only when every journal record was salvaged. */
+  /** Workspace configuration rows (v3): copied as they are, each still checked by the schema. */
+  workspaceRows: { salvaged: Record<WorkspaceTable, number>; rejected: Record<WorkspaceTable, number>; unreadableTables: WorkspaceTable[] };
+  /** True only when every journal record and every workspace row was salvaged. */
   complete: boolean;
   markedAppliedUnverified: string[];
   quarantined: string[];
@@ -401,7 +405,7 @@ export class StateRecovery {
       for (const name of this.opts.requiredParticipants ?? []) {
         if (!present.has(name)) blockers.push(`The ${name} check is not available, so this restore cannot be verified`);
       }
-      const known = new Set<string>([...STATE_V2_TABLES, ...participants.flatMap((p) => p.covers ?? [])]);
+      const known = new Set<string>([...STATE_V3_TABLES, ...participants.flatMap((p) => p.covers ?? [])]);
       const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[])
         .map((r) => r.name)
         .filter((t) => !known.has(t));
@@ -504,7 +508,9 @@ export class StateRecovery {
   /**
    * Salvages readable journal rows from the damaged live database into a new
    * one: rows that read back with a valid checksum are kept, every other row
-   * is counted as rejected. Diagnostic data is not salvaged (it is rebuilt).
+   * is counted as rejected. Workspace configuration rows are copied as they
+   * are when the schema still accepts them. Diagnostic data is not salvaged
+   * (it is rebuilt).
    * The damaged file is preserved first and kept.
    */
   salvage(confirmation: { confirmed: boolean }): Promise<SalvageResult> {
@@ -525,6 +531,8 @@ export class StateRecovery {
     const salvaged = Object.fromEntries(JOURNAL_TABLES.map((t) => [t, 0])) as Record<JournalTable, number>;
     const rejected = Object.fromEntries(JOURNAL_TABLES.map((t) => [t, 0])) as Record<JournalTable, number>;
     const unreadableTables: JournalTable[] = [];
+    const counts = () => Object.fromEntries(WORKSPACE_TABLES.map((t) => [t, 0])) as Record<WorkspaceTable, number>;
+    const workspaceRows: SalvageResult['workspaceRows'] = { salvaged: counts(), rejected: counts(), unreadableTables: [] };
     const referenced = new Set<string>();
     const operations = new Set<string>();
     const tmp = `${this.paths.db}.salvage-${randomUUID()}.tmp`;
@@ -567,6 +575,36 @@ export class StateRecovery {
               salvaged[table]++;
             }
           }
+          // Workspace configuration: every readable row the schema still accepts;
+          // a dismissal whose workspace was not salvaged is rejected with it.
+          const workspaces = new Set<string>();
+          for (const table of WORKSPACE_TABLES) {
+            if (!sourceTables.has(table)) continue;
+            const rows = readableRows(
+              source,
+              table,
+              () => workspaceRows.rejected[table]++,
+              () => workspaceRows.unreadableTables.push(table),
+            );
+            for (const row of rows) {
+              if (table === 'workspace_dismissal' && !workspaces.has(String(row.workspace_id))) {
+                workspaceRows.rejected[table]++;
+                continue;
+              }
+              try {
+                target.exec('SAVEPOINT workspace_row');
+                insertRow(target, table, row);
+                target.exec('RELEASE workspace_row');
+              } catch {
+                target.exec('ROLLBACK TO workspace_row');
+                target.exec('RELEASE workspace_row');
+                workspaceRows.rejected[table]++;
+                continue;
+              }
+              if (table === 'workspace') workspaces.add(String(row.id));
+              workspaceRows.salvaged[table]++;
+            }
+          }
           markedAppliedUnverified = markOwnUnfinished(target, this.opts.installationId, this.now(), 'salvaged from a damaged database; outcome not recorded');
         });
       } finally {
@@ -593,8 +631,13 @@ export class StateRecovery {
     this.refuseIncompatible();
     this.finish(tmp, 'salvage', [preservedDir]);
     const missingOperations = [...referenced].filter((id) => !operations.has(id)).sort();
-    const complete = unreadableTables.length === 0 && missingOperations.length === 0 && Object.values(rejected).every((n) => n === 0);
-    return { preservedDir, salvaged, rejected, unreadableTables, missingOperations, complete, markedAppliedUnverified, quarantined };
+    const complete =
+      unreadableTables.length === 0 &&
+      missingOperations.length === 0 &&
+      Object.values(rejected).every((n) => n === 0) &&
+      workspaceRows.unreadableTables.length === 0 &&
+      Object.values(workspaceRows.rejected).every((n) => n === 0);
+    return { preservedDir, salvaged, rejected, unreadableTables, workspaceRows, missingOperations, complete, markedAppliedUnverified, quarantined };
   }
 
   /**
@@ -737,7 +780,7 @@ type Row = Record<string, unknown>;
 // Reads every row of `table` that SQLite can still return. When the table
 // cannot be scanned in one pass, rows are read one rowid at a time and each
 // unreadable one is reported through `onUnreadable`.
-function* readableRows(db: DatabaseSync, table: JournalTable, onUnreadable: () => void, onTableUnreadable: () => void): Generator<Row> {
+function* readableRows(db: DatabaseSync, table: JournalTable | WorkspaceTable, onUnreadable: () => void, onTableUnreadable: () => void): Generator<Row> {
   let rows: Row[] | null;
   try {
     rows = db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Row[];
@@ -766,7 +809,7 @@ function* readableRows(db: DatabaseSync, table: JournalTable, onUnreadable: () =
   }
 }
 
-function insertRow(db: DatabaseSync, table: JournalTable, row: Row): void {
+function insertRow(db: DatabaseSync, table: JournalTable | WorkspaceTable, row: Row): void {
   const columns = Object.keys(row);
   db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`).run(
     ...columns.map((c) => row[c] as string | number | null),

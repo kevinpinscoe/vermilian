@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { listPublishedBackups } from './stateBackup';
-import { INSTALLATION_FILENAME, STATE_DB_FILENAME, readOperation, statePaths, transitionOperation, verifyJournalChecksums } from './stateDb';
+import { INSTALLATION_FILENAME, STATE_DB_FILENAME, STATE_SCHEMA_VERSION, readOperation, statePaths, transitionOperation, verifyJournalChecksums } from './stateDb';
 import { inImmediateTransaction, pragmaInt } from './sqliteStore';
 import { StateRecoveryError, type RestoreParticipant } from './stateRecovery';
 import { JournalUnavailableError, StateStore, timerSafeguardParticipant } from './stateStore';
@@ -408,7 +408,7 @@ describe('migration through the store', () => {
     const v2 = store(dataDir);
     const status = v2.status();
     expect(status).toMatchObject({ state: 'ready', migratedFrom: { version: 1 } });
-    expect(pragmaInt(journal(v2), 'user_version')).toBe(2);
+    expect(pragmaInt(journal(v2), 'user_version')).toBe(STATE_SCHEMA_VERSION);
     const backups = listPublishedBackups(statePaths(dataDir).backups);
     expect(backups.map((b) => b.kind)).toEqual(['pre-migration']);
     const copy = new DatabaseSync(backups[0].path, { readOnly: true });
