@@ -24,6 +24,7 @@ import { INSTALLATION_FILENAME, STATE_DB_FILENAME, STATE_SCHEMA_VERSION, readOpe
 import { inImmediateTransaction, pragmaInt } from './sqliteStore';
 import { StateRecoveryError, type RestoreParticipant } from './stateRecovery';
 import { JournalUnavailableError, StateStore, timerSafeguardParticipant } from './stateStore';
+import { ApplicationWriteGate, WorkspaceWriteRefusedError } from './applicationWriteGate';
 import { damageHeader, damagePage, seedOperation, tamperLock, tamperOperation, tempDataDir, truncateHalf } from './stateTestFixtures';
 
 const dirs: string[] = [];
@@ -167,6 +168,66 @@ describe('fail closed: local Runway edits', () => {
     const { s } = await withBackup(newDir());
     expect(s.runwayEdit('ws-b')).toEqual({ ok: true });
     expect(s.runwayEdit('ws-a').ok).toBe(false);
+  });
+});
+
+// VERM-247 (ADR-0014 §5): the same rule enforced inside the application write
+// gate, for every local write path, against a real state database.
+describe('fail closed: the application write gate', () => {
+  const attempt = async (s: StateStore, workspaceId: string) => {
+    let ran = false;
+    const gate = new ApplicationWriteGate(() => s);
+    const r = await gate.run(() => { ran = true; return 'written'; }, { workspaces: [workspaceId] }).catch((e: unknown) => e);
+    return { r, ran };
+  };
+
+  it('a damaged journal without an unfinished operation on the workspace: the write goes ahead', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    s.close();
+    tamperOperation(statePaths(dataDir).db, 'done-1');
+    s.open();
+    expect(s.status()).toMatchObject({ state: 'damaged', cause: 'journal-checksums' });
+    expect(await attempt(s, 'ws-b')).toEqual({ r: 'written', ran: true });
+  });
+
+  it('a damaged journal with an unfinished operation on the workspace: refused, naming the operation; nothing runs', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    s.close();
+    tamperOperation(statePaths(dataDir).db, 'done-1');
+    s.open();
+    const { r, ran } = await attempt(s, 'ws-a');
+    expect(ran).toBe(false);
+    expect(r).toBeInstanceOf(WorkspaceWriteRefusedError);
+    expect(r).toMatchObject({ code: 'workspace-locked', operationId: 'open-op', message: expect.stringMatching(/operation open-op/) });
+  });
+
+  it('an unreadable lock table: every workspace counts as locked', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    s.close();
+    tamperLock(statePaths(dataDir).db, 'ws-a');
+    s.open();
+    const { r, ran } = await attempt(s, 'ws-b');
+    expect(ran).toBe(false);
+    expect(r).toMatchObject({ code: 'state-unavailable' });
+  });
+
+  it('a damaged file: refused for every workspace; a write that touches none still goes ahead', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    s.close();
+    damageHeader(statePaths(dataDir).db);
+    s.open();
+    expect((await attempt(s, 'ws-b')).r).toMatchObject({ code: 'state-unavailable' });
+    expect(await new ApplicationWriteGate(() => s).run(() => 'setting saved', 'none')).toBe('setting saved');
+  });
+
+  it('a whole-database write (snapshot import) is refused while any workspace is locked', async () => {
+    const { s } = await withBackup(newDir());
+    const r = await new ApplicationWriteGate(() => s).run(() => 'imported', 'all').catch((e: unknown) => e);
+    expect(r).toMatchObject({ code: 'workspace-locked', operationId: 'open-op' });
   });
 });
 

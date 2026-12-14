@@ -18,8 +18,8 @@ export function storageSummary(v: StorageStatusView): StorageSummary {
       tone: 'primary',
       title: 'Workspaces stored on this computer',
       text:
-        'Workspaces are read from this computer\'s state database; no configuration article is read or written. ' +
-        'Changing workspaces here is not available in this build yet.',
+        'Workspaces are read from and saved to this computer\'s state database; no configuration article is read or written. ' +
+        'Deleting a workspace here is not available in this build yet.',
     };
   }
   if (!v.guard.allowed) {

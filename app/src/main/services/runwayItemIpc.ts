@@ -34,6 +34,7 @@
 //      IDs — its readable key or its tracker ID.
 
 import { RunwayEditRefusedError } from './stateStore';
+import { WorkspaceWriteRefusedError, type WriteScope } from './applicationWriteGate';
 import type {
   RunwayItemsAddIssueAboveArgs,
   RunwayItemsAddIssueArgs,
@@ -73,7 +74,7 @@ export interface RunwayItemIpcDeps {
   /** The open store; called only once the request has passed every check. */
   store: () => RunwayItemStore;
   /** Serializes writes with the snapshot import (RunwayWriteGate). */
-  gate: { run<T>(operation: () => T | Promise<T>): Promise<T> };
+  gate: { run<T>(operation: () => T | Promise<T>, scope?: WriteScope): Promise<T> };
   /** Reads the workspace configuration (legacy or per-workspace storage). */
   workspaces: () => Promise<RunwayWorkspaces>;
   /**
@@ -170,7 +171,7 @@ class Refusal extends Error {
 }
 
 function failure(err: unknown): RunwayItemsResult {
-  if (err instanceof Refusal || err instanceof RunwayItemStoreError || err instanceof RunwayEditRefusedError) {
+  if (err instanceof Refusal || err instanceof RunwayItemStoreError || err instanceof RunwayEditRefusedError || err instanceof WorkspaceWriteRefusedError) {
     return { ok: false, error: err.message, code: err.code };
   }
   const message = (err as { message?: unknown } | null)?.message;
@@ -249,7 +250,7 @@ export function createRunwayItemHandlers(deps: RunwayItemIpcDeps): RunwayItemHan
             throw new Refusal('cancelled', 'The edit was cancelled because the active workspace was switched while it was waiting.');
           }
           return op(deps.store(), workspaceId, args);
-        });
+        }, { workspaces: [workspaceId] });
         return { ok: true, items };
       } catch (err) {
         return failure(err);
@@ -341,7 +342,7 @@ export function createRunwayItemHandlers(deps: RunwayItemIpcDeps): RunwayItemHan
             throw err;
           }
           return store.list(workspaceId);
-        });
+        }, { workspaces: [workspaceId] });
         return { ok: true, items };
       } catch (err) {
         return failure(err);
@@ -408,7 +409,7 @@ export function createRunwayItemHandlers(deps: RunwayItemIpcDeps): RunwayItemHan
           const restored = deps.store().restore(workspaceId, rows, replacing);
           clearDeps.recovery.write(workspaceId, null);
           return restored;
-        });
+        }, { workspaces: [workspaceId] });
         return { ok: true, items };
       } catch (err) {
         return failure(err);
@@ -428,7 +429,7 @@ export function createRunwayItemHandlers(deps: RunwayItemIpcDeps): RunwayItemHan
           if (record.cause !== 'replace') throw new Refusal('invalid-args', 'A cleared Runway’s Restore cannot be dismissed.');
           clearDeps.recovery.write(workspaceId, null);
           return deps.store().list(workspaceId);
-        });
+        }, { workspaces: [workspaceId] });
         return { ok: true, items };
       } catch (err) {
         return failure(err);
@@ -458,7 +459,7 @@ export function createRunwayItemHandlers(deps: RunwayItemIpcDeps): RunwayItemHan
           return args.runwayNumber === undefined
             ? store.addIssue(workspaceId, args.issueId)
             : store.addIssueAtNumber(workspaceId, args.issueId, args.runwayNumber);
-        });
+        }, { workspaces: [workspaceId] });
         return { ok: true, items };
       } catch (err) {
         return failure(err);

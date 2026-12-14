@@ -33,7 +33,7 @@ import {
 } from '../shared/storageActivation';
 import { listLocalWorkspaces, readLocalWorkspace } from './services/machineLocalWorkspaces';
 import { inImmediateTransaction } from './services/sqliteStore';
-import { WorkspaceStore, getWorkspaceIn, insertWorkspaceDocumentIn, type WorkspaceRead, type WorkspaceState } from './services/workspaceStore';
+import { WorkspaceStore, getWorkspaceIn, insertWorkspaceDocumentIn, type LocalEditResult, type LocalWorkspaceEdit, type WorkspaceRead, type WorkspaceState } from './services/workspaceStore';
 import { planLayoutWrites, planWorkspaceDelete } from '../shared/workspaceLayout';
 import { e2eFakeCredentialAllowed } from '../shared/e2eFakeCredentials';
 import type { ConfigSyncStatus } from '../shared/ipc';
@@ -208,7 +208,7 @@ import {
   type OpenBaoWriteResult,
 } from '../shared/openbao';
 import { cleanupBlocker, migrateToOpenBao } from './services/openbaoMigration';
-import { generateWorkspaceId, isCredentialRef, workspaceBoardIds, workspaceProjectIds, type CredentialRef } from '../shared/workspaceSchema';
+import { generateWorkspaceId, isCredentialRef, workspaceBoardIds, workspaceProjectIds, validateWorkspaceDocument, type CredentialRef } from '../shared/workspaceSchema';
 import { isJiraIssueKey, jiraProjectKeyOf } from '../shared/jiraBoardIssue';
 import { e2eFakeJiraTokenAllowed, isJiraUnauthorized, type WorkspaceJiraFailure } from '../shared/jiraConnection';
 import type { WorkspaceMigrationOptions, WorkspaceMigrationResult } from '../shared/workspaceMigration';
@@ -228,7 +228,8 @@ import { jiraIssueUrl, toJiraIssueRow, youtrackIssueUrl } from '../shared/jiraIs
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openRunwayDb, RUNWAY_DB_FILENAME } from './services/runwayDb';
-import { RunwayEditRefusedError, StateStore, timerSafeguardParticipant } from './services/stateStore';
+import { StateStore, timerSafeguardParticipant } from './services/stateStore';
+import { applicationWriteGate, setWriteGateLockSource, WorkspaceWriteRefusedError } from './services/applicationWriteGate';
 import { OperationJournal } from './services/operationJournal';
 import { PUBLICATION_STEPS, type PublicationStep } from './services/stateBackup';
 import { defaultSnapshotFileName, exportRunwaySnapshot, runwayRowCounts } from './services/runwaySnapshot';
@@ -237,7 +238,6 @@ import {
   RUNWAY_BACKUP_KEEP,
   RUNWAY_IMPORT_STAGING_DIRNAME,
   RunwayImportError,
-  RunwayWriteGate,
   importRunwaySnapshot,
   pruneRunwayBackups,
   runwayImportWarnings,
@@ -501,7 +501,9 @@ function openJiraRunwayStore(): { db: DatabaseSync; store: JiraRunwayMetadataSto
 // pending preview, one active import that exclusively owns its staged copy,
 // and refusal of previews and confirmations while an import runs — enforced
 // here in the main process, for every window.
-const runwayGate = new RunwayWriteGate();
+// Since VERM-247 this is the one application write gate (applicationWriteGate.ts):
+// every local write passes it, and it checks workspace locks inside its turn.
+const runwayGate = applicationWriteGate;
 
 // ─── State database (VERM-175, ADR-0014 §4–§7) ──────────────────────────────
 // Opened once, at start-up, by the process that owns the data directory
@@ -596,27 +598,13 @@ export function runStateMaintenance(): void {
   })().catch((e: unknown) => console.error('State database maintenance failed:', e));
 }
 
-// ADR-0014 §5: an ordinary local Runway edit goes ahead only when no
-// workspace lock can be held against it. The journal takes locks per
-// workspace (VERM-176); until Runway writes name their workspace at this gate
-// (VERM-247), every Runway write is checked against every workspace.
-function permitRunwayEdit(): void {
-  const decision = stateStore
-    ? stateStore.runwayEdit()
-    : { ok: false as const, reason: 'The state database is not open, so workspace locks cannot be checked' };
-  if (!decision.ok) throw new RunwayEditRefusedError(`${decision.reason}. Nothing was changed.`);
-}
-
-// The gate every local Runway write passes: in turn with the import, and
-// refused (fail closed) when the workspace cannot be shown to be unlocked.
-const runwayEditGate = {
-  run<T>(operation: () => T | Promise<T>): Promise<T> {
-    return runwayGate.run(() => {
-      permitRunwayEdit();
-      return operation();
-    });
-  },
-};
+// ADR-0014 §5 (VERM-247): every local write goes ahead only when the
+// workspaces it may change can be shown to be unlocked. A Runway write names
+// its workspace; one that names none (snapshot import, Markdown Apply) is
+// checked against every workspace. The gate reads the locks from the state
+// database; with none open, every workspace write is refused.
+setWriteGateLockSource(() => stateStore);
+const runwayEditGate = applicationWriteGate;
 
 function stateFailure(e: unknown): { ok: false; error: string; code?: string } {
   const err = e as { message?: string; code?: unknown };
@@ -689,7 +677,7 @@ function runwayFailure(e: unknown): { ok: false; error: string; code?: string } 
 // The import preview's replacement warnings (VERM-79), computed through the
 // write gate so they see the live data as it stands after any queued write.
 function previewWarnings(db: DatabaseSync, staged: { exportedAt: string | null; stagedPath: string }) {
-  return runwayGate.run(() => runwayImportWarnings(db, staged));
+  return runwayGate.exclusive(() => runwayImportWarnings(db, staged));
 }
 
 function notifySyncStatus(status: ConfigSyncStatus): void {
@@ -1359,6 +1347,10 @@ export function registerIpc(): void {
       if (typeof workspaceId !== 'string' || workspaceId === '' || (destinationId !== null && typeof destinationId !== 'string')) {
         return { ok: false, error: 'No workspace was given.' };
       }
+      if (workspaceStorageMode() === 'machine-local') {
+        // A deletion is a coordinated operation (ADR-0015 D13); it arrives with them.
+        return { ok: false, error: 'Deleting a workspace on this computer is not available in this build yet. Nothing was deleted.' };
+      }
       return deletePerWorkspace(workspaceId, destinationId as string | null);
     },
   );
@@ -1812,9 +1804,24 @@ export function registerIpc(): void {
     },
   );
 
+  /** A new workspace in the state database (VERM-247): validated, lock-checked, `ready`. */
+  async function createLocalWorkspace(doc: WorkspaceDocument): Promise<SaveWorkspaceArticleResult> {
+    const errors = validateWorkspaceDocument(doc);
+    if (errors.length > 0) return { ok: false, reason: 'invalid-edit', errors, message: errors[0].message };
+    const store = stateStore;
+    if (!store) return { ok: false, reason: 'write-failed', message: NO_LOCAL_STORE };
+    try {
+      const revision = await applicationWriteGate.run(() => new WorkspaceStore(store).create(doc), { workspaces: [doc.workspaceId] });
+      return { ok: true, document: doc, articleId: '', updated: revision, created: true, unchanged: false };
+    } catch (e) {
+      return { ok: false, reason: 'write-failed', message: (e as Error).message ?? 'The workspace could not be created.' };
+    }
+  }
+
   ipcMain.handle(
     IPC.createWorkspaceArticle,
     async (_e, doc: WorkspaceDocument): Promise<SaveWorkspaceArticleResult> => {
+      if (workspaceStorageMode() === 'machine-local') return createLocalWorkspace(doc);
       return queued(async () => {
         const guard = await storageGuard('per-workspace');
         if (!guard.allowed) return { ok: false, reason: 'write-failed', message: guard.message };
@@ -1827,10 +1834,6 @@ export function registerIpc(): void {
   ipcMain.handle(
     IPC.updateWorkspaceArticle,
     async (_e, base: WorkspaceDocument, edited: WorkspaceDocument): Promise<SaveWorkspaceArticleResult> => {
-      const guard = await storageGuard('per-workspace');
-      if (!guard.allowed) return { ok: false, reason: 'write-failed', message: guard.message };
-      const client = await workspaceArticleClient();
-      if (!client) return NOT_CONFIGURED_WS;
       // An update always has a base; only a create may merge without one.
       if (typeof base !== 'object' || base === null) {
         return {
@@ -1854,6 +1857,20 @@ export function registerIpc(): void {
       // A changed tracker connection or credential reference is a credential
       // change (VERM-204): reads in flight under the old one are discarded.
       const connectionChanged = typeof edited === 'object' && edited !== null && JSON.stringify(base.backend) !== JSON.stringify(edited.backend);
+      if (workspaceStorageMode() === 'machine-local') {
+        const editErrors = validateWorkspaceDocument(edited);
+        if (editErrors.length > 0) return { ok: false, reason: 'invalid-edit', errors: editErrors, message: editErrors[0].message };
+        const local = async (): Promise<SaveWorkspaceArticleResult> => {
+          const r = await localWorkspaceEdit([edited.workspaceId], () => [{ base, edited }]);
+          if (!r.ok) return r.code === 'not-found' ? { ok: false, reason: 'not-found', message: r.error } : { ok: false, reason: 'write-failed', message: r.error };
+          return { ok: true, document: edited, articleId: '', updated: r.revisions[edited.workspaceId] ?? 0, created: false, unchanged: r.unchanged };
+        };
+        return connectionChanged ? changingCredentials(local) : local();
+      }
+      const guard = await storageGuard('per-workspace');
+      if (!guard.allowed) return { ok: false, reason: 'write-failed', message: guard.message };
+      const client = await workspaceArticleClient();
+      if (!client) return NOT_CONFIGURED_WS;
       const write = () => queued(() => workspaceArticles.updateWorkspaceArticle(client, base, edited));
       return connectionChanged ? changingCredentials(write) : write();
     },
@@ -2374,6 +2391,27 @@ export function registerIpc(): void {
     return run(client, guard);
   }
 
+  // ─── Machine-local workspace writes (VERM-247, ADR-0015 D6) ─────────────────
+  // Through the application write gate, each one an atomic transaction of the
+  // state database: lock-checked inside it, merged into what the store holds
+  // now and written with its revision incremented. No article is written.
+
+  const NO_LOCAL_STORE = 'The state database is not open, so workspaces on this computer cannot be saved. Nothing was saved.';
+
+  async function localWorkspaceEdit(
+    ids: string[],
+    plan: (current: ReadonlyMap<string, WorkspaceDocument>) => LocalWorkspaceEdit[] | string,
+  ): Promise<LocalEditResult> {
+    const store = stateStore;
+    if (!store) return { ok: false, code: 'unavailable', error: NO_LOCAL_STORE };
+    try {
+      return await applicationWriteGate.run(() => new WorkspaceStore(store).editWorkspaces(ids, plan), { workspaces: ids });
+    } catch (e) {
+      if (e instanceof WorkspaceWriteRefusedError) return { ok: false, code: 'refused', error: e.message };
+      return { ok: false, code: 'unavailable', error: `The workspace could not be saved: ${(e as Error).message ?? 'unknown error'}` };
+    }
+  }
+
   /** Apply `edit` to the active workspace's article. */
   async function editActiveWorkspace(
     edit: (doc: WorkspaceDocument) => WorkspaceDocument | string | { base: WorkspaceDocument; edited: WorkspaceDocument },
@@ -2382,6 +2420,18 @@ export function registerIpc(): void {
     // workspace that holds the same project.
     workspaceId?: unknown,
   ): Promise<WorkspaceWrite> {
+    if (workspaceStorageMode() === 'machine-local') {
+      const activeId = typeof workspaceId === 'string' && workspaceId ? workspaceId : (await activeWorkspaceContext()).workspaceId;
+      if (!activeId) return { ok: false, error: NO_WORKSPACE_MESSAGE };
+      const r = await localWorkspaceEdit([activeId], (current) => {
+        const doc = current.get(activeId);
+        if (!doc) return `Workspace ${activeId} is not on this computer. Nothing was saved.`;
+        const result = edit(doc);
+        if (typeof result === 'string') return result;
+        return ['edited' in result ? result : { base: doc, edited: result }];
+      });
+      return r.ok ? { ok: true } : { ok: false, error: r.error };
+    }
     return guardedWorkspaceWrite(async (client) => {
       const activeId = typeof workspaceId === 'string' && workspaceId ? workspaceId : (await activeWorkspaceContext()).workspaceId;
       if (!activeId) return { ok: false, error: NO_WORKSPACE_MESSAGE };
@@ -2400,6 +2450,18 @@ export function registerIpc(): void {
   async function savePerWorkspaceLayout(config: VermilianConfig, base: VermilianConfig | null): Promise<WorkspaceWrite> {
     if (!Array.isArray(base?.workspaces)) return { ok: false, error: 'The change did not say which layout it was made from. Nothing was saved.' };
     const from = base;
+    if (workspaceStorageMode() === 'machine-local') {
+      const listed = await workspaceListing();
+      if (!listed.ok) return { ok: false, error: listed.message };
+      const existing = new Map(listed.workspaces.map((e) => [e.workspaceId, e]));
+      // Membership is non-exclusive on a machine-local computer (ADR-0015 D4).
+      const plan = planLayoutWrites(config, from, existing, { sharedMembership: true });
+      if (!plan.ok) return { ok: false, error: plan.error };
+      if (plan.writes.length === 0) return { ok: true };
+      // Every workspace the layout changes, in one transaction: all or nothing.
+      const r = await localWorkspaceEdit(plan.writes.map((w) => w.edited.workspaceId), () => plan.writes);
+      return r.ok ? { ok: true } : { ok: false, error: r.error };
+    }
     return guardedWorkspaceWrite(async (client, guard) => {
       const listed = await workspaceArticles.listWorkspaceArticles(client);
       if (!listed.ok) return { ok: false, error: listed.message };
@@ -2895,8 +2957,9 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.runwayUpdate, async (_e, args: RunwayUpdateArgs): Promise<RunwayResult> => {
     try {
       const issueId = args.issueId as NamespacedIssueId;
-      const entry = await runwayEditGate.run(() =>
-        storeForIssue(runwayStores, issueId).update(args.workspaceId, issueId, args.patch),
+      const entry = await runwayEditGate.run(
+        () => storeForIssue(runwayStores, issueId).update(args.workspaceId, issueId, args.patch),
+        typeof args.workspaceId === 'string' && args.workspaceId ? { workspaces: [args.workspaceId] } : 'all',
       );
       return { ok: true, entry };
     } catch (e) {
@@ -2987,16 +3050,11 @@ export function registerIpc(): void {
   async function detectContowerJiraCloudId(workspaceId: string, siteUrl: string): Promise<string | null> {
     const cloudId = IS_E2E ? process.env.VERMILIAN_E2E_JIRA_CLOUD_ID?.trim() || null : await jira.detectCloudId(siteUrl);
     if (!cloudId) return null;
-    const saved = await guardedWorkspaceWrite(async (client) => {
-      const read = await workspaceArticles.readWorkspaceArticle(client, workspaceId);
-      if (!read.ok) return { ok: false, error: read.message };
-      if (read.entry.status !== 'ok') return { ok: false, error: read.entry.message };
-      const base = read.entry.document;
-      if (base.backend.kind !== 'jira') return { ok: false, error: 'The workspace is not a Jira workspace.' };
-      if (base.backend.cloudId) return { ok: true };
-      const r = await workspaceArticles.updateWorkspaceArticle(client, base, { ...base, backend: { ...base.backend, cloudId } });
-      return r.ok ? { ok: true } : { ok: false, error: r.message };
-    });
+    const saved = await editActiveWorkspace((base) => {
+      if (base.backend.kind !== 'jira') return 'The workspace is not a Jira workspace.';
+      if (base.backend.cloudId) return base;
+      return { ...base, backend: { ...base.backend, cloudId } };
+    }, workspaceId);
     if (!saved.ok) console.warn(`[vermilian] ConTower: detected Jira cloudId not saved on workspace ${workspaceId}: ${saved.error}`);
     return cloudId;
   }

@@ -6,7 +6,8 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { AppConfig, DEFAULT_CONFIG, sanitiseContowerConfig } from '../../shared/config';
 import { sanitiseCredentialSources } from '../../shared/credentialRefs';
-import { sanitiseOpenBaoScopes } from '../../shared/openbao';
+import { SETTINGS_SCOPE_ID, sanitiseOpenBaoScopes } from '../../shared/openbao';
+import { applicationWriteGate } from './applicationWriteGate';
 import { sanitiseRunwaySorts } from '../../shared/runwaySort';
 import { sanitiseHostFilters } from '../../shared/affectedHostFilter';
 import type { SettingsBackup, SettingsDamage, SettingsRecoveryAction, SettingsRecoveryResult } from '../../shared/settingsRecovery';
@@ -142,7 +143,29 @@ type ConfigChange = (current: AppConfig) => Partial<AppConfig> | null;
 
 // Saves run one after another, each from the file as the previous one left it
 // (VERM-162): two at once lost one's change, or failed on the shared .tmp file.
-let writeChain: Promise<unknown> = Promise.resolve();
+// Since VERM-247 they take their turn in the application write gate, which
+// serializes them with every other local write.
+
+/** The settings kept per workspace, by workspace ID (ADR-0015 D13 preferences). */
+const WORKSPACE_KEYED = ['defaultAssignees', 'allTasksSorts', 'kanbanSorts', 'runwayHostFilters', 'openbaoScopes'] as const;
+
+/**
+ * The workspaces whose own settings entries differ between `before` and
+ * `after` (added, removed or changed). The Settings-wide OpenBao scope is not
+ * a workspace.
+ */
+export function workspacePreferenceChanges(before: AppConfig, after: AppConfig): string[] {
+  const changed = new Set<string>();
+  for (const key of WORKSPACE_KEYED) {
+    const a = (before[key] ?? {}) as Record<string, unknown>;
+    const b = (after[key] ?? {}) as Record<string, unknown>;
+    for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (key === 'openbaoScopes' && id === SETTINGS_SCOPE_ID) continue;
+      if (JSON.stringify(a[id]) !== JSON.stringify(b[id])) changed.add(id);
+    }
+  }
+  return [...changed].sort();
+}
 
 /**
  * Saves a change to the settings. A change that depends on the current settings
@@ -152,10 +175,8 @@ let writeChain: Promise<unknown> = Promise.resolve();
 export function writeConfig(patch: Partial<AppConfig>): Promise<AppConfig>;
 export function writeConfig(change: ConfigChange): Promise<AppConfig | null>;
 export function writeConfig(change: Partial<AppConfig> | ConfigChange): Promise<AppConfig | null> {
-  const next = writeChain.then(() => applyChange(change));
   // A failed save reaches its own caller and does not block the next one.
-  writeChain = next.catch(() => undefined);
-  return next;
+  return applicationWriteGate.run(() => applyChange(change), 'none');
 }
 
 async function applyChange(change: Partial<AppConfig> | ConfigChange): Promise<AppConfig | null> {
@@ -165,6 +186,9 @@ async function applyChange(change: Partial<AppConfig> | ConfigChange): Promise<A
   const patch = typeof change === 'function' ? change(current) : change;
   if (patch === null) return null;
   const next = merge({ ...current, ...patch });
+  // A change to a workspace's own settings is refused while that workspace
+  // is locked, or while its lock cannot be established (VERM-247).
+  applicationWriteGate.assertWritable({ workspaces: workspacePreferenceChanges(current, next) });
   const text = serialise(next);
   // Never write what the next read would refuse.
   const problem = settingsProblem(JSON.parse(text));
@@ -206,12 +230,12 @@ async function keepBackup(): Promise<void> {
 
 /** At start-up: makes the first last-good copy of settings that predate it. */
 export function ensureSettingsBackup(): Promise<void> {
-  const next = writeChain.then(async () => {
+  // Copies the settings as they are; changes no setting, so no lock check.
+  const next = applicationWriteGate.exclusive(async () => {
     const now = await readSettings();
     if (now.kind !== 'ok' || (await readSettingsFile(backupPath())).kind === 'ok') return;
     await updateBackup(serialise({ ...now.config }), false);
   });
-  writeChain = next.catch(() => undefined);
   return next.catch(() => undefined);
 }
 
@@ -241,9 +265,9 @@ export async function settingsDamage(): Promise<SettingsDamage | null> {
  * new one complete, never a missing file that would look like a first launch.
  */
 export function recoverSettings(action: SettingsRecoveryAction, confirmed: boolean): Promise<SettingsRecoveryResult> {
-  const next = writeChain.then(() => recover(action, confirmed));
-  writeChain = next.catch(() => undefined);
-  return next;
+  // Recovery of a damaged settings file is never gated on workspace locks
+  // (like journal recovery): it must stay possible whatever else is damaged.
+  return applicationWriteGate.exclusive(() => recover(action, confirmed));
 }
 
 async function recover(action: SettingsRecoveryAction, confirmed: boolean): Promise<SettingsRecoveryResult> {

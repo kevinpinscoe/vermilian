@@ -113,6 +113,7 @@ export interface RunwayMarkdownApplyDeps {
   identify: (args: RunwayImportIdentifyArgs) => Promise<RunwayImportIdentifyResult>;
   /** e2e only: runs before the tickets are verified. */
   beforeVerify?: () => Promise<void>;
+  /** The application write gate; Apply names no single workspace, so every workspace is checked. */
   gate: { run<T>(operation: () => T | Promise<T>): Promise<T> };
   store: () => Pick<RunwayItemStore, 'list' | 'appendImport'>;
   /** Writes a verified backup of the Runway database and returns its path. */
