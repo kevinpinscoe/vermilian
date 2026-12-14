@@ -805,6 +805,21 @@ durable publication, the mandatory pre-operation boundary backups and the 25-ste
 intermediate backups all stay, and an operation whose required backup fails does not start.
 Consequential operations show progress while a boundary backup runs (VERM-176).
 
+**Durable commits on macOS (VERM-265).** On macOS `fsync()` does not reach stable storage; only
+`F_FULLFSYNC` does, and SQLite issues it only with `PRAGMA fullfsync` and `checkpoint_fullfsync` on.
+Every writable connection to `vermilian-state.sqlite` and `runway-metadata.sqlite` therefore sets
+`synchronous=FULL`, `fullfsync=ON` and `checkpoint_fullfsync=ON` on macOS, immediately after the
+read-only header check and before any write, and reads them back (`sqliteDurability.ts`). If they
+cannot be established the database is refused, not written: the state database is *unavailable*
+with cause `durability-settings` (consequential operations refuse to start), and the Runway database
+fails to open with a `durability-settings` error. Nothing in the data directory needs changing; the
+settings are per connection. Linux and Windows keep their previous settings. Backup publication was
+already flushed with `F_FULLFSYNC` (libuv implements `fsync` that way on Apple platforms).
+Measured on an Apple M4 Max internal SSD (APFS, 2026-12-14): a journal step commit, median about
+0.4 ms before and about 10 ms after (p95 about 14 ms); a 100-step operation about 1.2 s; the 50 MB
+boundary backup unchanged (median about 110–125 ms, p95 under 150 ms). This is configuration and
+regression evidence, not a power-loss test.
+
 ### Operation journal (VERM-176)
 
 The **operation journal** in `vermilian-state.sqlite` is the one record of every consequential

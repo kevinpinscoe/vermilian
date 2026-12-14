@@ -183,6 +183,7 @@ export class StateStore {
       now: this.now,
       migrations: this.opts.migrations,
       currentVersion: this.opts.currentVersion,
+      platform: this.opts.platform,
       preMigrationBackup: (db) =>
         publishStateCopySync(db, {
           dir: this.paths.backups,
