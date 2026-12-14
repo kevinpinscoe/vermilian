@@ -819,7 +819,10 @@ and ADR-0015's coordinated local operations). No feature builds its own. Code:
    Credentials are refused: an intent or recorded response that holds a token, password,
    authorization header, JWT or private key is not written (credential *references* are fine). If
    the boundary backup fails, the operation **does not start**: it is recorded `failed` with the
-   note "not started", its locks are released and nothing is sent to the tracker.
+   note "not started", its locks are released and nothing is sent to the tracker. Recovery
+   decisions use the machine-readable **`nothingSent`** field, never the note: it is true only for
+   a `failed` operation none of whose steps was ever committed `applying` (a restored operation is
+   never `failed`, so an early backup's untouched steps cannot make it true).
 2. Before each remote call the step is committed `applying`; its outcome is committed as soon as
    it is known: `succeeded` or `rejected` from the tracker's own answer (a 4xx is a rejection),
    `uncertain` when the answer was lost (a 5xx, a dropped connection, a timeout).

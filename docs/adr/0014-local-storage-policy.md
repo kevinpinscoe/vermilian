@@ -275,8 +275,10 @@ the rest being rebuilt by running the checks.
 
 **`failed` from the journal's own record.** Besides a recorded tracker rejection, `failed` records
 an operation the journal shows **never sent anything**: its pre-operation boundary backup failed,
-or it was interrupted (or abandoned) before its first step was committed `applying`. The event note
-says "not started". This is a record, not an observation: it is never derived from the tracker's
+or it was interrupted (or abandoned) before its first step was committed `applying`. Accepted by
+Kevin on 2026-12-12, on condition of a reliable machine-readable distinction: the journal exposes
+`nothingSent`, true only for a `failed` operation none of whose steps was ever committed
+`applying`; the event note ("not started") is descriptive only. This is a record, not an observation: it is never derived from the tracker's
 state, and reconciliation never produces `failed`.
 
 **Start-up.** Interrupted operations are listed and settled from their records before the daily

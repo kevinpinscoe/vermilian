@@ -316,6 +316,8 @@ async function recover(k: Kind, run: Run) {
       // The operation's own sends: never more than one per step.
       sends: sent.get(id) ?? 0,
       lock: store.lockState('ws-h').state,
+      // The machine-readable "nothing was sent" record.
+      nothingSent: op?.nothingSent,
     },
   };
 }
@@ -324,12 +326,12 @@ const fieldSet = KINDS[0];
 
 describe('killed at each fault point (field set, two steps)', () => {
   const cases: { point: JournalFaultPoint; step?: number; expected: Record<string, unknown> }[] = [
-    { point: 'after-intent', expected: { status: 'failed', settledTo: 'failed', reconciled: null, recoveryWrites: 0, sends: 0, lock: 'unlocked' } },
-    { point: 'after-pre-backup', expected: { status: 'failed', settledTo: 'failed', reconciled: null, recoveryWrites: 0, sends: 0, lock: 'unlocked' } },
+    { point: 'after-intent', expected: { status: 'failed', settledTo: 'failed', reconciled: null, recoveryWrites: 0, sends: 0, lock: 'unlocked', nothingSent: true } },
+    { point: 'after-pre-backup', expected: { status: 'failed', settledTo: 'failed', reconciled: null, recoveryWrites: 0, sends: 0, lock: 'unlocked', nothingSent: true } },
     // Between the steps: step 1 applied, step 2 never sent.
     { point: 'after-outcome', step: 1, expected: { status: 'unresolved:conflict', settledTo: 'applied-unverified', reconciled: 'unresolved:conflict', recoveryWrites: 0, sends: 1, lock: 'locked' } },
     // Step 1 committed applying, the request never sent.
-    { point: 'before-remote', step: 1, expected: { status: 'unresolved:original-state', settledTo: 'applied-unverified', reconciled: 'unresolved:original-state', recoveryWrites: 0, sends: 0, lock: 'locked' } },
+    { point: 'before-remote', step: 1, expected: { status: 'unresolved:original-state', settledTo: 'applied-unverified', reconciled: 'unresolved:original-state', recoveryWrites: 0, sends: 0, lock: 'locked', nothingSent: false } },
     // The last request sent, its answer never committed.
     { point: 'after-remote', step: 2, expected: { status: 'state-verified', settledTo: 'applied-unverified', reconciled: 'state-verified', recoveryWrites: 0, sends: 2, lock: 'unlocked' } },
     // Every outcome recorded, killed before finish() committed.
@@ -391,13 +393,13 @@ describe('live database damaged after remote submission, restored from the bound
       const { run, restored } = await damagedAfterSubmission(k, (p) => damageHeader(p));
       expect(restored.markedAppliedUnverified).toEqual([run.operationId]);
       const r = await recover(k, run);
-      verdict(`${k.kind} damaged then restored`, { status: 'state-verified', settledTo: null, reconciled: 'state-verified', recoveryWrites: 0, sends: k.steps.length }, r.observed, r.op);
+      verdict(`${k.kind} damaged then restored`, { status: 'state-verified', settledTo: null, reconciled: 'state-verified', recoveryWrites: 0, sends: k.steps.length, nothingSent: false }, r.observed, r.op);
     });
     it(`${k.label}: reverted by another actor before reconciliation → unresolved (original-state), never failed, no repeat`, async () => {
       const { run } = await damagedAfterSubmission(k, (p) => damagePage(p, 2));
       await k.revert(run.operationId as string, run.target);
       const r = await recover(k, run);
-      verdict(`${k.kind} reverted by another actor`, { status: 'unresolved:original-state', reconciled: 'unresolved:original-state', recoveryWrites: 0, sends: k.steps.length, lock: 'locked' }, r.observed, r.op);
+      verdict(`${k.kind} reverted by another actor`, { status: 'unresolved:original-state', reconciled: 'unresolved:original-state', recoveryWrites: 0, sends: k.steps.length, lock: 'locked', nothingSent: false }, r.observed, r.op);
       expect(r.op?.events.map((e) => e.to)).not.toContain('failed');
     });
   }
