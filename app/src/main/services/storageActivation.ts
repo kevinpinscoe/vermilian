@@ -41,6 +41,7 @@ import {
   parseStorageMarker,
   serialiseStorageMarker,
   storageWriteGuard,
+  MACHINE_LOCAL_GUARD,
   type ArticleStamp,
   type ConfigurationChange,
   type CurrentArticles,
@@ -176,6 +177,8 @@ export async function authorizeConfigWrite(
   local: { state: LocalStorageState; corrupt: boolean },
   client: Pick<StorageActivationClient, 'listMarkers'> | null,
 ): Promise<StorageGuard> {
+  // Machine-local: refused before anything is read, the marker included (ADR-0015 D12).
+  if (!local.corrupt && local.state.mode === 'machine-local') return MACHINE_LOCAL_GUARD;
   if (!local.corrupt && local.state.mode !== mode) {
     return {
       allowed: false,
@@ -193,6 +196,10 @@ export async function authorizeConfigWrite(
 
 export async function storageStatus(deps: Pick<ActivationDeps, 'client' | 'local'>): Promise<StorageStatus> {
   const { state: local, corrupt } = await deps.local.read();
+  // Machine-local: the marker is never read (ADR-0015 D12).
+  if (!corrupt && local.mode === 'machine-local') {
+    return { local, localCorrupt: false, marker: { status: 'none' }, guard: MACHINE_LOCAL_GUARD, legacyChangedSinceActivation: null };
+  }
   const marker = await readMarker(deps.client);
   const guard = storageWriteGuard(local, marker, corrupt);
   let legacyChanged: boolean | null = null;
@@ -299,6 +306,9 @@ export async function activateWorkspaceStorage(
   const { state: local, corrupt } = await deps.local.read();
   if (corrupt) {
     return { ok: false, reason: 'local-state-corrupt', message: 'This machine\'s workspace-storage.json cannot be read; follow the RUNBOOK recovery steps before activating.' };
+  }
+  if (local.mode === 'machine-local') {
+    return { ok: false, reason: 'machine-local', message: 'Workspaces on this computer are stored on this computer; shared configuration storage is not used. Nothing was changed.' };
   }
   if (local.mode === 'per-workspace') {
     return { ok: false, reason: 'already-active', message: 'Per-workspace storage is already active on this machine.' };
@@ -512,6 +522,9 @@ export async function returnToLegacyStorage(deps: ActivationDeps, options: { con
   if (options.confirmed !== true) return { ok: false, reason: 'not-confirmed', message: 'Returning to legacy storage was not confirmed; nothing was done.' };
   const { state: local, corrupt } = await deps.local.read();
   if (corrupt) return { ok: false, reason: 'local-state-corrupt', message: 'This machine\'s workspace-storage.json cannot be read; follow the RUNBOOK recovery steps.' };
+  if (local.mode === 'machine-local') {
+    return { ok: false, reason: 'machine-local', message: 'Workspaces on this computer are stored on this computer; returning to the old shared configuration is a restore (ADR-0015 D10), not this. Nothing was changed.' };
+  }
   if (local.mode !== 'per-workspace') return { ok: false, reason: 'not-active', message: 'This machine already uses _vermilian-config.' };
 
   const marker = await readMarker(deps.client);

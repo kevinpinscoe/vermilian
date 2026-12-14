@@ -49,3 +49,13 @@ describe('preview', () => {
     ]);
   });
 });
+
+describe('storageSummary on a machine-local computer (VERM-246)', () => {
+  it('says the workspaces are on this computer, not that saving failed', () => {
+    const s = storageSummary({
+      mode: 'machine-local', generation: null, localCorrupt: false, backupFile: null, marker: 'none', markerGeneration: null,
+      activatedAt: null, guard: { allowed: false, reason: 'machine-local', message: 'x' }, legacyChangedSinceActivation: null, sharedMembership: false,
+    });
+    expect(s).toMatchObject({ tone: 'primary', title: 'Workspaces stored on this computer' });
+  });
+});

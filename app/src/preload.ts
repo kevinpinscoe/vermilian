@@ -210,6 +210,7 @@ const api: VermilianAPI = {
         debugRenameField: (field: string, newName: string | null) => ipcRenderer.invoke('e2e:renameField', field, newName),
         debugAffectedHostDecoy: (value: string | null) => ipcRenderer.invoke('e2e:affectedHostDecoy', value),
         debugGetRequiredTokenReads: () => ipcRenderer.invoke('e2e:getRequiredTokenReads'),
+        debugGetConfigArticleReads: () => ipcRenderer.invoke('e2e:getConfigArticleReads'),
         debugGetContowerCalls: () => ipcRenderer.invoke('e2e:getContowerCalls'),
         debugGetIssueWrites: () => ipcRenderer.invoke('e2e:getIssueWrites'),
         debugGetTicketReads: () => ipcRenderer.invoke('e2e:getTicketReads'),

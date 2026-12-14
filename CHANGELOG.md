@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Machine-local workspace reads** (VERM-246, ADR-0015 I3a). On a computer whose storage mode is
+  machine-local, every workspace read (the rail, Settings, board settings, dismissals and the
+  master-plan pointer) comes from the state database, and no configuration article is read.
+  Importing, migrating and quarantined workspaces are never listed or activated. Configuration
+  writes are refused until the local write paths land. Legacy and per-workspace storage are
+  unchanged. No computer is machine-local until the migration is built.
 - **Machine-local workspace store** (VERM-245, ADR-0015 D2–D4). Workspace configuration gets its own
   tables in the state database (schema v3): one validated document per workspace with a revision and
   a state (`ready`, `importing`, `migrating`, `quarantined`), its dismissals as rows, and a quarantine

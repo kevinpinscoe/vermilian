@@ -1242,6 +1242,8 @@ export interface VermilianAPI {
   // the fake accepted with the token VERMILIAN_E2E_YT_REQUIRE_TOKEN names.
   debugGetProcessLaunches?(): Promise<Array<{ seq: number; kind: string; program: string; sha256: string }>>;
   debugGetRequiredTokenReads?(): Promise<number>;
+  // VERM-246: every configuration-article read the fake YouTrack served, by kind.
+  debugGetConfigArticleReads?(): Promise<string[]>;
   /** VERM-126 (e2e build only): how many ConTower client calls the main process received. */
   debugGetContowerCalls?(): Promise<number>;
   /** e2e build only (VERM-204): ticket writes that reached the fake YouTrack. */

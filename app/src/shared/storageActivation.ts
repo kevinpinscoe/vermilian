@@ -41,8 +41,27 @@ export const STORAGE_MARKER_SCHEMA = 1;
 export const SHARED_MEMBERSHIP_MARKER_SCHEMA = 2;
 export type StorageMarkerSchema = typeof STORAGE_MARKER_SCHEMA | typeof SHARED_MEMBERSHIP_MARKER_SCHEMA;
 export const LOCAL_STORAGE_STATE_SCHEMA = 1;
+// Machine-local workspaces (ADR-0015 D8): migration's commit point replaces
+// workspace-storage.json with schema 2, mode "machine-local". Every older
+// build reads schema 2 as corrupt, so it refuses configuration writes there.
+export const MACHINE_LOCAL_STORAGE_STATE_SCHEMA = 2;
 
-export type WorkspaceStorageMode = 'legacy' | 'per-workspace';
+// `machine-local`: workspace configuration is read from this computer's state
+// database (VERM-245/246); no configuration article and no marker is read.
+export type WorkspaceStorageMode = 'legacy' | 'per-workspace' | 'machine-local';
+
+/** Whether workspaces are documents (per-workspace articles or the machine-local store), not `_vermilian-config`. */
+export function isDocumentStorage(mode: WorkspaceStorageMode): boolean {
+  return mode !== 'legacy';
+}
+
+/**
+ * Why a configuration write is refused on a machine-local computer until its
+ * write paths exist (VERM-247). Nothing is written to a tracker, ever, in
+ * this mode (ADR-0015 D12).
+ */
+export const MACHINE_LOCAL_WRITES_PENDING =
+  'Workspaces on this computer are stored on this computer, and changing them here is not available in this build yet. Nothing was saved.';
 
 /** An article's identity and version at one moment. */
 export interface ArticleStamp {
@@ -70,11 +89,13 @@ export interface StorageMarker {
 }
 
 export interface LocalStorageState {
-  schema: typeof LOCAL_STORAGE_STATE_SCHEMA;
+  schema: typeof LOCAL_STORAGE_STATE_SCHEMA | typeof MACHINE_LOCAL_STORAGE_STATE_SCHEMA;
   mode: WorkspaceStorageMode;
   generation: string | null; // the activation this machine joined; null in legacy mode
   changedAt: string | null; // ISO 8601
   backupFile: string | null; // the activation backup this machine wrote, if any
+  // machine-local only: the migration operation that committed it (ADR-0015 D8)
+  operationId?: string | null;
 }
 
 export const LEGACY_LOCAL_STATE: LocalStorageState = {
@@ -165,6 +186,19 @@ export function parseLocalStorageState(raw: string | null): { state: LocalStorag
   } catch {
     return { state: LEGACY_LOCAL_STATE, corrupt: true };
   }
+  if (isObject(v) && v.schema === MACHINE_LOCAL_STORAGE_STATE_SCHEMA && v.mode === 'machine-local') {
+    return {
+      state: {
+        schema: MACHINE_LOCAL_STORAGE_STATE_SCHEMA,
+        mode: 'machine-local',
+        generation: null,
+        changedAt: typeof v.changedAt === 'string' ? v.changedAt : null,
+        backupFile: null,
+        operationId: typeof v.operationId === 'string' ? v.operationId : null,
+      },
+      corrupt: false,
+    };
+  }
   if (!isObject(v) || v.schema !== LOCAL_STORAGE_STATE_SCHEMA) return { state: LEGACY_LOCAL_STATE, corrupt: true };
   if (v.mode === 'legacy') {
     return { state: { ...LEGACY_LOCAL_STATE, changedAt: typeof v.changedAt === 'string' ? v.changedAt : null }, corrupt: false };
@@ -213,6 +247,7 @@ export type StorageGuardReason =
   | 'retired-elsewhere' // per-workspace here, but the activation was retired
   | 'superseded' // per-workspace here, under an older generation
   | 'mode-mismatch' // a write for the other storage mode than this machine uses
+  | 'machine-local' // workspaces are on this computer; no configuration article is written (VERM-246)
   | 'not-configured'; // no configuration YouTrack to check the marker against
 
 export interface StorageGuard {
@@ -232,6 +267,9 @@ export function sharedMembershipOn(read: MarkerRead): boolean {
 const MARKER_UNVERIFIED =
   'Vermilian could not verify which configuration storage is active, so configuration changes are not being saved. ';
 
+/** The guard on a machine-local computer: no configuration article is ever written there. */
+export const MACHINE_LOCAL_GUARD: StorageGuard = { allowed: false, reason: 'machine-local', message: MACHINE_LOCAL_WRITES_PENDING };
+
 /** May this machine write configuration in its current storage mode? */
 export function storageWriteGuard(local: LocalStorageState, read: MarkerRead, localCorrupt = false): StorageGuard {
   if (localCorrupt) {
@@ -241,6 +279,7 @@ export function storageWriteGuard(local: LocalStorageState, read: MarkerRead, lo
       message: 'This machine\'s workspace storage setting (workspace-storage.json) cannot be read, so configuration changes are not being saved. See the RUNBOOK recovery steps.',
     };
   }
+  if (local.mode === 'machine-local') return MACHINE_LOCAL_GUARD;
   if (read.status === 'error') return { allowed: false, reason: 'marker-unverified', message: MARKER_UNVERIFIED + read.message };
   if (read.status === 'ambiguous') {
     return {
@@ -353,6 +392,7 @@ export function describeChange(c: ConfigurationChange): string {
 
 export type ActivationFailureReason =
   | 'not-confirmed'
+  | 'machine-local' // this computer's workspaces are machine-local (VERM-246)
   // An edit to _vermilian-config is unsaved and could not be written and
   // verified before activation, or an activation is already running (VERM-53 review).
   | 'legacy-save-unresolved'
@@ -389,6 +429,7 @@ export type ActivationResult =
 
 export type RollbackFailureReason =
   | 'not-confirmed'
+  | 'machine-local'
   | 'not-active'
   | 'local-state-corrupt'
   | 'marker-unverified'

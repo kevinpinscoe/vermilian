@@ -973,6 +973,16 @@ export function setStandupDelayForTests(ms: number, project?: string): void {
   standupDelayProject = typeof project === 'string' ? project : '';
 }
 
+// ─── Configuration-article read log (VERM-246) ──────────────────────────────
+// Every read of a configuration article — _vermilian-config, the workspace
+// articles, the storage marker, the Jira overlay, a lookup, the migration
+// sources — is recorded, so e2e can prove a machine-local computer reads none.
+// Master-plan text is tracker data and is not counted.
+const configArticleReads: string[] = [];
+export function configArticleReadsForTests(): string[] {
+  return [...configArticleReads];
+}
+
 // ─── _vermilian-config Article (in-memory) ──────────────────────────────────────
 
 export async function createVermilianArticle(
@@ -1015,6 +1025,7 @@ export function writeConfigArticleForTests(content: string): boolean {
 export async function getVermilianArticle(
   _url: string, _token: string, articleId: string,
 ): Promise<VermilianArticle | null> {
+  configArticleReads.push('_vermilian-config');
   const ws = wsArticles.get(articleId);
   if (ws) return { id: ws.id, summary: ws.summary, content: ws.content, updated: ws.updated };
   if (articleId === 'e2e-jira-article') return jiraArticle ? { ...jiraArticle } : null;
@@ -1108,6 +1119,7 @@ export function hideWorkspaceFromListingForTests(workspaceId: string, ms: number
 }
 
 export async function listWorkspaceArticles(_url: string, _token: string): Promise<WorkspaceArticleListing> {
+  configArticleReads.push('workspace-articles');
   const hidden = hiddenFromListing && Date.now() < hiddenFromListing.until
     ? workspaceArticleTitle(hiddenFromListing.workspaceId)
     : null;
@@ -1126,6 +1138,7 @@ export async function createWorkspaceArticle(
 }
 
 export async function lookupVermilianArticle(_url: string, _token: string, articleId: string): Promise<ArticleLookupResult> {
+  configArticleReads.push('lookup');
   const ws = wsArticles.get(articleId);
   if (ws) return { state: 'found', article: { ...ws, projectShortName: 'VERM' } };
   // A relaunch starts this fake empty, but a server keeps its articles: the one
@@ -1173,6 +1186,7 @@ if (wsStoreLoaded) {
 }
 
 export async function listStorageMarkerArticles(_url: string, _token: string): Promise<WorkspaceArticleListing> {
+  configArticleReads.push('storage-marker');
   return { ok: true, articles: [...wsArticles.values()].filter((a) => a.summary === STORAGE_MARKER_TITLE).map((a) => ({ ...a })) };
 }
 
@@ -1192,6 +1206,7 @@ let jiraArticle: { id: string; content: string; updated: number } | null =
     : null;
 
 export async function findJiraArticle(_url: string, _token: string): Promise<VermilianArticle | null> {
+  configArticleReads.push('jira-overlay');
   return jiraArticle ? { ...jiraArticle } : null;
 }
 
@@ -1206,6 +1221,7 @@ export async function createJiraArticle(
 // The fake holds at most one _vermilian-config and one Jira profile article.
 
 export async function listMigrationSourceArticles(_url: string, _token: string): Promise<WorkspaceArticleListing> {
+  configArticleReads.push('migration-sources');
   const articles = [
     ...(article ? [{ ...article, summary: '_vermilian-config' }] : []),
     ...(jiraArticle ? [{ ...jiraArticle, summary: '_vermilian-jira-overlay' }] : []),
