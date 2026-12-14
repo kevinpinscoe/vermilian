@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and Complete and Discard are themselves recoverable, including switching between them. Recovery
   actions run one at a time; a superseded one stops writing. Applied steps and the final state are
   checked against the actual data before the locks are released. A store error counts as a
-  rejection only when its evidence shows nothing was written; otherwise the step is succeeded or
-  uncertain, and the locks are kept. A checksummed manifest of the images makes a missing record
+  rejection only when its evidence shows nothing was written; otherwise the step is uncertain
+  (even when the write is visible, and even for the last step), and the operation keeps its locks
+  for Kevin's decision, also after a restart. A checksummed manifest of the images makes a missing record
   refuse recovery. Starting such an operation stays disabled until the write gate exists. The state
   database moves to schema v2 and the Runway database to schema v3, each after a verified
   pre-migration copy; older versions refuse both files rather than write to them.

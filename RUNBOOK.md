@@ -971,9 +971,10 @@ the steps without evidence, and switching to the other action marks it `supersed
   is checked at its target image; any difference leaves the operation unfinished and locked, as a
   conflict.
 - **An error is not a rollback.** When a store reports an error, the step's own evidence decides:
-  `rejected` only when it shows nothing applied, `succeeded` when it shows the write applied, and
-  `uncertain` when neither can be shown. The last two leave the operation `applied-unverified`
-  with its locks kept. Nothing is retried.
+  `rejected` only when it shows nothing applied; otherwise `uncertain`, with `observedWrite` saying
+  whether the write is visible. A visible write is not proof of durable completion, so even when it
+  was the last or only step the operation stays `applied-unverified` with its locks kept, also
+  after a restart and the start-up settling. Nothing is retried.
 - **Complete images.** The intent records a checksummed manifest of every item and the image
   count. A missing, extra or mismatched image record means Complete and Discard are not offered.
 - **Not usable yet.** `begin` refuses until the application write gate enforces workspace locks

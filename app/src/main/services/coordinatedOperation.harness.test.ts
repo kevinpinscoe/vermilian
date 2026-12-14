@@ -35,6 +35,7 @@ import {
   type ItemRef,
   type ItemValue,
   type ItemWrite,
+  CoordinatedStepError,
   type Participants,
   type StateParticipant,
   valueSha256,
@@ -625,7 +626,7 @@ describe('B. actual data, not records, decides success', () => {
 
 describe('C. an error after the write applied is not a rejection', () => {
   const plan2: CoordinatedStepPlan[] = [PLAN[2], PLAN[0]];
-  it('a preference write that applies, then reports an error: succeeded, operation left for recovery, locks kept', async () => {
+  it('a preference write that applies, then reports an error: uncertain (write observed), operation left for recovery, locks kept', async () => {
     await images();
     const d = newDataDir();
     const real = jsonFilePreferenceParticipant(join(d, 'preferences.json'));
@@ -640,7 +641,7 @@ describe('C. an error after the write applied is not a rejection', () => {
     const op = (await p.journal.get(h.operationId))!;
     verdict(
       'C: applied then error',
-      { status: 'applied-unverified', steps: ['succeeded', 'planned'], locks: ['ws-a', 'ws-b'] },
+      { status: 'applied-unverified', steps: ['uncertain', 'planned'], locks: ['ws-a', 'ws-b'] },
       { status, steps: op.steps.map((s) => s.status), locks: locks(p) },
     );
   });
@@ -708,4 +709,66 @@ describe('D. image completeness', () => {
       );
     });
   }
+});
+
+// ─── VERM-244 final correction (Kevin, 2026-12-14): a visible write after an error never completes ───
+
+describe('an error after the last step applied: never completed, locks kept, also after a restart', () => {
+  /** A preference participant whose write lands and then reports an error. */
+  const throwingAfterWrite = (d: string): Partial<Participants> => {
+    const real = jsonFilePreferenceParticipant(join(d, 'preferences.json'));
+    return { preferences: { read: real.read, apply: async (items) => { await real.apply(items); throw new Error('rename succeeded, directory fsync failed'); } } };
+  };
+  const cases: { name: string; plan: CoordinatedStepPlan[]; steps: string[] }[] = [
+    { name: 'single-step operation', plan: [PLAN[2]], steps: ['uncertain'] },
+    { name: 'multi-step operation, final step', plan: [PLAN[0], PLAN[2]], steps: ['succeeded', 'uncertain'] },
+  ];
+  for (const c of cases) {
+    for (const killedBeforeFinish of [false, true]) {
+      it(`${c.name}${killedBeforeFinish ? ', process killed before finishing' : ''}: applied-unverified before and after a restart`, async () => {
+        await images();
+        const d = newDataDir();
+        const p = start(d, killedBeforeFinish ? { journal: 'before-final' } : {}, throwingAfterWrite(d));
+        const h = await p.coord.begin({ kind: 'local.workspace-import', workspaceIds: ['ws-a', 'ws-b'], change: null, steps: c.plan });
+        let reported: string;
+        try {
+          await h.run();
+          reported = 'returned';
+        } catch (err) {
+          reported = err instanceof CoordinatedStepError ? err.status : String(err);
+        }
+        const outcome = ((await p.journal.get(h.operationId))!.steps.at(-1)!.outcome ?? {}) as { observedWrite?: boolean };
+        const atRun = { status: (await p.journal.get(h.operationId))!.status, locks: locks(p) };
+        const q = await restart(d);
+        const after = (await q.journal.get(h.operationId))!;
+        const offered = (await q.coord.inspect(h.operationId)).options;
+        verdict(
+          `final step error: ${c.name}${killedBeforeFinish ? ' (killed before finish)' : ''}`,
+          {
+            reported: killedBeforeFinish ? 'applying' : 'applied-unverified',
+            observedWrite: true,
+            atRun: { status: killedBeforeFinish ? 'applying' : 'applied-unverified', locks: ['ws-a', 'ws-b'] },
+            afterRestart: { status: 'applied-unverified', steps: c.steps, locks: ['ws-a', 'ws-b'] },
+            recoveryOffered: { complete: true, discard: true, leaveUnresolved: true },
+          },
+          {
+            reported,
+            observedWrite: outcome.observedWrite,
+            atRun,
+            afterRestart: { status: after.status, steps: after.steps.map((s) => s.status), locks: locks(q) },
+            recoveryOffered: { complete: offered.complete.offered, discard: offered.discard.offered, leaveUnresolved: offered.leaveUnresolved.offered },
+          },
+        );
+      });
+    }
+  }
+
+  it('the normal path still completes and releases the locks', async () => {
+    await images();
+    const d = newDataDir();
+    const p = start(d);
+    const h = await p.coord.begin({ kind: 'local.workspace-import', workspaceIds: ['ws-a', 'ws-b'], change: null, steps: [PLAN[0], PLAN[2]] });
+    const r = await h.run();
+    verdict('final step normal', { status: 'completed', locks: [] }, { status: r.status, locks: locks(p) });
+  });
 });

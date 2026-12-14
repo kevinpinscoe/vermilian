@@ -1037,9 +1037,29 @@ export class CoordinatedHandle {
       const applied = await this.evidenceAfterError(stepNo, step);
       let status: OperationStatus = 'applying';
       try {
-        if (applied === false) await this.handle.recordOutcome(stepNo, 'rejected', { message, evidence: 'the step did not apply (its own evidence)' });
-        else if (applied === true) await this.handle.recordOutcome(stepNo, 'succeeded', { message, evidence: 'the step applied although its store reported an error' });
-        else await this.handle.recordOutcome(stepNo, 'uncertain', { message, evidence: 'whether the step applied cannot be established' });
+        if (applied === false) {
+          await this.handle.recordOutcome(stepNo, 'rejected', { message, evidence: 'the step did not apply (its own evidence)' });
+        } else {
+          // A write seen after an error is not verified durable completion:
+          // the step is recorded uncertain (whatever it was recorded as), so
+          // finishing here, or settling after a restart, leaves the operation
+          // applied-unverified with its locks. Nothing is replayed.
+          await this.coord._journal()._write('Recording an uncertain step', (db, at) => {
+            const row = readOperation(db, operationId)?.steps.find((s) => Number(s.step_no) === stepNo);
+            if (!row) throw new Error(`Operation ${operationId} has no step ${stepNo}`);
+            writeStepRow(db, {
+              ...row,
+              step_no: stepNo,
+              status: 'uncertain',
+              outcome: JSON.stringify({
+                message,
+                observedWrite: applied === true,
+                evidence: applied === true ? 'the write is visible, but its store reported an error: durable completion is not established' : 'whether the step applied cannot be established',
+              }),
+              updated_at: at,
+            });
+          });
+        }
         status = (await this.handle.finish()).status;
       } catch {
         // The journal itself failed: the step stays applying, settled at the next start.
@@ -1054,9 +1074,10 @@ export class CoordinatedHandle {
   }
 
   /**
-   * After a store reported an error: true when the step's evidence shows it
-   * applied, false when it shows it did not, null when that cannot be
-   * established.
+   * After a store reported an error: true when the step's write is visible,
+   * false when its evidence shows it did not apply, null when that cannot be
+   * established. Only false is a rejection; a visible write is still
+   * recorded uncertain (see runStep).
    *   - state: rows and step status commit together, so the status decides;
    *   - Runway: rows and marker commit together, so the marker decides;
    *   - preferences: every value at its after-image (applied) or every value
