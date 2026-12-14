@@ -89,6 +89,8 @@ test.describe('Add projects to a workspace', () => {
     await page.locator('[data-testid="add-projects-save"]').click();
 
     await expect(page.locator('nav').getByText('Unassigned', { exact: true })).toBeVisible();
+    // Unassigned starts collapsed (VERM-266); expand it to see the projects.
+    await page.locator('[data-testid="rail-unassigned-toggle"]').click();
     await expect(page.locator(`[data-nav-project-name="${moved}"]`)).toBeVisible();
   });
 

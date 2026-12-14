@@ -530,6 +530,49 @@
   letter-spacing: 0.5px;
 }
 
+.pinnedNav {
+  flex-shrink: 0;
+  padding: 4px 0 2px;
+  border-bottom: 1px solid var(--ui-border-color, rgba(0, 0, 0, 0.08));
+}
+
+.unassignedToggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 16px 2px 8px;
+  background: none;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+}
+
+.unassignedToggle:hover {
+  background: var(--primary-hover-color, rgba(0, 0, 0, 0.04));
+}
+
+.unassignedToggle:focus-visible {
+  outline: 2px solid var(--primary-color, #0073ea);
+  outline-offset: -2px;
+}
+
+.unassignedChevron {
+  width: 12px;
+  font-size: 10px;
+  color: var(--nav-secondary-text-color, #444444);
+}
+
+.unassignedCount {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--nav-secondary-text-color, #444444);
+}
+
+.unassignedToggle .unassignedLabel {
+  padding: 0;
+}
+
 .unassignedLabel {
   padding: 4px 16px 2px;
   color: var(--nav-secondary-text-color, #444444);

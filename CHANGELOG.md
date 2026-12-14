@@ -204,6 +204,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Runway is always reachable from the rail** (VERM-266). Priority Desk, Runway and All tasks
+  are pinned above the scrolling tree, so a long folder or Unassigned list can no longer scroll them
+  out of view. The Unassigned section collapses from its header, starts collapsed, shows its project
+  count, and remembers the choice per workspace on this computer.
 - **Durable commits on macOS** (VERM-265). On macOS `fsync()` does not flush the drive's write
   cache, and SQLite asks for `F_FULLFSYNC` only when `fullfsync` is on, which it is not by default.
   So, on a Mac, `synchronous=FULL` did not make a commit to the state database (operation journal

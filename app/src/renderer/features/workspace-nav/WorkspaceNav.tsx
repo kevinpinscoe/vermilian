@@ -32,6 +32,15 @@ import { MASTER_PLAN_QUERY_KEY } from '../priority-desk/masterPlanApi';
 import { ManageWorkspacesModal } from './ManageWorkspacesModal';
 import { AddProjectsModal } from './AddProjectsModal';
 import styles from './WorkspaceNav.module.css';
+import { readUnassignedExpanded, writeUnassignedExpanded } from './unassignedSection';
+
+function safeLocalStorage(): Storage | undefined {
+  try {
+    return localStorage;
+  } catch {
+    return undefined;
+  }
+}
 
 interface WorkspaceNavProps {
   onOpenSettings: () => void;
@@ -969,6 +978,18 @@ export function WorkspaceNav({
   const assignedIds = config ? allAssignedProjectIds(config) : new Set<string>();
   const unassignedProjects = allProjects.filter((p) => !assignedIds.has(p.id));
 
+  // The Unassigned section's expansion, per workspace on this computer (VERM-266).
+  const unassignedWorkspaceId = activeWorkspaceId || config?.activeWorkspaceId || '';
+  const [unassignedExpandedFor, setUnassignedExpandedFor] = useState<Record<string, boolean>>({});
+  const unassignedExpanded =
+    unassignedExpandedFor[unassignedWorkspaceId] ?? readUnassignedExpanded(safeLocalStorage(), unassignedWorkspaceId);
+  const toggleUnassigned = () => {
+    const next = !unassignedExpanded;
+    writeUnassignedExpanded(safeLocalStorage(), unassignedWorkspaceId, next);
+    setUnassignedExpandedFor((m) => ({ ...m, [unassignedWorkspaceId]: next }));
+  };
+
+
   function handleSelectProject(p: YouTrackProject) {
     setActiveProject(p.id, p.shortName);
   }
@@ -1178,46 +1199,10 @@ export function WorkspaceNav({
         />
       )}
 
-      {/* Tree body */}
-      <div className={styles.treeBody}>
-      <DndContext sensors={sensors} collisionDetection={closestCenter}
-        onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
-        {isLoading && (
-          <div className={styles.loaderWrap}>
-            <Loader size={20} />
-          </div>
-        )}
-
-        {!isLoading && activeWorkspace && (
-          <>
-            {/* First layout not stored (VERM-161): say so for as long as it is true. */}
-            {!contentCollapsed && unsavedDefault && config && (
-              <div className={styles.emptyHint} data-testid="unsaved-layout" role="alert" style={{ padding: '8px 12px' }}>
-                <Text type="text2">This layout could not be saved.</Text>
-                <button
-                  type="button"
-                  data-testid="unsaved-layout-retry"
-                  disabled={saveConfig.isPending}
-                  onClick={() => saveConfig.mutate({ config, base: null })}
-                >
-                  Retry
-                </button>
-              </div>
-            )}
-            {/* Fresh-install onboarding prompt — shown until the user organizes projects
-                into folders, or dismisses it (dismissal persists per-machine). */}
-            {!contentCollapsed && !bannerDismissed && activeWorkspace.folders.length <= 1 && (
-              <div className={styles.onboardingBanner}>
-                <AttentionBox
-                  type="primary"
-                  title="Organize your projects"
-                  text="Create folders and drag projects into them, or right-click a folder to manage it."
-                  onClose={dismissBanner}
-                  closeButtonAriaLabel="Dismiss onboarding tip"
-                />
-              </div>
-            )}
-
+      {/* Desk, Runway and All tasks stay above the scrolling tree, so a long
+          folder or Unassigned list never pushes them out of view (VERM-266). */}
+      {!isLoading && activeWorkspace && (
+        <div className={styles.pinnedNav} data-testid="rail-pinned-nav">
             {/* Priority Desk — first-class entry above All tasks (VERM-5) */}
             <button
               type="button"
@@ -1261,6 +1246,48 @@ export function WorkspaceNav({
                 <Text type="text2" className={styles.allTasksLabel}>All tasks</Text>
               )}
             </button>
+        </div>
+      )}
+
+      {/* Tree body */}
+      <div className={styles.treeBody} data-testid="rail-tree">
+      <DndContext sensors={sensors} collisionDetection={closestCenter}
+        onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
+        {isLoading && (
+          <div className={styles.loaderWrap}>
+            <Loader size={20} />
+          </div>
+        )}
+
+        {!isLoading && activeWorkspace && (
+          <>
+            {/* First layout not stored (VERM-161): say so for as long as it is true. */}
+            {!contentCollapsed && unsavedDefault && config && (
+              <div className={styles.emptyHint} data-testid="unsaved-layout" role="alert" style={{ padding: '8px 12px' }}>
+                <Text type="text2">This layout could not be saved.</Text>
+                <button
+                  type="button"
+                  data-testid="unsaved-layout-retry"
+                  disabled={saveConfig.isPending}
+                  onClick={() => saveConfig.mutate({ config, base: null })}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {/* Fresh-install onboarding prompt — shown until the user organizes projects
+                into folders, or dismisses it (dismissal persists per-machine). */}
+            {!contentCollapsed && !bannerDismissed && activeWorkspace.folders.length <= 1 && (
+              <div className={styles.onboardingBanner}>
+                <AttentionBox
+                  type="primary"
+                  title="Organize your projects"
+                  text="Create folders and drag projects into them, or right-click a folder to manage it."
+                  onClose={dismissBanner}
+                  closeButtonAriaLabel="Dismiss onboarding tip"
+                />
+              </div>
+            )}
 
             {/* Folders — sortable */}
             {(() => {
@@ -1325,15 +1352,27 @@ export function WorkspaceNav({
               </>
             )}
 
-            {/* Unassigned projects — not yet in any workspace folder */}
+            {/* Unassigned projects — not yet in any workspace folder. Collapsible,
+                collapsed by default, remembered per workspace (VERM-266). */}
             {unassignedProjects.length > 0 && (
-              <div className={styles.folder}>
+              <div className={styles.folder} data-testid="rail-unassigned">
                 {!contentCollapsed && (
-                  <Text type="text2" weight="medium" className={styles.unassignedLabel}>
-                    Unassigned
-                  </Text>
+                  <button
+                    type="button"
+                    data-testid="rail-unassigned-toggle"
+                    className={styles.unassignedToggle}
+                    aria-expanded={unassignedExpanded}
+                    onClick={toggleUnassigned}
+                    title={unassignedExpanded ? 'Hide unassigned projects' : 'Show unassigned projects'}
+                  >
+                    <span className={styles.unassignedChevron} aria-hidden="true">{unassignedExpanded ? '▾' : '▸'}</span>
+                    <Text type="text2" weight="medium" className={styles.unassignedLabel}>
+                      Unassigned
+                    </Text>
+                    <span className={styles.unassignedCount} data-testid="rail-unassigned-count">{unassignedProjects.length}</span>
+                  </button>
                 )}
-                {unassignedProjects.map((p) => (
+                {unassignedExpanded && unassignedProjects.map((p) => (
                   <ProjectRow
                     key={p.id}
                     project={p}
