@@ -12,6 +12,7 @@ import {
   JournalRefusedError,
   OperationJournal,
   assertNoCredential,
+  nothingSent,
   type JournalProgress,
 } from './operationJournal';
 import { operationKind, operationKinds, registerOperationKind, TRACKER_OPERATION_KINDS } from './operationKinds';
@@ -173,6 +174,7 @@ describe('begin', () => {
     expect(op?.status).toBe('failed');
     expect(op?.events.at(-1)?.note).toMatch(/^not started: the pre-operation boundary backup failed/);
     expect(op?.steps.map((s) => s.status)).toEqual(['planned']);
+    expect(op?.nothingSent).toBe(true);
     expect(store.lockState('ws-a')).toEqual({ state: 'unlocked' });
   });
 
@@ -225,11 +227,14 @@ describe('steps and finish', () => {
     await expect(a.runStep(2, () => Promise.reject({ status: 400, message: 'Bad field' }))).rejects.toMatchObject({ status: 400 });
     expect((await a.finish()).status).toBe('failed');
     expect((await journal.get(a.operationId))?.steps.map((s) => s.status)).toEqual(['succeeded', 'rejected']);
+    // failed from a recorded rejection: something was sent.
+    expect((await journal.get(a.operationId))?.nothingSent).toBe(false);
     expect(store.lockState('ws-a')).toEqual({ state: 'unlocked' });
 
     const b = await journal.begin({ ...base, kind: 'test.set', workspaceIds: ['ws-a'], steps: ['one'] });
     await expect(b.runStep(1, () => Promise.reject(new TypeError('fetch failed')))).rejects.toThrow('fetch failed');
     expect((await b.finish()).status).toBe('applied-unverified');
+    expect((await journal.get(b.operationId))?.nothingSent).toBe(false);
     expect(store.lockState('ws-a')).toMatchObject({ state: 'locked', operationId: b.operationId });
   });
 
@@ -242,6 +247,8 @@ describe('steps and finish', () => {
     const g = await journal.begin({ ...base, kind: 'test.set', steps: ['one'] });
     await g.abandon('cancelled before sending');
     expect((await journal.get(g.operationId))?.events.at(-1)?.note).toBe('not started: cancelled before sending; nothing was sent');
+    expect((await journal.get(g.operationId))?.nothingSent).toBe(true);
+    expect((await journal.get(h.operationId))?.nothingSent).toBe(false);
   });
 
   it('never records a credential in a step outcome', async () => {
@@ -317,6 +324,7 @@ describe('settleInterrupted', () => {
     expect(report.interrupted.map((o) => o.operationId).sort()).toEqual(['done', 'mid', 'p']);
     expect(Object.fromEntries(report.settled.map((s) => [s.operationId, s.to]))).toEqual({ p: 'failed', done: 'completed', mid: 'applied-unverified' });
     expect(report.needsReconciliation).toEqual(['mid']);
+    expect(Object.fromEntries(await Promise.all(['p', 'done', 'mid'].map(async (id) => [id, (await journal.get(id))?.nothingSent])))).toEqual({ p: true, done: false, mid: false });
     expect((await journal.get('mid'))?.steps.map((s) => s.status)).toEqual(['uncertain', 'planned']);
     expect(store.lockState('ws-p')).toEqual({ state: 'unlocked' });
     expect(store.lockState('ws-m')).toMatchObject({ state: 'locked', operationId: 'mid' });
@@ -486,6 +494,17 @@ describe('another installation', () => {
     expect(settled.settled).toEqual([]);
     await expect(there.journal.reconcile(h.operationId, async () => ({ state: 'intended' }))).rejects.toMatchObject({ code: 'not-reconcilable' });
     expect(readFileSync(join(other, INSTALLATION_FILENAME), 'utf8')).not.toContain(store.installationId as string);
+  });
+});
+
+describe('nothingSent', () => {
+  it('is true only for a failed operation none of whose steps was started', () => {
+    expect(nothingSent('failed', ['planned', 'planned'])).toBe(true);
+    expect(nothingSent('failed', ['succeeded', 'rejected'])).toBe(false);
+    expect(nothingSent('failed', ['rejected', 'planned'])).toBe(false);
+    expect(nothingSent('failed', [])).toBe(false);
+    // A restored pending operation keeps planned steps but may have sent since its backup.
+    for (const status of OPERATION_STATUSES.filter((x) => x !== 'failed')) expect(nothingSent(status, ['planned'])).toBe(false);
   });
 });
 
