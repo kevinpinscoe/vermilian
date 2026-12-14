@@ -922,6 +922,78 @@ next start would.
 **Not provided:** atomicity of remote writes, and any lock between computers. Locks are local to
 this installation.
 
+### Coordinated local operations (VERM-244)
+
+An operation that changes more than one local store (the state database, the Runway database, a
+preferences file) cannot be one transaction. ADR-0015 D13 makes it **recoverable** instead. Code:
+`app/src/main/services/coordinatedOperation.ts`. The kinds are `local.workspace-migration`,
+`local.workspace-import`, `local.workspace-delete`, `local.membership-change` and
+`local.import-association` (`operationKinds.ts`, `coordinated: true`). The consumers (migration,
+import, deletion, membership, VERM-133) build on it, and the recovery controls (VERM-179) present
+its `inspect()` result.
+
+**What is recorded before anything changes** (one state-database transaction): the intent, every
+affected workspace's **lock**, and for every item the operation may change its **before-image**
+(NULL when absent) and **after-image**, each with its SHA-256, in `operation_image`. Then a
+verified Runway backup (`runway-backups/runway-operation-<operation>-<UTC>.sqlite`, recorded in
+`operation_backup`; named unlike the pre-import backups, so their retention never removes it) and
+the journal's boundary backup. If any of that fails, nothing starts.
+
+**Each step leaves its own evidence:** a state step commits its rows and its step status together;
+a Runway step commits its rows and an `operation_step_marker` row together (Runway schema v3); a
+preference step is one atomic file replacement, proved by the file holding the after-image.
+
+**After an interruption** the start-up settling (above) leaves a coordinated operation with any
+step applied as `applied-unverified`, its locks kept; tracker reconciliation refuses it. Kevin
+decides, from `inspect()`:
+
+| Action | Offered only when | Does |
+| --- | --- | --- |
+| Complete | images verify; every store and every step's evidence can be read; the staged input (if any) still has its SHA-256; no item holds a value the operation neither started from nor wrote | moves every item still at its before-image to its after-image |
+| Discard | the same, without the staged input | moves every item still at its after-image back to its before-image (absent items removed); the operation becomes `failed` ("discarded") |
+| Leave unresolved | always | `unresolved`, locks kept, a `coordinated-operation` finding recorded |
+
+Discard reads only the recorded before-images, never a backup, so a backup that fails verification
+is never restored. An item changed by something else is a **conflict**: neither action is offered,
+and an action that meets one stops before changing that step. Complete and Discard are recorded as
+a **recovery action** before any step runs; each recovery step's evidence is keyed by operation,
+action and step. An interrupted action is shown again with its progress; continuing it runs only
+the steps without evidence, and switching to the other action marks it `superseded`.
+
+**Safeguards** (Kevin's corrections, 2026-12-14):
+
+- **One recovery at a time.** Complete, Discard and Leave unresolved are serialized per state
+  database, from their first read to their last write. Before every step and before finishing, an
+  action checks that it is still the running one; a superseded action writes nothing more and never
+  releases a lock.
+- **Data, not records.** A step recorded as applied, or with its Runway marker, counts only when
+  its items actually hold the target image. Before the locks are released, every item in every store
+  is checked at its target image; any difference leaves the operation unfinished and locked, as a
+  conflict.
+- **An error is not a rollback.** When a store reports an error, the step's own evidence decides:
+  `rejected` only when it shows nothing applied; otherwise `uncertain`, with `observedWrite` saying
+  whether the write is visible. A visible write is not proof of durable completion, so even when it
+  was the last or only step the operation stays `applied-unverified` with its locks kept, also
+  after a restart and the start-up settling. Nothing is retried.
+- **Complete images.** The intent records a checksummed manifest of every item and the image
+  count. A missing, extra or mismatched image record means Complete and Discard are not offered.
+- **Not usable yet.** `begin` refuses until the application write gate enforces workspace locks
+  on every local write path (VERM-247 sets `writeGateEnforced`). Recovering an operation that is
+  already recorded is never gated.
+
+**Schema versions.** These records raised `vermilian-state.sqlite` to schema **v2** and
+`runway-metadata.sqlite` to schema **v3**. Each migrates on first open after a verified
+pre-migration copy (`state-backups/…pre-migration…`, `runway-backups/runway-pre-v3-migration-…`).
+An older Vermilian then refuses both files as newer schemas instead of writing to them (ADR-0015
+R-a): rolling back past this version needs the pre-migration copies, never a downgrade in place.
+Runway snapshots from v1 and v2 builds still import (upgraded in the staged copy); a snapshot's step
+markers are never imported.
+
+**Harness (AI-151):** `pnpm vitest run src/main/services/coordinatedOperation.harness.test.ts`,
+with `VERMILIAN_COORD_EVIDENCE_DIR` set to keep the summary. It kills the operation at every step
+and every recovery step (Complete interrupted then Discard, and the reverse) and checks that every
+store ends at the before- or after-image with no duplicate rows.
+
 ### Damaged state database
 
 **Detected at start-up:** a damaged header, a failed `quick_check`, a missing journal table, or a

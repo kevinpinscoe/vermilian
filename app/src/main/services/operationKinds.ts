@@ -33,6 +33,13 @@ export interface OperationKindSpec {
   recognition: EffectRecognition;
   /** How the effect is recognized, in words, for the documentation and Kevin's review. */
   recognizedBy: string;
+  /**
+   * A coordinated local operation (ADR-0015 D13, VERM-244): its steps change
+   * local stores, never the tracker, and leave their own evidence. One that
+   * is interrupted after any step applied waits for Kevin's Complete, Discard
+   * or Leave unresolved, with its locks kept.
+   */
+  coordinated?: boolean;
 }
 
 const KIND = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
@@ -79,8 +86,23 @@ export const TRACKER_OPERATION_KINDS: readonly OperationKindSpec[] = [
   },
 ];
 
+const LOCAL_EVIDENCE =
+  "Each step's own evidence: a state-database step's recorded status, a Runway step's marker, a preference step's values against its after-image.";
+
+/**
+ * The coordinated local kinds of ADR-0015 D13. Their steps are idempotent:
+ * every step writes recorded values and checks its marker first.
+ */
+export const LOCAL_OPERATION_KINDS: readonly OperationKindSpec[] = [
+  { kind: 'local.workspace-migration', owner: 'workspace', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true },
+  { kind: 'local.workspace-import', owner: 'workspace', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true },
+  { kind: 'local.workspace-delete', owner: 'workspace', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true },
+  { kind: 'local.membership-change', owner: 'membership', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true },
+  { kind: 'local.import-association', owner: 'import', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true },
+];
+
 const registry = new Map<string, OperationKindSpec>();
-for (const spec of TRACKER_OPERATION_KINDS) registry.set(spec.kind, spec);
+for (const spec of [...TRACKER_OPERATION_KINDS, ...LOCAL_OPERATION_KINDS]) registry.set(spec.kind, spec);
 
 /**
  * Registers a kind. A kind is registered once; registering it again with

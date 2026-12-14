@@ -12,15 +12,18 @@
 //      reach the live database. The user's file is never opened by SQLite,
 //      so not even a journal is created beside it.
 //   2. Validate the staged copy (read-only): integrity_check, the Runway
-//      application_id, a schema version this build reads (1 or 2), a schema
-//      identical to the one that version created (v2 snapshots also carry
-//      `runway_snapshot_info`), Jira-only Desk issue IDs, well-formed Runway
+//      application_id, a schema version this build reads (1, 2 or 3), a
+//      schema identical to the one that version created (v2 and later
+//      snapshots also carry `runway_snapshot_info`), Jira-only Desk issue IDs, well-formed Runway
 //      order rows (dense 1..N per workspace), and a dry run that inserts every
 //      row into an empty in-memory database with the live schema, so every
-//      CHECK and both unique indexes are proven. A version 1 snapshot is then
-//      upgraded to version 2 IN THE STAGED COPY ONLY (VERM-79) — the same
-//      additive migration the live database gets — and validated again as
-//      version 2. The live database is never migrated by an import.
+//      CHECK and both unique indexes are proven. An older snapshot is then
+//      upgraded to the current version IN THE STAGED COPY ONLY (VERM-79,
+//      VERM-244) — the same additive migrations the live database gets — and
+//      validated again. The live database is never migrated by an import.
+//      A v3 snapshot's operation step markers are evidence of the exporting
+//      computer's own operations: they are never imported, and the live
+//      markers are never replaced.
 //   3. The user sees a preview and confirms (renderer).
 //   4. Revalidate: the chosen file must still hash to what was previewed and
 //      the staged copy must still validate to the same content.
@@ -53,6 +56,8 @@ import {
   RUNWAY_SCHEMA_V1,
   RUNWAY_SCHEMA_V2,
   RUNWAY_SCHEMA_V2_ADDITIONS,
+  RUNWAY_SCHEMA_V3,
+  RUNWAY_SCHEMA_V3_ADDITIONS,
   RUNWAY_SCHEMA_VERSION,
   RUNWAY_V1_TABLES,
 } from './runwayDb';
@@ -143,8 +148,8 @@ export interface RunwaySnapshotInspection {
 
 export interface StagedRunwaySnapshot extends RunwaySnapshotInspection {
   /**
-   * The schema version of the file the user chose. 1 means it was upgraded
-   * to version 2 in the staged copy; `schemaVersion` is then 2.
+   * The schema version of the file the user chose. An older one was
+   * upgraded in the staged copy; `schemaVersion` is then the current one.
    */
   originalSchemaVersion: number;
   /** Identifies this preview; the confirm must present it. */
@@ -230,11 +235,12 @@ function schemaObjects(db: DatabaseSync, schema = 'main'): string[] {
 }
 
 // The exact schema a snapshot of each version has: v1 as Vermilian v1
-// exported it, v2 as this build exports it (live v2 plus the snapshot-only
-// origin table).
+// exported it, v2 and v3 as those versions export them (the live schema plus
+// the snapshot-only origin table).
 const SNAPSHOT_DDL: Record<number, string> = {
   1: RUNWAY_SCHEMA_V1,
   2: RUNWAY_SCHEMA_V2 + RUNWAY_SNAPSHOT_INFO_DDL,
+  3: RUNWAY_SCHEMA_V3 + RUNWAY_SNAPSHOT_INFO_DDL,
 };
 const expectedSchemaCache = new Map<number, string[]>();
 function expectedSchema(version: number): string[] {
@@ -398,17 +404,20 @@ function validateRunwayItems(db: DatabaseSync): void {
   }
 }
 
-// Upgrades a validated version 1 STAGED copy to version 2 in place: the same
-// additive migration openRunwayDb applies to a live v1 file, plus the empty
-// snapshot-only origin table, so the copy validates as a v2 snapshot that
-// records no origin. Only ever called on the private staged copy.
-function upgradeStagedCopy(stagedPath: string): void {
+// Upgrades a validated older STAGED copy to the current version in place: the
+// same additive migrations openRunwayDb applies to a live file (plus, for v1,
+// the empty snapshot-only origin table), so the copy validates as a current
+// snapshot. Only ever called on the private staged copy.
+function upgradeStagedCopy(stagedPath: string, from: number): void {
   const db = new DatabaseSync(stagedPath);
   try {
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.exec(RUNWAY_SCHEMA_V2_ADDITIONS);
-      db.exec(RUNWAY_SNAPSHOT_INFO_DDL);
+      if (from === 1) {
+        db.exec(RUNWAY_SCHEMA_V2_ADDITIONS);
+        db.exec(RUNWAY_SNAPSHOT_INFO_DDL);
+      }
+      if (from <= 2) db.exec(RUNWAY_SCHEMA_V3_ADDITIONS);
       db.exec(`PRAGMA user_version = ${RUNWAY_SCHEMA_VERSION}`);
       db.exec('COMMIT');
     } catch (err) {
@@ -455,11 +464,11 @@ export function stageRunwaySnapshot(sourcePath: string, stagingDir: string): Sta
   try {
     let inspection = inspectRunwaySnapshot(stagedPath);
     const originalSchemaVersion = inspection.schemaVersion;
-    if (originalSchemaVersion === 1) {
+    if (originalSchemaVersion < RUNWAY_SCHEMA_VERSION) {
       try {
-        upgradeStagedCopy(stagedPath);
+        upgradeStagedCopy(stagedPath, originalSchemaVersion);
       } catch (err) {
-        throw new RunwayImportError('invalid-source', `The version 1 snapshot could not be upgraded: ${messageOf(err)}`);
+        throw new RunwayImportError('invalid-source', `The version ${originalSchemaVersion} snapshot could not be upgraded: ${messageOf(err)}`);
       }
       inspection = inspectRunwaySnapshot(stagedPath);
     }

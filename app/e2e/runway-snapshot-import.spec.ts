@@ -260,7 +260,7 @@ test.describe('Runway snapshot import', () => {
     await expect(page.getByTestId('runway-import-exported-by')).toHaveText(os.hostname());
     await expect(page.getByTestId('runway-import-export-time')).not.toHaveText(/Not recorded/);
     await expect(page.getByText('File last modified (file metadata, not the export time)')).toBeVisible();
-    await expect(page.getByTestId('runway-import-schema')).toHaveText('Version 2');
+    await expect(page.getByTestId('runway-import-schema')).toHaveText('Version 3');
     await expect(page.getByTestId('runway-import-snapshot-counts')).toHaveText('3 entries, 0 dismissals; Runway order empty');
     await expect(page.getByTestId('runway-import-live-counts')).toHaveText('4 entries, 0 dismissals; Runway order empty');
     // prepare() changed live data after the export, so the preview warns first.
@@ -437,13 +437,13 @@ test.describe('Runway snapshot import', () => {
     app = await launchAppWithUserDataDir(userDataDir);
     const page = await ready(app);
 
-    // First use migrates the live file to v2, keeping its rows, after a copy.
+    // First use migrates the live file to the current schema (v3), keeping its rows, after a copy.
     expect(await list(page, 'workspace-default')).toEqual([
       { issueId: 'jira:LOCAL-1', focusRank: 1, whyNow: 'local v1 entry' },
     ]);
     const preMigration = fs.readdirSync(path.join(userDataDir, 'runway-backups'));
     expect(preMigration).toHaveLength(1);
-    expect(preMigration[0]).toMatch(/^runway-pre-v2-migration-\d{8}-\d{6}\.sqlite$/);
+    expect(preMigration[0]).toMatch(/^runway-pre-v3-migration-\d{8}-\d{6}\.sqlite$/);
     const copy = new DatabaseSync(path.join(userDataDir, 'runway-backups', preMigration[0]), { readOnly: true });
     try {
       expect(copy.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
@@ -487,7 +487,7 @@ test.describe('Runway snapshot import', () => {
     expect(fs.readdirSync(path.join(userDataDir, 'runway-backups')).filter((n) => n.startsWith('runway-before-import-'))).toHaveLength(1);
   });
 
-  test('restores a populated v2 snapshot from another computer, warning first about newer local changes', async () => {
+  test('restores a populated snapshot from another computer, warning first about newer local changes', async () => {
     // "The other computer": Desk data plus a Runway order, then exported.
     const otherDir = freshUserDataDir();
     try {
@@ -517,7 +517,7 @@ test.describe('Runway snapshot import', () => {
       const snapshot = path.join(outDir, 'v2-snapshot.sqlite');
       await stubSaveDialog(app, snapshot);
       const exported = await page.evaluate(() => window.vermilian.runwayExportSnapshot());
-      expect(exported).toMatchObject({ ok: true, canceled: false, snapshot: { schemaVersion: 2, exportedBy: os.hostname() } });
+      expect(exported).toMatchObject({ ok: true, canceled: false, snapshot: { schemaVersion: 3, exportedBy: os.hostname() } });
       await app.close();
       app = undefined;
 
@@ -529,7 +529,7 @@ test.describe('Runway snapshot import', () => {
       await stubOpenDialog(app, snapshot);
       await openAdvanced(page);
       await page.locator('[data-testid="runway-import-btn"]').click();
-      await expect(page.getByTestId('runway-import-schema')).toHaveText('Version 2');
+      await expect(page.getByTestId('runway-import-schema')).toHaveText('Version 3');
       await expect(page.getByTestId('runway-import-exported-by')).toHaveText(os.hostname());
       await expect(page.getByTestId('runway-import-export-time')).not.toHaveText(/Not recorded/);
       await expect(page.getByTestId('runway-import-snapshot-counts')).toHaveText('3 entries, 0 dismissals; Runway order 5 rows');

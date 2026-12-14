@@ -27,7 +27,7 @@ import { join } from 'node:path';
 import { DatabaseSync, backup } from 'node:sqlite';
 import { directorySyncSupported, ensureDurableDirectory, fsyncDirectory, fsyncDirectoryAsync, fsyncFile, fsyncFileAsync } from './stateFiles';
 import {
-  JOURNAL_TABLES,
+  presentJournalTables,
   JournalDamageError,
   STATE_APPLICATION_ID,
   STATE_MIGRATIONS,
@@ -282,7 +282,8 @@ function linkToFreeName(tmp: string, dir: string, kind: BackupKind, now: Date): 
  * keeps a boundary backup of a large journal fast.
  */
 export function verifyReadBack(copy: DatabaseSync, live: DatabaseSync, operationId?: string): void {
-  for (const table of JOURNAL_TABLES) {
+  // The tables the live database holds: fewer in an older one being backed up before its migration.
+  for (const table of presentJournalTables(live)) {
     const want = tableRowCount(live, table);
     const got = tableRowCount(copy, table);
     if (got !== want) throw new Error(`the backup holds ${got} ${table} rows, the database ${want}`);

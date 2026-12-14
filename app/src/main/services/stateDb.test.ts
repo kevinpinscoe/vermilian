@@ -13,6 +13,7 @@ import {
   STATE_DB_FILENAME,
   STATE_SCHEMA_VERSION,
   STATE_V1_TABLES,
+  STATE_V2_TABLES,
   openStateDb,
   readOperation,
   rowChecksum,
@@ -70,8 +71,8 @@ function closeAll() {
 const sha = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 /** A ready database with enough operations to span many pages, closed. */
-function populated(count = 200): string {
-  const r = ready();
+function populated(count = 200, currentVersion = STATE_SCHEMA_VERSION): string {
+  const r = ready({ currentVersion });
   for (let i = 0; i < count; i++) {
     seedOperation(r.db, { id: `op-${String(i).padStart(4, '0')}`, installationId: r.installationId, status: 'completed', padding: 400 });
   }
@@ -223,15 +224,11 @@ describe('refused untouched', () => {
   });
 });
 
-describe('migration (v1 to a test v2)', () => {
-  const v2 = { 1: (db: DatabaseSync) => db.exec('ALTER TABLE run ADD COLUMN note TEXT') };
-
+describe('migration (v1 to v2, VERM-244)', () => {
   it('takes the pre-migration backup first, then migrates under BEGIN IMMEDIATE', () => {
-    populated(3);
+    populated(3, 1);
     const calls: number[] = [];
     const r = ready({
-      migrations: v2,
-      currentVersion: 2,
       preMigrationBackup: (db, from) => {
         calls.push(from);
         expect(pragmaInt(db, 'user_version')).toBe(1); // before the migration
@@ -241,16 +238,29 @@ describe('migration (v1 to a test v2)', () => {
     expect(calls).toEqual([1]);
     expect(r.migratedFrom).toEqual({ version: 1, backupPath: '/backups/pre' });
     expect(pragmaInt(r.db, 'user_version')).toBe(2);
-    expect(r.db.prepare(`SELECT count(*) AS n FROM pragma_table_info('run') WHERE name = 'note'`).get()).toEqual({ n: 1 });
+    expect(missingTables(r.db, STATE_V2_TABLES)).toEqual([]);
+    expect(r.db.prepare('SELECT count(*) AS n FROM operation').get()).toEqual({ n: 3 });
     expect(verifyJournalChecksums(r.db)).toEqual([]);
   });
 
+  it('a new database is created at v2 with every table', () => {
+    const r = ready();
+    expect(pragmaInt(r.db, 'user_version')).toBe(2);
+    expect(missingTables(r.db, STATE_V2_TABLES)).toEqual([]);
+  });
+
+  it('a v2 database missing a coordination table is damaged, not migrated', () => {
+    populated(1);
+    const raw = new DatabaseSync(paths.db);
+    raw.exec('DROP TABLE recovery_step');
+    raw.close();
+    expect(open()).toMatchObject({ kind: 'damaged', cause: 'journal-tables' });
+  });
+
   it('leaves the file at v1, unchanged, when the pre-migration backup fails', () => {
-    populated(3);
+    populated(3, 1);
     const before = sha(paths.db);
     const r = open({
-      migrations: v2,
-      currentVersion: 2,
       preMigrationBackup: () => {
         throw new Error('disk full');
       },

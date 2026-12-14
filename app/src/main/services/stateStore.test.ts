@@ -402,10 +402,10 @@ describe('maintenance', () => {
 describe('migration through the store', () => {
   it('publishes a verified pre-migration backup, then migrates', async () => {
     const dataDir = newDir();
-    const v1 = store(dataDir);
+    const v1 = store(dataDir, { currentVersion: 1 });
     seedOperation(journal(v1), { id: 'op', installationId: (v1.status() as { installationId: string }).installationId });
     v1.close();
-    const v2 = store(dataDir, { currentVersion: 2, migrations: { 1: (db) => db.exec('CREATE TABLE extra (x)') } });
+    const v2 = store(dataDir);
     const status = v2.status();
     expect(status).toMatchObject({ state: 'ready', migratedFrom: { version: 1 } });
     expect(pragmaInt(journal(v2), 'user_version')).toBe(2);
@@ -422,10 +422,8 @@ describe('migration through the store', () => {
 
   it('a failed pre-migration backup leaves the database unmigrated and the journal refused', () => {
     const dataDir = newDir();
-    store(dataDir).close();
+    store(dataDir, { currentVersion: 1 }).close();
     const s = store(dataDir, {
-      currentVersion: 2,
-      migrations: { 1: () => undefined },
       backupFaults: {
         integrity: () => {
           throw new Error('injected');

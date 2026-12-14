@@ -147,8 +147,8 @@ describe('stageRunwaySnapshot / inspectRunwaySnapshot', () => {
     const mtime = new Date('2025-12-31T23:00:00.000Z');
     utimesSync(src, mtime, mtime);
     const staged = stageRunwaySnapshot(src, staging);
-    expect(staged.schemaVersion).toBe(2);
-    expect(staged.originalSchemaVersion).toBe(2);
+    expect(staged.schemaVersion).toBe(3);
+    expect(staged.originalSchemaVersion).toBe(3);
     expect(staged.rowCounts).toEqual({ runway_entry: 4, dismissal: 1, runway_item: 0 });
     // File metadata only: it is reported as the file's mtime, never as an export time.
     expect(staged.fileModifiedAt).toBe(mtime.toISOString());
@@ -201,7 +201,7 @@ describe('stageRunwaySnapshot / inspectRunwaySnapshot', () => {
   it('refuses a newer schema version', async () => {
     const src = await makeSnapshot();
     const db = new DatabaseSync(src);
-    db.exec('PRAGMA user_version = 3');
+    db.exec('PRAGMA user_version = 4');
     db.close();
     const err = await expectCode(() => stageRunwaySnapshot(src, staging), 'newer-schema');
     expect(err.message).toMatch(/newer/);
@@ -620,23 +620,23 @@ describe('version 1 snapshots (VERM-79)', () => {
     const staged = stageRunwaySnapshot(src, staging);
 
     expect(staged.originalSchemaVersion).toBe(1);
-    expect(staged.schemaVersion).toBe(2);
+    expect(staged.schemaVersion).toBe(3);
     expect(staged.exportedBy).toBeNull();
     expect(staged.exportedAt).toBeNull();
     expect(staged.rowCounts).toEqual({ runway_entry: 2, dismissal: 1, runway_item: 0 });
     // The chosen file is untouched and still v1.
     expect(readFileSync(src).equals(original)).toBe(true);
-    // The staged copy is a v2 database that records no origin.
+    // The staged copy is a current database that records no origin.
     const copy = new DatabaseSync(staged.stagedPath, { readOnly: true });
     try {
-      expect(copy.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 });
+      expect(copy.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 });
       expect(copy.prepare('SELECT count(*) AS n FROM runway_item').get()).toEqual({ n: 0 });
       expect(copy.prepare('SELECT count(*) AS n FROM runway_snapshot_info').get()).toEqual({ n: 0 });
     } finally {
       copy.close();
     }
     // Staging never touches the live database's version or content.
-    expect(live.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 });
+    expect(live.prepare('PRAGMA user_version').get()).toEqual({ user_version: 3 });
   });
 
   it('imports a v1 snapshot: Desk rows restored, Runway order emptied, backup first', async () => {
@@ -685,13 +685,43 @@ describe('version 1 snapshots (VERM-79)', () => {
   });
 });
 
+describe('schema v3 (VERM-244)', () => {
+  it('stages a snapshot exported by a v2 build by upgrading the staged copy only', async () => {
+    const src = await v2Snapshot(NOW, 'true-v2.sqlite');
+    const v2 = new DatabaseSync(src);
+    v2.exec('DROP TABLE operation_step_marker; PRAGMA user_version = 2');
+    v2.close();
+    const original = readFileSync(src);
+    const staged = stageRunwaySnapshot(src, staging);
+    expect(staged.originalSchemaVersion).toBe(2);
+    expect(staged.schemaVersion).toBe(3);
+    expect(staged.exportedBy).toBe('laptop-example');
+    expect(readFileSync(src).equals(original)).toBe(true);
+    seedLive();
+    await importRunwaySnapshot(live, staged, importOptions());
+    expect(itemRows(live)).toHaveLength(5);
+  });
+
+  it("never imports a snapshot's step markers, and keeps the live ones", async () => {
+    const markers = (db: DatabaseSync) => db.prepare('SELECT operation_id, action_id, step_no FROM operation_step_marker ORDER BY operation_id').all();
+    const src = await v2Snapshot(NOW, 'with-markers.sqlite');
+    const other = new DatabaseSync(src);
+    other.prepare("INSERT INTO operation_step_marker (operation_id, action_id, step_no, applied_at) VALUES ('op-from-elsewhere', '', 1, ?)").run(NOW);
+    other.close();
+    seedLive();
+    live.prepare("INSERT INTO operation_step_marker (operation_id, action_id, step_no, applied_at) VALUES ('op-here', '', 2, ?)").run(NOW);
+    await importRunwaySnapshot(live, stageRunwaySnapshot(src, staging), importOptions());
+    expect(markers(live)).toEqual([{ operation_id: 'op-here', action_id: '', step_no: 2 }]);
+  });
+});
+
 describe('version 2 snapshots (VERM-79)', () => {
   it('records the exporting computer and export time, and restores the Runway order exactly', async () => {
     seedLive();
     insertItems(live, [['ws-a', 'yt:LIVE-9', 'issue', 1, 0, null]]);
     const src = await v2Snapshot(NOW);
     const staged = stageRunwaySnapshot(src, staging);
-    expect(staged.originalSchemaVersion).toBe(2);
+    expect(staged.originalSchemaVersion).toBe(3);
     expect(staged.exportedBy).toBe('laptop-example');
     expect(staged.exportedAt).toBe(NOW);
     expect(staged.rowCounts).toEqual({ runway_entry: 1, dismissal: 1, runway_item: 5 });
@@ -711,7 +741,7 @@ describe('version 2 snapshots (VERM-79)', () => {
       .prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name`)
       .all()
       .map((r) => (r as { name: string }).name);
-    expect(liveTables).toEqual(['dismissal', 'runway_entry', 'runway_item']);
+    expect(liveTables).toEqual(['dismissal', 'operation_step_marker', 'runway_entry', 'runway_item']);
   });
 
   it('a pre-import backup is itself a v2 snapshot that restores the replaced order', async () => {
@@ -724,7 +754,7 @@ describe('version 2 snapshots (VERM-79)', () => {
     expect(itemRows(live)).not.toEqual(original);
 
     const restore = stageRunwaySnapshot(first.backupPath, staging);
-    expect(restore.originalSchemaVersion).toBe(2);
+    expect(restore.originalSchemaVersion).toBe(3);
     await importRunwaySnapshot(live, restore, importOptions({ now: () => new Date(2026, 0, 5, 9, 31, 0) }));
     expect(itemRows(live)).toEqual(original);
   });

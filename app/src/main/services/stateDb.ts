@@ -9,6 +9,13 @@
 //     unresolved, so every row carries a SHA-256 checksum of its own
 //     canonical fields, verified on read and on restore.
 //
+// Schema v2 (VERM-244, ADR-0015 D13) adds what a coordinated local operation
+// records beside its journal rows: the before- and after-image of every item
+// it may change (`operation_image`), the backups that protect it
+// (`operation_backup`), and the recovery actions Kevin chooses for it
+// (`recovery_action`, `recovery_step`). They are journal rows too, each
+// checksummed.
+//
 // This file holds the schema, the checksums, the installation ID, opening
 // with damage detection and preservation, and the fail-closed rules. The
 // journal protocol itself (how operations move through their states) is
@@ -59,7 +66,7 @@ export const STATE_INITIALIZED_FILENAME = 'vermilian-state-initialized.json';
 /** PRAGMA application_id for the state database: ASCII "VRMS". */
 export const STATE_APPLICATION_ID = 0x5652_4d53;
 /** Schema version written to PRAGMA user_version. */
-export const STATE_SCHEMA_VERSION = 1;
+export const STATE_SCHEMA_VERSION = 2;
 
 export const OPERATION_STATUSES = [
   'pending',
@@ -196,17 +203,87 @@ CREATE TABLE workspace_lock (
 ) STRICT;
 `;
 
+/** The stores a coordinated local operation can change (ADR-0015 D13). */
+export const COORDINATED_STORES = ['state', 'runway', 'preferences'] as const;
+export type CoordinatedStore = (typeof COORDINATED_STORES)[number];
+export const RECOVERY_KINDS = ['complete', 'discard'] as const;
+export type RecoveryKind = (typeof RECOVERY_KINDS)[number];
+export const RECOVERY_STATUSES = ['running', 'completed', 'superseded'] as const;
+export type RecoveryStatus = (typeof RECOVERY_STATUSES)[number];
+
+/**
+ * Schema v2 additions (VERM-244). An image value is the item's canonical
+ * text; NULL means the item is absent. Each value also carries its SHA-256
+ * (of the text, or of the absent marker), and each row its row checksum.
+ */
+export const STATE_SCHEMA_V2_ADDITIONS = `
+CREATE TABLE operation_image (
+  operation_id  TEXT    NOT NULL REFERENCES operation (operation_id),
+  step_no       INTEGER NOT NULL CHECK (step_no >= 1),
+  store         TEXT    NOT NULL CHECK (store IN (${list(COORDINATED_STORES)})),
+  workspace_id  TEXT    NOT NULL CHECK (length(workspace_id) > 0),
+  item_key      TEXT    NOT NULL CHECK (length(item_key) > 0),
+  before_value  TEXT,
+  before_sha256 TEXT    NOT NULL,
+  after_value   TEXT,
+  after_sha256  TEXT    NOT NULL,
+  checksum      TEXT    NOT NULL,
+  PRIMARY KEY (operation_id, store, workspace_id, item_key)
+) STRICT;
+
+CREATE TABLE operation_backup (
+  operation_id TEXT NOT NULL REFERENCES operation (operation_id),
+  store        TEXT NOT NULL CHECK (store IN (${list(COORDINATED_STORES)})),
+  name         TEXT NOT NULL CHECK (length(name) > 0),
+  sha256       TEXT NOT NULL,
+  recorded_at  TEXT NOT NULL,
+  checksum     TEXT NOT NULL,
+  PRIMARY KEY (operation_id, store, name)
+) STRICT;
+
+CREATE TABLE recovery_action (
+  action_id    TEXT PRIMARY KEY,
+  operation_id TEXT NOT NULL REFERENCES operation (operation_id),
+  kind         TEXT NOT NULL CHECK (kind IN (${list(RECOVERY_KINDS)})),
+  status       TEXT NOT NULL CHECK (status IN (${list(RECOVERY_STATUSES)})),
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL,
+  note         TEXT,
+  checksum     TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE recovery_step (
+  action_id    TEXT    NOT NULL REFERENCES recovery_action (action_id),
+  operation_id TEXT    NOT NULL REFERENCES operation (operation_id),
+  step_no      INTEGER NOT NULL CHECK (step_no >= 1),
+  status       TEXT    NOT NULL CHECK (status IN ('planned', 'applied')),
+  updated_at   TEXT    NOT NULL,
+  checksum     TEXT    NOT NULL,
+  PRIMARY KEY (action_id, step_no)
+) STRICT;
+`;
+
 export const DIAGNOSTIC_TABLES = ['run', 'finding', 'verification'] as const;
-export const JOURNAL_TABLES = ['operation', 'operation_step', 'operation_event', 'workspace_lock'] as const;
-export const STATE_V1_TABLES = ['installation', 'backup_meta', ...DIAGNOSTIC_TABLES, ...JOURNAL_TABLES] as const;
+export const COORDINATION_TABLES = ['operation_image', 'operation_backup', 'recovery_action', 'recovery_step'] as const;
+/** Every checksummed table, parents first (salvage copies them in this order). */
+export const JOURNAL_TABLES = ['operation', 'operation_step', 'operation_event', 'workspace_lock', ...COORDINATION_TABLES] as const;
+export const JOURNAL_V1_TABLES = ['operation', 'operation_step', 'operation_event', 'workspace_lock'] as const;
+export const STATE_V1_TABLES = ['installation', 'backup_meta', ...DIAGNOSTIC_TABLES, ...JOURNAL_V1_TABLES] as const;
+export const STATE_V2_TABLES = [...STATE_V1_TABLES, ...COORDINATION_TABLES] as const;
+
+/** The tables a database at `version` must hold. */
+export function stateTablesFor(version: number): readonly string[] {
+  return version <= 1 ? STATE_V1_TABLES : STATE_V2_TABLES;
+}
 
 /**
  * Migrations from each older version to the next: `MIGRATIONS[n]` takes the
- * database from v`n` to v`n+1`, inside the migration transaction. Schema v1 is
- * the first, so none exist yet; tests pass their own.
+ * database from v`n` to v`n+1`, inside the migration transaction.
  */
 export type StateMigration = (db: DatabaseSync) => void;
-export const STATE_MIGRATIONS: Readonly<Record<number, StateMigration>> = {};
+export const STATE_MIGRATIONS: Readonly<Record<number, StateMigration>> = {
+  1: (db) => db.exec(STATE_SCHEMA_V2_ADDITIONS),
+};
 
 // ─── Row checksums ──────────────────────────────────────────────────────────
 
@@ -232,6 +309,10 @@ export const CHECKSUM_FIELDS = {
   operation_step: ['operation_id', 'step_no', 'description', 'status', 'outcome', 'updated_at'],
   operation_event: ['event_id', 'operation_id', 'at', 'from_status', 'to_status', 'note'],
   workspace_lock: ['workspace_id', 'operation_id', 'acquired_at'],
+  operation_image: ['operation_id', 'step_no', 'store', 'workspace_id', 'item_key', 'before_value', 'before_sha256', 'after_value', 'after_sha256'],
+  operation_backup: ['operation_id', 'store', 'name', 'sha256', 'recorded_at'],
+  recovery_action: ['action_id', 'operation_id', 'kind', 'status', 'created_at', 'updated_at', 'note'],
+  recovery_step: ['action_id', 'operation_id', 'step_no', 'status', 'updated_at'],
 } as const satisfies Record<(typeof JOURNAL_TABLES)[number], readonly string[]>;
 
 export type JournalTable = keyof typeof CHECKSUM_FIELDS;
@@ -267,11 +348,30 @@ function rowKey(table: JournalTable, row: Row): string {
       return `${String(row.operation_id)}@${String(row.event_id)}`;
     case 'workspace_lock':
       return String(row.workspace_id);
+    case 'operation_image':
+      return `${String(row.operation_id)}/${String(row.store)}/${String(row.workspace_id)}/${String(row.item_key)}`;
+    case 'operation_backup':
+      return `${String(row.operation_id)}/${String(row.store)}/${String(row.name)}`;
+    case 'recovery_action':
+      return String(row.action_id);
+    case 'recovery_step':
+      return `${String(row.action_id)}#${String(row.step_no)}`;
   }
 }
 
+/**
+ * The journal tables a database holds: all of them in a current database
+ * (a missing one is caught by the schema check), fewer in an older one.
+ */
+export function presentJournalTables(db: DatabaseSync): JournalTable[] {
+  const names = new Set(
+    (db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name),
+  );
+  return JOURNAL_TABLES.filter((t) => names.has(t));
+}
+
 /** Every journal row whose stored checksum does not match its fields. Throws if a table cannot be read. */
-export function verifyJournalChecksums(db: DatabaseSync, tables: readonly JournalTable[] = JOURNAL_TABLES): ChecksumFailure[] {
+export function verifyJournalChecksums(db: DatabaseSync, tables: readonly JournalTable[] = presentJournalTables(db)): ChecksumFailure[] {
   const failures: ChecksumFailure[] = [];
   for (const table of tables) {
     for (const row of db.prepare(`SELECT * FROM ${table}`).iterate() as Iterable<Row>) {
@@ -655,8 +755,7 @@ function inspect(db: DatabaseSync, currentVersion: number): StoreHeader {
   if (header.kind === 'empty') return header;
   const integrity = checkIntegrity(db, 'quick');
   if (!integrity.ok) throw new Damaged('integrity', `quick_check failed: ${integrity.messages.slice(0, 3).join('; ')}`);
-  // Every version so far has the v1 tables; a later one that drops any must check its own.
-  const missing = missingTables(db, STATE_V1_TABLES);
+  const missing = missingTables(db, stateTablesFor(header.version));
   if (missing.length > 0) {
     const cause = missing.some((t) => (JOURNAL_TABLES as readonly string[]).includes(t)) ? 'journal-tables' : 'incomplete-schema';
     throw new Damaged(cause, `The state database is missing ${missing.join(', ')}`);
@@ -848,7 +947,8 @@ export function createSchema(
   db.exec(STATE_SCHEMA_V1);
   db.exec(`PRAGMA application_id = ${STATE_APPLICATION_ID}`);
   db.prepare('INSERT INTO installation (singleton, installation_id, created_at) VALUES (1, ?, ?)').run(installationId, now.toISOString());
-  for (let v = STATE_SCHEMA_VERSION; v < currentVersion; v++) {
+  // The v1 DDL, then every migration up to the version being created.
+  for (let v = 1; v < currentVersion; v++) {
     const step = migrations[v];
     if (!step) throw new Error(`No migration from state schema v${v}`);
     step(db);
