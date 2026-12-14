@@ -37,9 +37,11 @@ import type { TrackerKind } from '../../shared/tracker';
 import {
   isValidWorkspaceId,
   parseWorkspaceDocument,
+  redactSecretShapedText,
   redactSecretShapedValues,
   serialiseNewWorkspaceDocument,
   serialiseUpdatedWorkspaceDocument,
+  textNamesCredential,
   workspaceProjectIds,
   type WorkspaceBackend,
   type WorkspaceDocument,
@@ -355,31 +357,75 @@ export interface QuarantineInput {
   source: string;
   errors: WorkspaceValidationError[];
   originOperationId?: string | null;
+  /** The workspace it was stored as, when known (a salvaged row); otherwise read from the document. */
+  workspaceId?: string | null;
+  /** Keeps an existing quarantine record's ID (salvage). */
+  quarantineId?: number;
 }
 
-/** Keeps an invalid document for later repair, secret-shaped values redacted. Returns its quarantine ID. */
-export function quarantineWorkspaceIn(db: DatabaseSync, input: QuarantineInput, at: string): number {
-  let value: unknown = input.raw;
+/** Why a quarantined payload was left out: it could not be shown to be free of secrets. */
+export const QUARANTINE_PAYLOAD_OMITTED =
+  'The document was left out: it could not be shown to be free of secrets, so none of it was kept.';
+
+export interface SanitisedQuarantine {
+  workspaceId: string | null;
+  /** Secret-shaped values redacted; empty when the payload was omitted. */
+  document: string;
+  errors: WorkspaceValidationError[];
+  omitted: boolean;
+}
+
+const ERROR_CODES: readonly WorkspaceValidationError['code'][] = ['invalid', 'duplicate', 'secret', 'unsupported-schema', 'malformed'];
+
+/**
+ * What may be kept of a document that is not a valid workspace: JSON with
+ * redactSecretShapedValues applied, and kept only if a second redaction
+ * changes nothing; text that is not JSON with redactSecretShapedText applied,
+ * and kept only if it names no credential (a value next to such a name cannot
+ * be found without the JSON structure). Otherwise the payload is omitted and
+ * the reason recorded. Error paths and messages are redacted too.
+ */
+export function sanitiseQuarantine(raw: unknown, errors: WorkspaceValidationError[], workspaceId?: string | null): SanitisedQuarantine {
+  let value: unknown = raw;
   let parsedJson = true;
-  if (typeof input.raw === 'string') {
+  if (typeof raw === 'string') {
     try {
-      value = JSON.parse(input.raw.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '').trim());
+      value = JSON.parse(raw.replace(/^\s*```(?:json)?\s*/i, '').replace(/\s*```\s*$/, '').trim());
     } catch {
       parsedJson = false;
     }
   }
-  // Unparseable text is kept only as far as it carries nothing secret-shaped.
-  const document = parsedJson
-    ? JSON.stringify(redactSecretShapedValues(value))
-    : String(input.raw)
-        .split(/(\s+)/)
-        .map((t) => (/\S/.test(t) && redactSecretShapedValues(t) !== t ? '[redacted]' : t))
-        .join('');
-  const id = parsedJson && value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>).workspaceId : undefined;
-  const errors = input.errors.map((e) => ({ path: e.path, code: e.code, message: e.message }));
+  let document: string | null;
+  if (parsedJson) {
+    const redacted = redactSecretShapedValues(value);
+    document = JSON.stringify(redactSecretShapedValues(redacted)) === JSON.stringify(redacted) ? (JSON.stringify(redacted) ?? null) : null;
+  } else {
+    const text = redactSecretShapedText(String(raw));
+    document = textNamesCredential(text) || redactSecretShapedText(text) !== text ? null : text;
+  }
+  const kept = errors.map((e) => ({
+    path: redactSecretShapedText(String(e.path ?? '')),
+    code: ERROR_CODES.includes(e.code) ? e.code : ('invalid' as const),
+    message: redactSecretShapedText(String(e.message ?? '')),
+  }));
+  const fromDocument = parsedJson && value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>).workspaceId : undefined;
+  const id = workspaceId !== undefined ? workspaceId : fromDocument;
+  return {
+    workspaceId: isValidWorkspaceId(id) ? id : null,
+    document: document ?? '',
+    errors: document === null ? [...kept, { path: '', code: 'secret', message: QUARANTINE_PAYLOAD_OMITTED }] : kept,
+    omitted: document === null,
+  };
+}
+
+/** Keeps an invalid document for later repair, secret-shaped values redacted (sanitiseQuarantine). Returns its quarantine ID. */
+export function quarantineWorkspaceIn(db: DatabaseSync, input: QuarantineInput, at: string): number {
+  const q = sanitiseQuarantine(input.raw, input.errors, input.workspaceId);
+  const source = redactSecretShapedText(input.source) === input.source ? input.source : '[redacted]';
+  const origin = input.originOperationId == null || redactSecretShapedText(input.originOperationId) !== input.originOperationId ? null : input.originOperationId;
   const r = db
-    .prepare('INSERT INTO quarantined_workspace (workspace_id, source, document, errors, origin_operation_id, quarantined_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(isValidWorkspaceId(id) ? id : null, input.source, document, JSON.stringify(errors), input.originOperationId ?? null, at);
+    .prepare('INSERT INTO quarantined_workspace (quarantine_id, workspace_id, source, document, errors, origin_operation_id, quarantined_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(input.quarantineId ?? null, q.workspaceId, source || '[unknown]', q.document, JSON.stringify(q.errors), origin, at);
   return Number(r.lastInsertRowid);
 }
 

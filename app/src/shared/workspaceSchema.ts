@@ -295,6 +295,40 @@ export function redactSecretShapedValues(value: unknown): unknown {
   return walk(value, null);
 }
 
+const TEXT_DELIMITERS = /([\s"'`,;{}[\]()<>]+)/;
+const URL_START = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/**
+ * Free text (not JSON) with every secret-shaped run replaced by "[redacted]",
+ * by the same detectors as redactSecretShapedValues: each pattern anywhere in
+ * the text, then each token between delimiters (and its `:`/`=` parts, unless
+ * it is a URL). It cannot see a credential-named key's context; see
+ * textNamesCredential.
+ */
+export function redactSecretShapedText(text: string): string {
+  let out = text;
+  for (const [, re] of SECRET_PATTERNS) out = out.replace(new RegExp(re.source, `${re.flags.replace('g', '')}g`), '[redacted]');
+  const token = (t: string): string => {
+    if (!t || secretKind(t)) return t ? '[redacted]' : t;
+    if (URL_START.test(t)) return t;
+    const parts = t.split(/([:=]+)/);
+    return parts.length > 1 ? parts.map((p) => (p && !/^[:=]+$/.test(p) && secretKind(p) ? '[redacted]' : p)).join('') : t;
+  };
+  return out
+    .split(TEXT_DELIMITERS)
+    .map((t, i) => (i % 2 === 1 ? t : token(t)))
+    .join('');
+}
+
+/**
+ * True when free text names a credential (a word such as "token" or
+ * "password", as a key would): its value then cannot be told apart from the
+ * rest of the text, so the text cannot be kept safely.
+ */
+export function textNamesCredential(text: string): boolean {
+  return isSecretKeyName(text);
+}
+
 /**
  * Every string anywhere in `value` (object keys included) that looks like a
  * secret, by path. A secret-shaped key is redacted from the path itself.

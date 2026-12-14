@@ -1019,8 +1019,24 @@ articles comes later.
   tracker kind and server. Its identity is (tracker kind, normalised server or site URL, project ID);
   names never match.
 - **Migration:** v2 opens as v3 after a verified pre-migration backup. An older build refuses the v3
-  file. A salvage of a damaged database copies every readable workspace row the schema still
-  accepts, and reports any it could not keep.
+  file.
+- **Salvage of a damaged database** puts each workspace row through the same `workspaceSchema.ts`
+  validation and secret detection as the store. A row whose document, with its dismissals, is valid
+  is written exactly as it was: ID, revision, state and unknown fields. Any other readable row goes
+  to `quarantined_workspace` with its errors and its dismissals inside it, with secret-shaped values
+  redacted, and is never activated. Existing quarantine records are sanitised again. A payload that
+  cannot be shown to be free of secrets is left out, with the reason recorded and no part of the
+  payload kept. Text that is not JSON and names a credential is always left out. Dismissals with no
+  readable workspace row are reported as orphaned. They are never attached to another workspace,
+  and they remain in the preserved copy.
+- **The salvage report accounts for every expected table.** The source's schema version
+  (`user_version`) decides which tables are expected. Each table is reported as `read`, `empty`,
+  `partial`, `unreadable`, `missing`, or `not-in-schema` (when an older schema never had it), with
+  counts of recovered, quarantined, rejected and unreadable records. A count that cannot be
+  established is `unknown`, never 0. A missing or unreadable expected table, a partial table, a
+  quarantined or omitted record, or an orphan makes the salvage **incomplete**. `incompleteReasons`
+  says why, without record contents. A replacement database that passes its integrity check is not
+  by itself a complete recovery.
 
 Harness (AI-151): `pnpm vitest run src/main/services/workspaceStore.test.ts`, with
 `VERMILIAN_WS_EVIDENCE_DIR` set to keep the summary.

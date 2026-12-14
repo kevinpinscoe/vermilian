@@ -45,7 +45,6 @@ import {
   STATE_APPLICATION_ID,
   STATE_MIGRATIONS,
   STATE_SCHEMA_VERSION,
-  JOURNAL_V1_TABLES,
   STATE_V3_TABLES,
   WORKSPACE_TABLES,
   UNFINISHED_STATUSES,
@@ -65,6 +64,9 @@ import {
 } from './stateDb';
 import { checkIntegrity, classifyHeader, inImmediateTransaction, missingTables } from './sqliteStore';
 import { listPublishedBackups, type BackupKind } from './stateBackup';
+import { dismissalKey, type Dismissals } from '../../shared/boardConfig';
+import { isValidWorkspaceId, parseWorkspaceDocument, type WorkspaceValidationError } from '../../shared/workspaceSchema';
+import { quarantineWorkspaceIn, type QuarantineInput } from './workspaceStore';
 
 export const STATE_RESTORE_STAGING_DIRNAME = 'state-restore';
 
@@ -286,6 +288,29 @@ export interface RestoreResult {
   markedAppliedUnverified: string[];
 }
 
+/**
+ * What salvage found in one expected table of the damaged database:
+ * - `missing`: the source's schema version requires it, and it is not there;
+ * - `not-in-schema`: the source's (older) schema version never had it;
+ * - `unreadable`: it is there, but no row could be read (its row count is unknown);
+ * - `partial`: some rows could be read and some could not;
+ * - `empty`: it was read in full and held no rows;
+ * - `read`: it was read in full and held rows.
+ */
+export type SalvageTableStatus = 'missing' | 'not-in-schema' | 'unreadable' | 'partial' | 'empty' | 'read';
+
+export interface SalvageTableReport {
+  status: SalvageTableStatus;
+  /** Rows written to the new database as they were. */
+  recovered: number;
+  /** Rows kept in `quarantined_workspace` instead (workspace tables only). */
+  quarantined: number;
+  /** Rows read but not kept: bad checksum, invalid, or orphaned. */
+  rejected: number;
+  /** Rows that could not be read; 'unknown' when the table could not be counted. */
+  unreadable: number | 'unknown';
+}
+
 export interface SalvageResult {
   preservedDir: string;
   salvaged: Record<JournalTable, number>;
@@ -295,9 +320,27 @@ export interface SalvageResult {
   unreadableTables: JournalTable[];
   /** Operations that steps, events or locks refer to, whose own record was not salvaged. */
   missingOperations: string[];
-  /** Workspace configuration rows (v3): copied as they are, each still checked by the schema. */
-  workspaceRows: { salvaged: Record<WorkspaceTable, number>; rejected: Record<WorkspaceTable, number>; unreadableTables: WorkspaceTable[] };
-  /** True only when every journal record and every workspace row was salvaged. */
+  /** Workspace configuration rows (v3): each document validated and secret-checked by workspaceSchema.ts. */
+  workspaceRows: {
+    salvaged: Record<WorkspaceTable, number>;
+    /** Workspace rows kept in quarantine (invalid documents and their dismissals) and quarantine rows copied. */
+    quarantined: Record<WorkspaceTable, number>;
+    rejected: Record<WorkspaceTable, number>;
+    unreadableTables: WorkspaceTable[];
+    /** Workspace IDs whose dismissals were found with no readable workspace row; the rows stay in the preserved copy. */
+    orphanedDismissals: { workspaceId: string | null; count: number }[];
+    /** Quarantine payloads left out because they could not be shown to be free of secrets. */
+    payloadsOmitted: number;
+  };
+  /** The damaged database's schema version (PRAGMA user_version); null when it could not be read. */
+  sourceSchemaVersion: number | null;
+  /** Every table the source's schema version requires, plus newer ones marked `not-in-schema`. */
+  tables: Record<JournalTable | WorkspaceTable, SalvageTableReport>;
+  /** Expected tables that were not in the damaged database at all. */
+  missingTables: (JournalTable | WorkspaceTable)[];
+  /** Why the salvage is incomplete, in words; empty when complete. Never carries a record's contents. */
+  incompleteReasons: string[];
+  /** True only when every expected table was read in full and every record was salvaged as it was. */
   complete: boolean;
   markedAppliedUnverified: string[];
   quarantined: string[];
@@ -508,9 +551,11 @@ export class StateRecovery {
   /**
    * Salvages readable journal rows from the damaged live database into a new
    * one: rows that read back with a valid checksum are kept, every other row
-   * is counted as rejected. Workspace configuration rows are copied as they
-   * are when the schema still accepts them. Diagnostic data is not salvaged
-   * (it is rebuilt).
+   * is counted as rejected. Workspace configuration rows are validated as the
+   * workspace store validates them (salvageWorkspaces). Every table the
+   * source's schema version expects is accounted for; a missing or unreadable
+   * one makes the salvage incomplete. Diagnostic data is not salvaged (it is
+   * rebuilt).
    * The damaged file is preserved first and kept.
    */
   salvage(confirmation: { confirmed: boolean }): Promise<SalvageResult> {
@@ -532,7 +577,17 @@ export class StateRecovery {
     const rejected = Object.fromEntries(JOURNAL_TABLES.map((t) => [t, 0])) as Record<JournalTable, number>;
     const unreadableTables: JournalTable[] = [];
     const counts = () => Object.fromEntries(WORKSPACE_TABLES.map((t) => [t, 0])) as Record<WorkspaceTable, number>;
-    const workspaceRows: SalvageResult['workspaceRows'] = { salvaged: counts(), rejected: counts(), unreadableTables: [] };
+    const workspaceRows: SalvageResult['workspaceRows'] = {
+      salvaged: counts(),
+      quarantined: counts(),
+      rejected: counts(),
+      unreadableTables: [],
+      orphanedDismissals: [],
+      payloadsOmitted: 0,
+    };
+    const tables = {} as Record<JournalTable | WorkspaceTable, SalvageTableReport>;
+    const missingExpected: (JournalTable | WorkspaceTable)[] = [];
+    let sourceSchemaVersion: number | null = null;
     const referenced = new Set<string>();
     const operations = new Set<string>();
     const tmp = `${this.paths.db}.salvage-${randomUUID()}.tmp`;
@@ -551,60 +606,54 @@ export class StateRecovery {
         target.exec('PRAGMA journal_mode = DELETE');
         inImmediateTransaction(target, () => {
           createSchema(target, this.opts.installationId, this.now(), this.opts.migrations, this.opts.currentVersion);
-          // An older damaged database has fewer journal tables; those it never had are not unreadable.
           const sourceTables = new Set(
             (source.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name),
           );
+          // The tables to expect follow from the source's own schema version; when
+          // that cannot be read, every table this version knows is expected.
+          try {
+            const v = Number((source.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
+            sourceSchemaVersion = Number.isInteger(v) && v >= 1 ? v : null;
+          } catch {
+            sourceSchemaVersion = null;
+          }
+          const expected = new Set(stateTablesFor(sourceSchemaVersion ?? STATE_SCHEMA_VERSION));
+          const scan = (table: JournalTable | WorkspaceTable): Row[] => {
+            const report: SalvageTableReport = { status: 'not-in-schema', recovered: 0, quarantined: 0, rejected: 0, unreadable: 0 };
+            tables[table] = report;
+            if (!sourceTables.has(table)) {
+              if (expected.has(table)) {
+                report.status = 'missing';
+                report.unreadable = 'unknown';
+                missingExpected.push(table);
+              }
+              return [];
+            }
+            const r = readableRows(source, table);
+            report.unreadable = r.unreadable;
+            report.status = r.status === 'read' ? (r.rows.length === 0 ? 'empty' : 'read') : r.status;
+            return r.rows;
+          };
           for (const table of JOURNAL_TABLES) {
-            if (!sourceTables.has(table) && !(JOURNAL_V1_TABLES as readonly string[]).includes(table)) continue;
-            const rows = readableRows(
-              source,
-              table,
-              () => rejected[table]++,
-              () => unreadableTables.push(table),
-            );
+            const rows = scan(table);
+            const report = tables[table];
+            if (report.status === 'unreadable') unreadableTables.push(table);
+            if (typeof report.unreadable === 'number') rejected[table] += report.unreadable;
             for (const row of rows) {
               if (table !== 'operation' && row.operation_id != null) referenced.add(String(row.operation_id));
               const owned = table === 'operation' || table === 'workspace_lock' || operations.has(String(row.operation_id));
               if (row.checksum !== rowChecksum(table, row) || !owned) {
                 rejected[table]++;
+                report.rejected++;
                 continue;
               }
               insertRow(target, table, row);
               if (table === 'operation') operations.add(String(row.operation_id));
               salvaged[table]++;
+              report.recovered++;
             }
           }
-          // Workspace configuration: every readable row the schema still accepts;
-          // a dismissal whose workspace was not salvaged is rejected with it.
-          const workspaces = new Set<string>();
-          for (const table of WORKSPACE_TABLES) {
-            if (!sourceTables.has(table)) continue;
-            const rows = readableRows(
-              source,
-              table,
-              () => workspaceRows.rejected[table]++,
-              () => workspaceRows.unreadableTables.push(table),
-            );
-            for (const row of rows) {
-              if (table === 'workspace_dismissal' && !workspaces.has(String(row.workspace_id))) {
-                workspaceRows.rejected[table]++;
-                continue;
-              }
-              try {
-                target.exec('SAVEPOINT workspace_row');
-                insertRow(target, table, row);
-                target.exec('RELEASE workspace_row');
-              } catch {
-                target.exec('ROLLBACK TO workspace_row');
-                target.exec('RELEASE workspace_row');
-                workspaceRows.rejected[table]++;
-                continue;
-              }
-              if (table === 'workspace') workspaces.add(String(row.id));
-              workspaceRows.salvaged[table]++;
-            }
-          }
+          this.salvageWorkspaces(target, scan, tables, workspaceRows);
           markedAppliedUnverified = markOwnUnfinished(target, this.opts.installationId, this.now(), 'salvaged from a damaged database; outcome not recorded');
         });
       } finally {
@@ -631,13 +680,153 @@ export class StateRecovery {
     this.refuseIncompatible();
     this.finish(tmp, 'salvage', [preservedDir]);
     const missingOperations = [...referenced].filter((id) => !operations.has(id)).sort();
-    const complete =
-      unreadableTables.length === 0 &&
-      missingOperations.length === 0 &&
-      Object.values(rejected).every((n) => n === 0) &&
-      workspaceRows.unreadableTables.length === 0 &&
-      Object.values(workspaceRows.rejected).every((n) => n === 0);
-    return { preservedDir, salvaged, rejected, unreadableTables, workspaceRows, missingOperations, complete, markedAppliedUnverified, quarantined };
+    const incompleteReasons = salvageIncompleteReasons(sourceSchemaVersion, tables, missingOperations, workspaceRows);
+    return {
+      preservedDir,
+      salvaged,
+      rejected,
+      unreadableTables,
+      workspaceRows,
+      sourceSchemaVersion,
+      tables,
+      missingTables: missingExpected,
+      incompleteReasons,
+      missingOperations,
+      complete: incompleteReasons.length === 0,
+      markedAppliedUnverified,
+      quarantined,
+    };
+  }
+
+  /**
+   * Workspace configuration (v3), through the same validation as the
+   * workspace store: a row is written as it was (ID, revision, state, unknown
+   * fields) only when its document, with its dismissals, passes
+   * parseWorkspaceDocument and belongs to that row. Any other readable row is
+   * quarantined with its validation errors, secret-shaped values redacted, its
+   * dismissals inside it; nothing invalid reaches `workspace`. Existing
+   * quarantine records are sanitised again. Dismissals with no readable
+   * workspace row are reported as orphaned and left in the preserved copy.
+   */
+  private salvageWorkspaces(
+    target: DatabaseSync,
+    scan: (table: WorkspaceTable) => Row[],
+    tables: Record<JournalTable | WorkspaceTable, SalvageTableReport>,
+    out: SalvageResult['workspaceRows'],
+  ): void {
+    const at = this.now().toISOString();
+    const wsRows = scan('workspace');
+    const dismissalRows = scan('workspace_dismissal');
+    const quarantineRows = scan('quarantined_workspace');
+    for (const t of WORKSPACE_TABLES) if (tables[t].status === 'unreadable') out.unreadableTables.push(t);
+    const byWorkspace = new Map<string, Row[]>();
+    for (const d of dismissalRows) {
+      const key = String(d.workspace_id);
+      byWorkspace.set(key, [...(byWorkspace.get(key) ?? []), d]);
+    }
+    const count = (t: WorkspaceTable, k: 'recovered' | 'quarantined' | 'rejected', n = 1) => {
+      tables[t][k] += n;
+      out[k === 'recovered' ? 'salvaged' : k][t] += n;
+    };
+    const quarantine = (input: QuarantineInput, when = at): void => {
+      if (input.quarantineId !== undefined && target.prepare('SELECT 1 FROM quarantined_workspace WHERE quarantine_id = ?').get(input.quarantineId)) {
+        input = { ...input, quarantineId: undefined };
+      }
+      target.exec('SAVEPOINT salvage_quarantine');
+      try {
+        const id = quarantineWorkspaceIn(target, input, when);
+        target.exec('RELEASE salvage_quarantine');
+        const kept = target.prepare('SELECT document FROM quarantined_workspace WHERE quarantine_id = ?').get(id) as { document: string };
+        if (kept.document === '') out.payloadsOmitted++;
+      } catch (err) {
+        target.exec('ROLLBACK TO salvage_quarantine');
+        target.exec('RELEASE salvage_quarantine');
+        throw err;
+      }
+    };
+    // Existing quarantine records first, keeping their IDs and times: sanitised again, as any new one is.
+    for (const row of quarantineRows) {
+      let recorded: WorkspaceValidationError[];
+      try {
+        const e = JSON.parse(String(row.errors)) as unknown;
+        if (!Array.isArray(e)) throw new Error('not a list');
+        recorded = e.map((x) => (x && typeof x === 'object' ? (x as WorkspaceValidationError) : { path: '', code: 'invalid', message: '' }));
+      } catch {
+        recorded = [{ path: '', code: 'malformed', message: 'The recorded validation errors could not be read.' }];
+      }
+      quarantine({
+        raw: String(row.document ?? ''),
+        source: typeof row.source === 'string' && row.source ? row.source : 'salvage',
+        errors: recorded,
+        workspaceId: typeof row.workspace_id === 'string' ? row.workspace_id : null,
+        originOperationId: typeof row.origin_operation_id === 'string' ? row.origin_operation_id : null,
+        quarantineId: Number.isInteger(row.quarantine_id) && Number(row.quarantine_id) > 0 ? Number(row.quarantine_id) : undefined,
+      }, typeof row.quarantined_at === 'string' && row.quarantined_at ? row.quarantined_at : at);
+      count('quarantined_workspace', 'quarantined');
+    }
+    const seen = new Set<string>();
+    for (const row of wsRows) {
+      const id = typeof row.id === 'string' ? row.id : null;
+      const own = id !== null && !seen.has(id) ? (byWorkspace.get(id) ?? []) : [];
+      if (id !== null) seen.add(id);
+      let value: unknown;
+      let errors: WorkspaceValidationError[] = [];
+      try {
+        value = JSON.parse(String(row.document));
+      } catch {
+        value = undefined;
+        errors = [{ path: '', code: 'malformed', message: 'The stored workspace is not valid JSON.' }];
+      }
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const dismissals: Dismissals = {};
+        for (const d of own) {
+          dismissals[dismissalKey(String(d.workspace_id), String(d.issue_id))] = {
+            workspace: String(d.workspace_id),
+            issueId: String(d.issue_id),
+            dismissedWeekOf: String(d.dismissed_week_of),
+          };
+        }
+        value = { ...(value as Record<string, unknown>), dismissals };
+        const parsed = parseWorkspaceDocument(value);
+        if (!parsed.ok) errors = parsed.errors;
+        else if (parsed.document.workspaceId !== id) {
+          errors = [{ path: 'workspaceId', code: 'invalid', message: 'The stored document belongs to a different workspace than its row.' }];
+        }
+      } else if (errors.length === 0) {
+        errors = [{ path: '', code: 'invalid', message: 'A workspace must be a JSON object.' }];
+      }
+      if (errors.length === 0) {
+        try {
+          target.exec('SAVEPOINT salvage_workspace');
+          insertRow(target, 'workspace', row);
+          for (const d of own) insertRow(target, 'workspace_dismissal', d);
+          target.exec('RELEASE salvage_workspace');
+          count('workspace', 'recovered');
+          count('workspace_dismissal', 'recovered', own.length);
+          continue;
+        } catch {
+          target.exec('ROLLBACK TO salvage_workspace');
+          target.exec('RELEASE salvage_workspace');
+          errors = [{ path: '', code: 'invalid', message: 'The stored row (revision, state or dates) is not one this version accepts.' }];
+        }
+      }
+      // Invalid: quarantined with its dismissals inside it, never activated.
+      quarantine({
+        raw: value === undefined ? row.document : value,
+        source: 'salvage',
+        errors,
+        workspaceId: id,
+        originOperationId: typeof row.origin_operation_id === 'string' ? row.origin_operation_id : null,
+      });
+      count('workspace', 'quarantined');
+      count('workspace_dismissal', 'quarantined', own.length);
+    }
+    // Dismissals whose workspace row could not be read (or never existed): reported, never attached elsewhere.
+    for (const [workspaceId, rows] of byWorkspace) {
+      if (seen.has(workspaceId)) continue;
+      out.orphanedDismissals.push({ workspaceId: isValidWorkspaceId(workspaceId) ? workspaceId : null, count: rows.length });
+      count('workspace_dismissal', 'rejected', rows.length);
+    }
   }
 
   /**
@@ -778,35 +967,66 @@ function quarantineForeignOperations(db: DatabaseSync, installationId: string, n
 type Row = Record<string, unknown>;
 
 // Reads every row of `table` that SQLite can still return. When the table
-// cannot be scanned in one pass, rows are read one rowid at a time and each
-// unreadable one is reported through `onUnreadable`.
-function* readableRows(db: DatabaseSync, table: JournalTable | WorkspaceTable, onUnreadable: () => void, onTableUnreadable: () => void): Generator<Row> {
-  let rows: Row[] | null;
+// cannot be scanned in one pass, rows are read one rowid at a time and the
+// unreadable ones are counted; past the scan limit the count is unknown.
+const ROWID_SCAN_LIMIT = 1_000_000;
+function readableRows(
+  db: DatabaseSync,
+  table: JournalTable | WorkspaceTable,
+): { rows: Row[]; status: 'read' | 'partial' | 'unreadable'; unreadable: number | 'unknown' } {
   try {
-    rows = db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Row[];
+    return { rows: db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as Row[], status: 'read', unreadable: 0 };
   } catch {
-    rows = null;
-  }
-  if (rows) {
-    yield* rows;
-    return;
+    // fall through to a row-by-row read
   }
   let maxRowid: number;
   try {
     maxRowid = Number((db.prepare(`SELECT max(rowid) AS m FROM ${table}`).get() as { m: number | null }).m ?? 0);
   } catch {
-    onTableUnreadable();
-    return;
+    return { rows: [], status: 'unreadable', unreadable: 'unknown' };
   }
+  const rows: Row[] = [];
+  let unreadable = 0;
   const one = db.prepare(`SELECT * FROM ${table} WHERE rowid = ?`);
-  for (let rowid = 1; rowid <= Math.min(maxRowid, 1_000_000); rowid++) {
+  for (let rowid = 1; rowid <= Math.min(maxRowid, ROWID_SCAN_LIMIT); rowid++) {
     try {
       const row = one.get(rowid) as Row | undefined;
-      if (row) yield row;
+      if (row) rows.push(row);
     } catch {
-      onUnreadable();
+      unreadable++;
     }
   }
+  const unknown = maxRowid > ROWID_SCAN_LIMIT;
+  if (rows.length === 0 && (unreadable > 0 || unknown)) return { rows, status: 'unreadable', unreadable: unknown ? 'unknown' : unreadable };
+  // A full scan failed, so something in the table is damaged even when every rowid read back.
+  return { rows, status: 'partial', unreadable: unknown ? 'unknown' : unreadable };
+}
+
+/** Why a salvage is incomplete, in words that never carry a record's contents. */
+function salvageIncompleteReasons(
+  sourceSchemaVersion: number | null,
+  tables: Record<string, SalvageTableReport>,
+  missingOperations: string[],
+  ws: SalvageResult['workspaceRows'],
+): string[] {
+  const reasons: string[] = [];
+  if (sourceSchemaVersion === null) reasons.push('The damaged database\'s schema version could not be read; every current table was expected.');
+  for (const [table, r] of Object.entries(tables)) {
+    const lost = r.unreadable === 'unknown' ? 'an unknown number of' : String(r.unreadable);
+    if (r.status === 'missing') reasons.push(`Table ${table} is missing from the damaged database; its records could not be recovered.`);
+    else if (r.status === 'unreadable') reasons.push(`Table ${table} could not be read; ${lost} records were lost.`);
+    else if (r.status === 'partial') reasons.push(`Table ${table} was only partly readable; ${lost} unreadable records.`);
+    if (r.rejected > 0) reasons.push(`Table ${table}: ${r.rejected} records were read but not kept.`);
+  }
+  if ((tables.workspace?.quarantined ?? 0) > 0) {
+    reasons.push(`${tables.workspace.quarantined} workspace documents failed validation and were quarantined, not activated.`);
+  }
+  if (ws.payloadsOmitted > 0) reasons.push(`${ws.payloadsOmitted} quarantined documents were left out because they could not be shown to be free of secrets.`);
+  if (ws.orphanedDismissals.length > 0) {
+    reasons.push(`Dismissals for ${ws.orphanedDismissals.length} workspaces had no readable workspace; they stay in the preserved copy.`);
+  }
+  if (missingOperations.length > 0) reasons.push(`${missingOperations.length} operations are referenced but were not salvaged.`);
+  return reasons;
 }
 
 function insertRow(db: DatabaseSync, table: JournalTable | WorkspaceTable, row: Row): void {

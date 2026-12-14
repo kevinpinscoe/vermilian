@@ -6,18 +6,20 @@
 // Fictional values only. Secret-shaped values are built at runtime from
 // fragments so that no token-shaped literal exists in this public repository.
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { defaultBoardConfig, dismissalKey } from '../../shared/boardConfig';
-import { WORKSPACE_SCHEMA_VERSION, generateWorkspaceId, parseWorkspaceDocument, type WorkspaceDocument } from '../../shared/workspaceSchema';
+import { WORKSPACE_SCHEMA_VERSION, generateWorkspaceId, parseWorkspaceDocument, serialiseUpdatedWorkspaceDocument, type WorkspaceDocument } from '../../shared/workspaceSchema';
 import { listPublishedBackups } from './stateBackup';
 import { STATE_SCHEMA_VERSION, statePaths } from './stateDb';
 import { inImmediateTransaction, pragmaInt } from './sqliteStore';
 import { StateStore } from './stateStore';
-import { tamperOperation, tempDataDir } from './stateTestFixtures';
+import { damagePage, tableLeafPages, tamperOperation, tempDataDir } from './stateTestFixtures';
 import {
+  QUARANTINE_PAYLOAD_OMITTED,
   WorkspaceStore,
   WorkspaceStoreError,
   createWorkspaceIn,
@@ -395,3 +397,296 @@ describe('salvage keeps the workspace configuration', () => {
     );
   });
 });
+
+// ─── Salvage corrections (PR 325 review): validation, secrets, table accounting ─
+
+const fakeAtlassian = () => 'ATA' + 'TT' + 'xQ7vR2mK9pL4sT8wZ3nB6cY1dF5gH0jE';
+const synthetic = () => [fakeToken(), fakeAtlassian(), 'hunter2-' + 'synthetic-pw'];
+
+/** Writes rows the store would refuse, straight into the live database. */
+function rawRows(s: StateStore, sql: string, ...params: (string | number | null)[]): void {
+  s.requireJournal('t').prepare(sql).run(...params);
+}
+
+/** Damage that loses no journal or workspace record: a diagnostic table goes missing. */
+function damageDiagnostics(path: string): void {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA foreign_keys = OFF; DROP TABLE finding;');
+  } finally {
+    db.close();
+  }
+}
+
+function dropTables(path: string, ...tables: string[]): void {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`PRAGMA foreign_keys = OFF; ${tables.map((t) => `DROP TABLE ${t};`).join(' ')}`);
+  } finally {
+    db.close();
+  }
+}
+
+function filesUnder(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else out.push(p);
+    }
+  };
+  walk(dir);
+  return out.sort();
+}
+
+const sha = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');
+
+/** Every byte the salvage newly wrote (live database, side files, backups), never the preserved evidence. */
+function newlyWrittenBytes(dataDir: string, preservedDir: string): string {
+  return filesUnder(dataDir)
+    .filter((p) => !p.startsWith(preservedDir))
+    .map((p) => readFileSync(p).toString('latin1'))
+    .join('\n');
+}
+
+async function salvageOf(s: StateStore, dataDir: string, damage: (path: string) => void) {
+  s.close();
+  damage(statePaths(dataDir).db);
+  const before = Object.fromEntries(
+    [statePaths(dataDir).db, `${statePaths(dataDir).db}-wal`].filter((p) => existsSync(p)).map((p) => [basename(p), sha(p)]),
+  );
+  s.open();
+  const status = s.status().state;
+  const r = await s.recovery.salvage({ confirmed: true });
+  return { r, status, before };
+}
+
+describe('salvage validates and sanitises workspace records', () => {
+  it('a valid document survives unchanged (ID, revision, state, unknown fields, dismissals); legacy IDs too', async () => {
+    const { s, ws, dataDir } = open();
+    await ws.insertDocument({ ...ytDoc(A), futureField: { kept: [1, 2] } });
+    await ws.create(ytDoc('workspace-default', { name: 'Default' }));
+    await ws.create(ytDoc('workspace-1700000000000', { name: 'Older' }));
+    rawRows(s, "UPDATE workspace SET revision = 7, state = 'migrating', origin_operation_id = 'op-legacy' WHERE id = 'workspace-default'");
+    const db = s.requireJournal('t');
+    const rowsBefore = JSON.stringify(db.prepare('SELECT * FROM workspace ORDER BY id').all());
+    const dismissalsBefore = dismissalRows(s);
+    const { r, status } = await salvageOf(s, dataDir, damageDiagnostics);
+    const after = s.requireJournal('t');
+    const doc = await okRead(new WorkspaceStore(s), A);
+    verdict(
+      'salvage keeps valid workspaces as they were',
+      { status: 'damaged', rows: true, dismissals: dismissalsBefore, future: { kept: [1, 2] }, recovered: 3, quarantined: 0, complete: true, reasons: [] },
+      {
+        status,
+        rows: JSON.stringify(after.prepare('SELECT * FROM workspace ORDER BY id').all()) === rowsBefore,
+        dismissals: dismissalRows(s),
+        future: (JSON.parse(serialiseUpdatedWorkspaceDocument(doc.source, doc.document)) as { futureField: unknown }).futureField,
+        recovered: r.tables.workspace.recovered,
+        quarantined: r.tables.workspace.quarantined,
+        complete: r.complete,
+        reasons: r.incompleteReasons,
+      },
+    );
+  });
+
+  it('valid JSON that is not a valid workspace is quarantined with its errors and dismissals, never activated', async () => {
+    const { s, ws, dataDir } = open();
+    await ws.create(ytDoc(A));
+    await ws.create(ytDoc(B));
+    // Valid JSON, invalid workspace: an empty name. Its dismissal goes with it.
+    rawRows(s, 'UPDATE workspace SET document = json_set(document, \'$.name\', \'\') WHERE id = ?', B);
+    const { r } = await salvageOf(s, dataDir, damageDiagnostics);
+    const after = new WorkspaceStore(s);
+    const q = await after.listQuarantined();
+    verdict(
+      'invalid document quarantined',
+      { active: [A], quarantinedIds: [B], source: 'salvage', errorPath: 'name', dismissalInside: true, counts: [1, 1, 1, 1], complete: false },
+      {
+        active: (await after.list()).map((x) => (x.ok ? x.workspace.id : '?')),
+        quarantinedIds: q.map((x) => x.workspaceId),
+        source: q[0]?.source,
+        errorPath: q[0]?.errors[0]?.path,
+        dismissalInside: q[0]?.document.includes('2-45') ?? false,
+        counts: [r.tables.workspace.recovered, r.tables.workspace.quarantined, r.tables.workspace_dismissal.recovered, r.tables.workspace_dismissal.quarantined],
+        complete: r.complete,
+      },
+    );
+  });
+
+  it('secret-bearing workspace documents and existing quarantine records are redacted or left out, everywhere new', async () => {
+    const { s, ws, dataDir } = open();
+    const [gh, atl, pw] = synthetic();
+    await ws.create(ytDoc(A));
+    // A workspace row whose document carries secrets (fails validation).
+    rawRows(
+      s,
+      "INSERT INTO workspace (id, document, revision, state, origin_operation_id, updated_at) VALUES (?, ?, 3, 'ready', NULL, 'x')",
+      B,
+      JSON.stringify({ ...ytDoc(B), dismissals: {}, backend: { kind: 'youtrack', serverUrl: 'https://youtrack.example.com', credentialRef: gh }, extra: { apiToken: pw } }),
+    );
+    // Existing quarantine records written by something that did not sanitise:
+    // JSON with secrets, errors naming one, and text that names a credential.
+    rawRows(
+      s,
+      'INSERT INTO quarantined_workspace (quarantine_id, workspace_id, source, document, errors, origin_operation_id, quarantined_at) VALUES (40, NULL, ?, ?, ?, NULL, ?)',
+      'import',
+      JSON.stringify({ workspaceId: 'ws-aaaaaaaaaaaa', password: pw, nested: [atl] }),
+      JSON.stringify([{ path: 'backend.credentialRef', code: 'secret', message: `found ${gh}` }]),
+      '2026-12-01T00:00:00Z',
+    );
+    rawRows(
+      s,
+      "INSERT INTO quarantined_workspace (quarantine_id, workspace_id, source, document, errors, origin_operation_id, quarantined_at) VALUES (41, NULL, 'import', ?, '[]', NULL, '2026-12-02T00:00:00Z')",
+      `{ broken json "password": "${pw}", key ${atl}`,
+    );
+    const { r } = await salvageOf(s, dataDir, damageDiagnostics);
+    const q = await new WorkspaceStore(s).listQuarantined();
+    s.close();
+    const written = newlyWrittenBytes(dataDir, r.preservedDir);
+    const report = JSON.stringify(r);
+    const leaked = (text: string) => synthetic().filter((v) => text.includes(v)).length;
+    const byId = Object.fromEntries(q.map((x) => [x.quarantineId, x]));
+    verdict(
+      'secrets never reach the new database, backups or the report',
+      {
+        ids: [40, 41, 42],
+        kept40: { redacted: true, time: '2026-12-01T00:00:00Z' },
+        omitted41: { document: '', reasonRecorded: true },
+        b: { id: B, redacted: true },
+        omitted: 1,
+        leakedInFiles: 0,
+        leakedInReport: 0,
+        leakedInQuarantine: 0,
+        evidenceStillHasThem: true,
+      },
+      {
+        ids: q.map((x) => x.quarantineId),
+        kept40: { redacted: byId[40]?.document.includes('[redacted]'), time: byId[40]?.quarantinedAt },
+        omitted41: { document: byId[41]?.document, reasonRecorded: byId[41]?.errors.some((e) => e.message === QUARANTINE_PAYLOAD_OMITTED) },
+        b: { id: byId[42]?.workspaceId, redacted: byId[42]?.document.includes('[redacted]') },
+        omitted: r.workspaceRows.payloadsOmitted,
+        leakedInFiles: leaked(written),
+        leakedInReport: leaked(report),
+        leakedInQuarantine: leaked(JSON.stringify(q)),
+        // The preserved original is evidence and is kept as it was.
+        evidenceStillHasThem: readFileSync(join(r.preservedDir, basename(statePaths(dataDir).db))).toString('latin1').includes(gh),
+      },
+    );
+  });
+});
+
+describe('salvage accounts for every expected workspace table', () => {
+  it('missing schema-v3 workspace tables make the salvage explicitly incomplete', async () => {
+    const { s, ws, dataDir } = open();
+    await ws.create(ytDoc(A));
+    const { r, status } = await salvageOf(s, dataDir, (p) => dropTables(p, 'workspace_dismissal', 'quarantined_workspace'));
+    verdict(
+      'missing tables',
+      {
+        status: 'damaged',
+        version: 3,
+        missing: ['workspace_dismissal', 'quarantined_workspace'],
+        statuses: ['read', 'missing', 'missing'],
+        unknown: ['unknown', 'unknown'],
+        complete: false,
+        named: true,
+      },
+      {
+        status,
+        version: r.sourceSchemaVersion,
+        missing: r.missingTables,
+        statuses: WORKSPACE_TABLES_LIST.map((t) => r.tables[t].status),
+        unknown: [r.tables.workspace_dismissal.unreadable, r.tables.quarantined_workspace.unreadable],
+        complete: r.complete,
+        named: r.incompleteReasons.some((x) => x.includes('workspace_dismissal') && x.includes('missing')),
+      },
+    );
+  });
+
+  it('a genuinely empty table is reported as empty, not missing, and a full salvage is complete', async () => {
+    const { s, ws, dataDir } = open();
+    await ws.create(ytDoc(A, { dismissals: {} }));
+    const { r } = await salvageOf(s, dataDir, damageDiagnostics);
+    verdict(
+      'empty vs missing',
+      { statuses: ['read', 'empty', 'empty'], missing: [], complete: true },
+      { statuses: WORKSPACE_TABLES_LIST.map((t) => r.tables[t].status), missing: r.missingTables, complete: r.complete },
+    );
+  });
+
+  it('an unreadable workspace table is reported with an unknown loss; its dismissals are reported as orphaned', async () => {
+    const { s, ws, dataDir } = open();
+    await ws.create(ytDoc(A));
+    const root = (s.requireJournal('t').prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'workspace'").get() as { rootpage: number }).rootpage;
+    const { r } = await salvageOf(s, dataDir, (p) => damagePage(p, root));
+    verdict(
+      'unreadable table',
+      { status: 'unreadable', unreadable: 'unknown', listed: ['workspace'], orphaned: [{ workspaceId: A, count: 1 }], dismissalsKept: 0, complete: false },
+      {
+        status: r.tables.workspace.status,
+        unreadable: r.tables.workspace.unreadable,
+        listed: r.workspaceRows.unreadableTables,
+        orphaned: r.workspaceRows.orphanedDismissals,
+        dismissalsKept: r.tables.workspace_dismissal.recovered,
+        complete: r.complete,
+      },
+    );
+  });
+
+  it('a partly readable workspace table keeps the readable rows and counts the unreadable ones', async () => {
+    const { s, ws, dataDir } = open();
+    const ids = Array.from({ length: 12 }, (_, i) => `ws-${(0xa00000000000 + i).toString(16)}`);
+    for (const id of ids) await ws.create(ytDoc(id, { name: `Marker ${id} ${'p'.repeat(900)}`, dismissals: {} }));
+    s.close();
+    // A middle leaf of the workspace table (the rightmost one also answers max(rowid)).
+    const leaves = tableLeafPages(statePaths(dataDir).db, 'workspace');
+    const leaf = leaves[Math.floor(leaves.length / 2) - 1];
+    s.open();
+    const { r } = await salvageOf(s, dataDir, (p) => damagePage(p, leaf));
+    const lost = r.tables.workspace.unreadable;
+    verdict(
+      'partial table',
+      { leaves: true, status: 'partial', countKnown: true, accounted: 12, complete: false, reason: true },
+      {
+        leaves: leaves.length >= 2,
+        status: r.tables.workspace.status,
+        countKnown: typeof lost === 'number' && lost > 0,
+        accounted: r.tables.workspace.recovered + (typeof lost === 'number' ? lost : 0),
+        complete: r.complete,
+        reason: r.incompleteReasons.some((x) => x.includes('workspace was only partly readable')),
+      },
+    );
+  });
+
+  it('a damaged v2 database does not report the v3 workspace tables as missing', async () => {
+    const dataDir = newDir();
+    const v2 = open(dataDir, { currentVersion: 2 });
+    v2.s.close();
+    const { s } = open(dataDir, { currentVersion: 2 });
+    stores.pop();
+    s.close();
+    damageDiagnostics(statePaths(dataDir).db);
+    const v3 = open(dataDir);
+    const r = await v3.s.recovery.salvage({ confirmed: true });
+    verdict(
+      'older schema',
+      { version: 2, statuses: ['not-in-schema', 'not-in-schema', 'not-in-schema'], missing: [], complete: true },
+      { version: r.sourceSchemaVersion, statuses: WORKSPACE_TABLES_LIST.map((t) => r.tables[t].status), missing: r.missingTables, complete: r.complete },
+    );
+  });
+
+  it('the damaged database and its side files are preserved byte for byte, and the original evidence is not touched', async () => {
+    const { s, ws, dataDir } = open();
+    await ws.create(ytDoc(A));
+    const { r, before } = await salvageOf(s, dataDir, (p) => dropTables(p, 'workspace_dismissal'));
+    const preserved = Object.fromEntries(
+      Object.keys(before).map((name) => [name, existsSync(join(r.preservedDir, name)) ? sha(join(r.preservedDir, name)) : null]),
+    );
+    const again = Object.fromEntries(Object.keys(before).map((name) => [name, sha(join(r.preservedDir, name))]));
+    verdict('evidence preserved', { preserved: before, unchanged: true }, { preserved, unchanged: JSON.stringify(again) === JSON.stringify(preserved) });
+  });
+});
+
+const WORKSPACE_TABLES_LIST = ['workspace', 'workspace_dismissal', 'quarantined_workspace'] as const;
