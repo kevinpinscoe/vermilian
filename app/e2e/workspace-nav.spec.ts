@@ -94,6 +94,8 @@ test.describe('Workspace navigation', () => {
     // The projects still exist — the rail lists them under "Unassigned".
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.locator('nav').getByText('Unassigned', { exact: true })).toBeVisible();
+    // Unassigned starts collapsed (VERM-266); expand it to see the projects.
+    await page.locator('[data-testid="rail-unassigned-toggle"]').click();
     await expect(page.locator('[data-testid="nav-project"]')).toHaveCount(4);
   });
 });

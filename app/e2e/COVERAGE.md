@@ -24,6 +24,7 @@ notifications, or the timer worklog round-trip.
 | Collapsible rail (hamburger collapse / re-expand) | ✅ E2E | `workspace-folders.spec.ts` |
 | Workspace switcher — create / Manage | ✅ E2E | `workspace-nav.spec.ts` (create workspace, Manage lists + blocks delete) |
 | Folder management — add folder | ✅ E2E | `workspace-nav.spec.ts` (add folder) |
+| Rail — Desk/Runway/All tasks pinned above the scrolling tree; Unassigned collapsible, collapsed by default, per workspace (VERM-266) | ✅ E2E | `rail-unassigned.spec.ts` |
 | Folder management — rename / delete | ✅ E2E | `workspace-folders.spec.ts` |
 | Folder management — move up/down | ✅ E2E | `workspace-folders.spec.ts` |
 | Project assignment (drag between folders / across workspaces) | ✋ Manual | dnd-kit drag; `TESTING.md` |
