@@ -411,6 +411,13 @@ const RECOVERABLE: readonly OperationStatus[] = ['applied-unverified', 'unresolv
 
 export interface CoordinatedOperationsOptions {
   faults?: CoordinatedFaults;
+  /**
+   * Set only once every local write path refuses a locked workspace (the
+   * application write gate, VERM-247). Until then `begin` refuses: an
+   * operation whose locks other writes could ignore cannot be recovered
+   * safely. Recovery of recorded operations is never gated.
+   */
+  writeGateEnforced?: boolean;
 }
 
 export class CoordinatedOperations {
@@ -446,6 +453,9 @@ export class CoordinatedOperations {
    * changed no store, when it cannot start.
    */
   async begin(input: CoordinatedBeginInput): Promise<CoordinatedHandle> {
+    if (!this.opts.writeGateEnforced) {
+      throw new JournalRefusedError('invalid', 'Coordinated local operations are not enabled until every local write path enforces workspace locks (the application write gate). Nothing was written.');
+    }
     const spec = operationKind(input.kind);
     if (!spec?.coordinated) throw new JournalRefusedError('unknown-kind', `${input.kind} is not a coordinated local operation kind. Nothing was written.`);
     const workspaces = [...new Set(input.workspaceIds)];
@@ -472,7 +482,13 @@ export class CoordinatedOperations {
       workspaceIds: workspaces,
       trackerContext: null,
       baseState: null,
-      change: { change: input.change ?? null, stagedInputSha256: input.stagedInputSha256 ?? null, stores: steps.map((s) => s.store) },
+      change: {
+        change: input.change ?? null,
+        stagedInputSha256: input.stagedInputSha256 ?? null,
+        stores: steps.map((s) => s.store),
+        // Every image the intent writes, so a missing or extra record is detected.
+        manifest: manifestOf(steps.flatMap((step, i) => step.writes.map((w): ManifestItem => [i + 1, step.store, w.workspaceId, w.key]))),
+      },
       steps: steps.map((s) => `${s.store}: ${s.description}`),
       withinIntent: (db, operationId) => {
         // The before-images are read inside the transaction that takes the locks.
@@ -555,10 +571,8 @@ export class CoordinatedOperations {
       } catch (err) {
         imageProblems.push((err as Error).message);
       }
-      for (const i of images) {
-        if (valueSha256(i.before_value) !== i.before_sha256) imageProblems.push(`the before-image of ${i.item_key} (${i.workspace_id}) fails its SHA-256`);
-        if (valueSha256(i.after_value) !== i.after_sha256) imageProblems.push(`the after-image of ${i.item_key} (${i.workspace_id}) fails its SHA-256`);
-      }
+      imageProblems.push(...imageValueProblems(images));
+      if (imageProblems.length === 0) imageProblems.push(...manifestProblems(r.operation.intent, images));
       const backups = verified<{ store: CoordinatedStore; name: string; sha256: string }>('operation_backup', db.prepare('SELECT * FROM operation_backup WHERE operation_id = ?').all(operationId) as Row[]);
       const actions = verified<ActionRow>('recovery_action', db.prepare('SELECT * FROM recovery_action WHERE operation_id = ? ORDER BY created_at, action_id').all(operationId) as Row[]);
       const running = actions.find((a) => a.status === 'running') ?? null;
@@ -683,24 +697,59 @@ export class CoordinatedOperations {
   }
 
   /**
-   * Runs Kevin's Complete or Discard. The choice is committed as a recovery
-   * action before any of its steps runs; an unfinished action of the same
-   * kind is continued (only the steps without evidence run), one of the other
-   * kind is marked superseded. Every item is moved from the image it holds
-   * to the target image; an item holding neither stops the action before
-   * that step changes anything.
+   * Runs Kevin's Complete or Discard. Recovery actions are serialized: one
+   * Complete, Discard or Leave unresolved runs at a time against this state
+   * store, from its first read to its last write. The choice is committed as
+   * a recovery action before any of its steps runs; an unfinished action of
+   * the same kind is continued, one of the other kind is marked superseded.
+   * Before each step and before finishing, the action must still be the
+   * running one. Every item is moved from the image it holds to the target
+   * image; an item holding neither stops the action before that step changes
+   * anything. A step recorded as applied is accepted only when its items
+   * hold the target image, and the locks are released only after every item
+   * of every store is verified at its target image, in the transaction that
+   * releases them (state items) or immediately before it (others, which the
+   * locks and the serialization keep unchanged).
    */
-  async recover(operationId: string, kind: RecoveryKind, options: { stagedInputSha256?: string } = {}): Promise<{ actionId: string; status: OperationStatus }> {
+  recover(operationId: string, kind: RecoveryKind, options: { stagedInputSha256?: string } = {}): Promise<{ actionId: string; status: OperationStatus }> {
+    return this.serial(() => this.recoverSerialized(operationId, kind, options));
+  }
+
+  /** Runs `work` after every recovery action already queued on this state store. Never nested. */
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const previous = recoveryQueues.get(this.store) ?? Promise.resolve();
+    const next = previous.then(work, work);
+    recoveryQueues.set(
+      this.store,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
+    return next;
+  }
+
+  private async recoverSerialized(operationId: string, kind: RecoveryKind, options: { stagedInputSha256?: string }): Promise<{ actionId: string; status: OperationStatus }> {
+    const label = kind === 'complete' ? 'Complete' : 'Discard';
     const inspection = await this.inspect(operationId, options.stagedInputSha256);
     const option = kind === 'complete' ? inspection.options.complete : inspection.options.discard;
     if (!option.offered) {
-      throw new RecoveryRefusedError(`${kind === 'complete' ? 'Complete' : 'Discard'} is not available for operation ${operationId}: ${option.reasons.join('; ')}.`, option.reasons, inspection.conflicts);
+      throw new RecoveryRefusedError(`${label} is not available for operation ${operationId}: ${option.reasons.join('; ')}.`, option.reasons, inspection.conflicts);
     }
+    // The images it will work from, verified complete against the manifest.
+    const images = await this.journal._read('Reading the images', (db) => {
+      const r = readOperation(db, operationId);
+      const rows = verified<ImageRow>('operation_image', db.prepare('SELECT * FROM operation_image WHERE operation_id = ? ORDER BY step_no, store, workspace_id, item_key').all(operationId) as Row[]);
+      const problems = [...imageValueProblems(rows), ...manifestProblems(r?.operation.intent ?? null, rows)];
+      if (problems.length > 0) throw new RecoveryRefusedError(`${label} refused: the recorded images do not verify (${problems.join('; ')}).`, problems);
+      return rows;
+    });
 
     // Record the choice before any step runs.
     const actionId = await this.journal._write('Recording a recovery action', (db, at) => {
       const actions = verified<ActionRow>('recovery_action', db.prepare("SELECT * FROM recovery_action WHERE operation_id = ? AND status = 'running'").all(operationId) as Row[]);
       const status = readOperation(db, operationId)?.operation.status ?? 'unresolved';
+      if (!RECOVERABLE.includes(status)) throw new RecoveryRefusedError(`Operation ${operationId} is ${status}; it is no longer recovered.`, ['not interrupted']);
       for (const a of actions) {
         if (a.kind === kind) {
           appendEventRow(db, { operation_id: operationId, at, from_status: status, to_status: status, note: `recovery: ${kind} ${a.action_id} continued` });
@@ -717,18 +766,36 @@ export class CoordinatedOperations {
     });
     this.fault('recovery-recorded', { operationId, actionId });
 
-    const images = await this.journal._read('Reading the images', (db) =>
-      verified<ImageRow>('operation_image', db.prepare('SELECT * FROM operation_image WHERE operation_id = ? ORDER BY step_no, store, workspace_id, item_key').all(operationId) as Row[]),
-    );
     const order = kind === 'discard' ? [...inspection.steps].reverse() : inspection.steps;
     for (const step of order) {
       await this.recoverStep(operationId, actionId, kind, step, images.filter((i) => i.step_no === step.stepNo));
     }
 
     this.fault('recovery-before-final', { operationId, actionId });
+    // Every item of every store at its target image, before the locks go.
+    const others = images.filter((i) => i.store !== 'state');
+    const otherValues = new Map<ImageRow, ItemValue>();
+    for (const store of ['runway', 'preferences'] as const) {
+      const items = others.filter((i) => i.store === store);
+      const values = this.readValues(null, store, items.map(ref));
+      items.forEach((i, n) => otherValues.set(i, values[n]));
+    }
     const status: OperationStatus = kind === 'complete' ? 'completed' : 'failed';
     await this.journal._write('Finishing a recovery action', (db, at) => {
-      const a = verified<ActionRow>('recovery_action', db.prepare('SELECT * FROM recovery_action WHERE action_id = ?').all(actionId) as Row[])[0];
+      const a = requireRunning(db, actionId);
+      const stateItems = images.filter((i) => i.store === 'state');
+      const stateValues = this.readValues(db, 'state', stateItems.map(ref));
+      const mismatched = [
+        ...stateItems.filter((i, n) => stateValues[n] !== targetImage(kind, i)),
+        ...others.filter((i) => otherValues.get(i) !== targetImage(kind, i)),
+      ];
+      if (mismatched.length > 0) {
+        throw new RecoveryRefusedError(
+          `${label} did not finish: ${mismatched.length} item(s) do not hold the ${kind === 'complete' ? 'after' : 'before'}-image. The workspaces stay locked.`,
+          ['final verification failed'],
+          mismatched.map((i) => conflictOf(i, 'does not hold its target image at the final verification')),
+        );
+      }
       insert(db, 'recovery_action', { ...a, status: 'completed', updated_at: at });
       transitionOperation(
         db,
@@ -736,8 +803,8 @@ export class CoordinatedOperations {
         status,
         at,
         kind === 'complete'
-          ? `completed by recovery action ${actionId}: every step's after-image is in place`
-          : `discarded by recovery action ${actionId}: every affected item is back at its before-image`,
+          ? `completed by recovery action ${actionId}: every item verified at its after-image`
+          : `discarded by recovery action ${actionId}: every affected item verified back at its before-image`,
       );
       db.prepare('DELETE FROM workspace_lock WHERE operation_id = ?').run(operationId);
     });
@@ -746,59 +813,72 @@ export class CoordinatedOperations {
 
   private async recoverStep(operationId: string, actionId: string, kind: RecoveryKind, step: StepEvidence, images: ImageRow[]): Promise<void> {
     const stepNo = step.stepNo;
-    const done = await this.journal._read('Reading recovery progress', (db) => {
-      const row = verified<RecoveryStepRow>('recovery_step', db.prepare('SELECT * FROM recovery_step WHERE action_id = ? AND step_no = ?').all(actionId, stepNo) as Row[])[0];
-      return row?.status === 'applied';
-    });
-    if (done) return;
-    if (step.store === 'runway' && this.participants.runway!.hasMarker({ operationId, actionId, stepNo })) {
-      // Applied before an interruption; only its state record is missing.
-      await this.markRecoveryStep(actionId, stepNo);
-      return;
-    }
-
-    // From the image each item holds, to the target image.
-    const targetOf = (i: ImageRow) => (kind === 'complete' ? i.after_value : i.before_value);
-    const otherOf = (i: ImageRow) => (kind === 'complete' ? i.before_value : i.after_value);
-    const plan = (db: DatabaseSync | null): ItemWrite[] => {
-      const refs = images.map((i) => ({ workspaceId: i.workspace_id, key: i.item_key }));
-      const values = this.readValues(db, step.store, refs);
+    const label = kind === 'complete' ? 'Complete' : 'Discard';
+    const refs = images.map(ref);
+    // Each item: already at its target, to be moved from the other image, or a conflict.
+    const plan = (values: ItemValue[]): ItemWrite[] => {
       const writes: ItemWrite[] = [];
       const conflicts: ItemConflict[] = [];
       images.forEach((i, n) => {
-        if (values[n] === targetOf(i)) return;
-        if (values[n] === otherOf(i)) writes.push({ workspaceId: i.workspace_id, key: i.item_key, value: targetOf(i) });
-        else conflicts.push({ stepNo, store: i.store, workspaceId: i.workspace_id, key: i.item_key, detail: 'changed since the operation: it holds neither its before-image nor its after-image' });
+        if (values[n] === targetImage(kind, i)) return;
+        if (values[n] === otherImage(kind, i)) writes.push({ workspaceId: i.workspace_id, key: i.item_key, value: targetImage(kind, i) });
+        else conflicts.push(conflictOf(i, 'changed since the operation: it holds neither its before-image nor its after-image'));
       });
       if (conflicts.length > 0) {
-        throw new RecoveryRefusedError(`${kind === 'complete' ? 'Complete' : 'Discard'} stopped before step ${stepNo}: ${conflicts.length} item(s) were changed by something else. Nothing in that step was changed.`, ['conflict'], conflicts);
+        throw new RecoveryRefusedError(`${label} stopped before step ${stepNo}: ${conflicts.length} item(s) were changed by something else. Nothing in that step was changed.`, ['conflict'], conflicts);
       }
       return writes;
     };
+    // A step recorded as applied counts only when its items hold the target image.
+    const requireAtTarget = (values: ItemValue[], why: string) => {
+      const off = images.filter((i, n) => values[n] !== targetImage(kind, i));
+      if (off.length > 0) {
+        throw new RecoveryRefusedError(`${label} stopped at step ${stepNo}: ${why}, but ${off.length} item(s) do not hold the target image.`, ['evidence inconsistent'], off.map((i) => conflictOf(i, why)));
+      }
+    };
 
-    this.fault('recovery-before-apply', { operationId, stepNo, actionId });
     if (step.store === 'state') {
-      // Rows and the recovery step's evidence in one state transaction.
+      // Authority, evidence, rows and the recovery step's record in one state transaction.
+      this.fault('recovery-before-apply', { operationId, stepNo, actionId });
       await this.journal._write('Applying a recovery step', (db, at) => {
-        const writes = plan(db);
-        this.participants.state!.write(db, writes);
+        requireRunning(db, actionId);
+        const values = this.readValues(db, 'state', refs);
+        if (recoveryStepApplied(db, actionId, stepNo)) {
+          requireAtTarget(values, 'the step is recorded as applied');
+          return;
+        }
+        this.participants.state!.write(db, plan(values));
         insert(db, 'recovery_step', { action_id: actionId, operation_id: operationId, step_no: stepNo, status: 'applied', updated_at: at });
       });
       this.fault('recovery-after-apply', { operationId, stepNo, actionId });
       return;
     }
-    const writes = plan(null);
+
+    const recorded = await this.journal._read('Reading recovery progress', (db) => {
+      requireRunning(db, actionId);
+      return recoveryStepApplied(db, actionId, stepNo);
+    });
+    const marked = step.store === 'runway' && this.participants.runway!.hasMarker({ operationId, actionId, stepNo });
+    if (recorded || marked) {
+      requireAtTarget(this.readValues(null, step.store, refs), recorded ? 'the step is recorded as applied' : 'the step has its Runway marker');
+      if (!recorded) await this.markRecoveryStep(actionId, stepNo);
+      return;
+    }
+    this.fault('recovery-before-apply', { operationId, stepNo, actionId });
+    const writes = plan(this.readValues(null, step.store, refs));
     if (step.store === 'runway') {
       this.participants.runway!.apply({ operationId, actionId, stepNo, at: this._clock() }, writes);
     } else if (writes.length > 0) {
       await this.participants.preferences!.apply(writes);
     }
     this.fault('recovery-after-apply', { operationId, stepNo, actionId });
+    requireAtTarget(this.readValues(null, step.store, refs), 'the step was just applied');
     await this.markRecoveryStep(actionId, stepNo);
   }
 
   private async markRecoveryStep(actionId: string, stepNo: number): Promise<void> {
     await this.journal._write('Recording a recovery step', (db, at) => {
+      requireRunning(db, actionId);
       const row = verified<RecoveryStepRow>('recovery_step', db.prepare('SELECT * FROM recovery_step WHERE action_id = ? AND step_no = ?').all(actionId, stepNo) as Row[])[0];
       if (!row) throw new Error(`Recovery action ${actionId} has no step ${stepNo}`);
       insert(db, 'recovery_step', { ...row, status: 'applied', updated_at: at });
@@ -807,24 +887,101 @@ export class CoordinatedOperations {
 
   /**
    * Kevin's Leave unresolved: the operation is recorded unresolved, its
-   * locks stay, and a finding names it (VERM-187 reads findings).
+   * locks stay, and a finding names it (VERM-187 reads findings). Serialized
+   * with Complete and Discard, so it never lands in the middle of one.
    */
-  async leaveUnresolved(operationId: string, detail: string): Promise<void> {
-    const inspection = await this.inspect(operationId);
-    if (!RECOVERABLE.includes(inspection.status)) {
-      throw new RecoveryRefusedError(`Operation ${operationId} is ${inspection.status}; only an interrupted operation is left unresolved.`, ['not interrupted']);
-    }
-    await this.journal._write('Leaving an operation unresolved', (db, at) => {
-      const reason = inspection.conflicts.length > 0 ? 'conflict' : 'unavailable';
-      if (inspection.status !== 'unresolved') transitionOperation(db, operationId, 'unresolved', at, `left unresolved by Kevin: ${detail}`, reason);
-      else appendEventRow(db, { operation_id: operationId, at, from_status: 'unresolved', to_status: 'unresolved', note: `left unresolved by Kevin: ${detail}` });
-      db.prepare(
-        `INSERT INTO finding (finding_id, check_id, severity, subject, detail, first_seen_at, last_run_id, resolved_at)
-         VALUES (?, 'coordinated-operation', 'error', ?, ?, ?, NULL, NULL)
-         ON CONFLICT (finding_id) DO UPDATE SET detail = excluded.detail, resolved_at = NULL`,
-      ).run(`coordinated-operation:${operationId}`, operationId, `${inspection.kind} left unresolved; workspaces ${inspection.workspaces.join(', ')} stay locked. ${detail}`, at);
+  leaveUnresolved(operationId: string, detail: string): Promise<void> {
+    return this.serial(async () => {
+      const inspection = await this.inspect(operationId);
+      await this.journal._write('Leaving an operation unresolved', (db, at) => {
+        const status = readOperation(db, operationId)?.operation.status;
+        if (!status || !RECOVERABLE.includes(status)) {
+          throw new RecoveryRefusedError(`Operation ${operationId} is ${status ?? 'missing'}; only an interrupted operation is left unresolved.`, ['not interrupted']);
+        }
+        const reason = inspection.conflicts.length > 0 ? 'conflict' : 'unavailable';
+        if (status !== 'unresolved') transitionOperation(db, operationId, 'unresolved', at, `left unresolved by Kevin: ${detail}`, reason);
+        else appendEventRow(db, { operation_id: operationId, at, from_status: 'unresolved', to_status: 'unresolved', note: `left unresolved by Kevin: ${detail}` });
+        db.prepare(
+          `INSERT INTO finding (finding_id, check_id, severity, subject, detail, first_seen_at, last_run_id, resolved_at)
+           VALUES (?, 'coordinated-operation', 'error', ?, ?, ?, NULL, NULL)
+           ON CONFLICT (finding_id) DO UPDATE SET detail = excluded.detail, resolved_at = NULL`,
+        ).run(`coordinated-operation:${operationId}`, operationId, `${inspection.kind} left unresolved; workspaces ${inspection.workspaces.join(', ')} stay locked. ${detail}`, at);
+      });
     });
   }
+}
+
+const ref = (i: ImageRow): ItemRef => ({ workspaceId: i.workspace_id, key: i.item_key });
+const targetImage = (kind: RecoveryKind, i: ImageRow): ItemValue => (kind === 'complete' ? i.after_value : i.before_value);
+const otherImage = (kind: RecoveryKind, i: ImageRow): ItemValue => (kind === 'complete' ? i.before_value : i.after_value);
+const conflictOf = (i: ImageRow, detail: string): ItemConflict => ({ stepNo: i.step_no, store: i.store, workspaceId: i.workspace_id, key: i.item_key, detail });
+
+/** Recovery actions in progress, per state store: one runs at a time. */
+const recoveryQueues = new WeakMap<StateStore, Promise<void>>();
+
+/** The action, verified, if it is still the running one; otherwise a refusal. */
+function requireRunning(db: DatabaseSync, actionId: string): ActionRow {
+  const a = verified<ActionRow>('recovery_action', db.prepare('SELECT * FROM recovery_action WHERE action_id = ?').all(actionId) as Row[])[0];
+  if (!a || a.status !== 'running') {
+    throw new RecoveryRefusedError(`Recovery action ${actionId} is ${a?.status ?? 'missing'}; it no longer decides its operation and writes nothing more.`, ['superseded']);
+  }
+  return a;
+}
+
+function recoveryStepApplied(db: DatabaseSync, actionId: string, stepNo: number): boolean {
+  const row = verified<RecoveryStepRow>('recovery_step', db.prepare('SELECT * FROM recovery_step WHERE action_id = ? AND step_no = ?').all(actionId, stepNo) as Row[])[0];
+  return row?.status === 'applied';
+}
+
+// ─── Image manifest (completeness) ──────────────────────────────────────────
+
+type ManifestItem = [stepNo: number, store: CoordinatedStore, workspaceId: string, key: string];
+
+export interface ImageManifest {
+  count: number;
+  /** SHA-256 of the canonical item list. */
+  sha256: string;
+  items: ManifestItem[];
+}
+
+function manifestOf(items: ManifestItem[]): ImageManifest {
+  const sorted = [...items].sort((a, b) => (canonicalJson(a) < canonicalJson(b) ? -1 : 1));
+  return { count: sorted.length, sha256: createHash('sha256').update(canonicalJson(sorted)).digest('hex'), items: sorted };
+}
+
+function imageValueProblems(images: readonly ImageRow[]): string[] {
+  const problems: string[] = [];
+  for (const i of images) {
+    if (valueSha256(i.before_value) !== i.before_sha256) problems.push(`the before-image of ${i.item_key} (${i.workspace_id}) fails its SHA-256`);
+    if (valueSha256(i.after_value) !== i.after_sha256) problems.push(`the after-image of ${i.item_key} (${i.workspace_id}) fails its SHA-256`);
+  }
+  return problems;
+}
+
+/**
+ * Checks the image records against the manifest recorded in the operation's
+ * intent (itself covered by the operation row's checksum): the manifest's own
+ * SHA-256 and count, and exactly one image per listed item, none unlisted.
+ */
+function manifestProblems(intentText: string | null, images: readonly ImageRow[]): string[] {
+  let manifest: ImageManifest | undefined;
+  try {
+    manifest = (JSON.parse(intentText ?? 'null') as { change?: { manifest?: ImageManifest } } | null)?.change?.manifest;
+  } catch {
+    manifest = undefined;
+  }
+  if (!manifest || !Array.isArray(manifest.items)) return ['the operation records no image manifest'];
+  const problems: string[] = [];
+  if (manifest.count !== manifest.items.length || manifestOf(manifest.items).sha256 !== manifest.sha256) problems.push('the image manifest fails its own checksum');
+  const id = (m: ManifestItem) => canonicalJson(m);
+  const expected = new Set(manifest.items.map(id));
+  const found = images.map((i) => id([i.step_no, i.store, i.workspace_id, i.item_key]));
+  const missing = [...expected].filter((e) => !found.includes(e));
+  const unexpected = found.filter((f) => !expected.has(f));
+  if (missing.length > 0) problems.push(`${missing.length} image record(s) listed in the manifest are missing`);
+  if (unexpected.length > 0) problems.push(`${unexpected.length} image record(s) are not in the manifest`);
+  if (images.length !== manifest.count) problems.push(`the manifest lists ${manifest.count} image(s); ${images.length} are recorded`);
+  return problems;
 }
 
 /** Runs one coordinated operation's steps. */
@@ -874,14 +1031,56 @@ export class CoordinatedHandle {
         await p.preferences!.apply(step.writes);
       }
     } catch (err) {
-      // The store rolled the step back: it did not apply.
-      await this.handle.recordOutcome(stepNo, 'rejected', { message: (err as Error)?.message ?? String(err) });
-      const result = await this.handle.finish();
-      throw new CoordinatedStepError(`Step ${stepNo} (${step.store}: ${step.description}) did not apply: ${(err as Error)?.message ?? String(err)}`, operationId, result.status);
+      // An error does not prove the write was rolled back: the step's own
+      // evidence decides. Rejected only when non-application is established.
+      const message = (err as Error)?.message ?? String(err);
+      const applied = await this.evidenceAfterError(stepNo, step);
+      let status: OperationStatus = 'applying';
+      try {
+        if (applied === false) await this.handle.recordOutcome(stepNo, 'rejected', { message, evidence: 'the step did not apply (its own evidence)' });
+        else if (applied === true) await this.handle.recordOutcome(stepNo, 'succeeded', { message, evidence: 'the step applied although its store reported an error' });
+        else await this.handle.recordOutcome(stepNo, 'uncertain', { message, evidence: 'whether the step applied cannot be established' });
+        status = (await this.handle.finish()).status;
+      } catch {
+        // The journal itself failed: the step stays applying, settled at the next start.
+      }
+      const what = applied === false ? 'did not apply' : applied === true ? 'applied, but its store reported an error' : 'may or may not have applied';
+      throw new CoordinatedStepError(`Step ${stepNo} (${step.store}: ${step.description}) ${what}: ${message}. Nothing is retried.`, operationId, status);
     }
     this.coord._fault('after-apply', { operationId, stepNo });
     if (step.store !== 'state') {
       await this.handle.recordOutcome(stepNo, 'succeeded', { evidence: step.store === 'runway' ? 'Runway step marker' : 'preference values' });
+    }
+  }
+
+  /**
+   * After a store reported an error: true when the step's evidence shows it
+   * applied, false when it shows it did not, null when that cannot be
+   * established.
+   *   - state: rows and step status commit together, so the status decides;
+   *   - Runway: rows and marker commit together, so the marker decides;
+   *   - preferences: every value at its after-image (applied) or every value
+   *     at its before-image (not applied); anything else is uncertain.
+   */
+  private async evidenceAfterError(stepNo: number, step: CoordinatedStepPlan): Promise<boolean | null> {
+    const operationId = this.operationId;
+    const p = this.coord._participants();
+    try {
+      if (step.store === 'state') {
+        const status = await this.coord._journal()._read('Reading a step', (db) => readOperation(db, operationId)?.steps.find((s) => Number(s.step_no) === stepNo)?.status);
+        return status === 'succeeded' ? true : status === 'applying' ? false : null;
+      }
+      if (step.store === 'runway') return p.runway!.hasMarker({ operationId, actionId: '', stepNo });
+      const before = await this.coord._journal()._read('Reading the images', (db) =>
+        db.prepare('SELECT workspace_id, item_key, before_value FROM operation_image WHERE operation_id = ? AND step_no = ?').all(operationId, stepNo) as { workspace_id: string; item_key: string; before_value: string | null }[],
+      );
+      const values = p.preferences!.read(step.writes);
+      if (step.writes.every((w, n) => values[n] === w.value)) return true;
+      const beforeOf = new Map(before.map((b) => [`${b.workspace_id}\u0000${b.item_key}`, b.before_value]));
+      if (step.writes.every((w, n) => beforeOf.has(`${w.workspaceId}\u0000${w.key}`) && values[n] === beforeOf.get(`${w.workspaceId}\u0000${w.key}`))) return false;
+      return null;
+    } catch {
+      return null;
     }
   }
 }

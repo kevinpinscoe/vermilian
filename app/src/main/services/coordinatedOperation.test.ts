@@ -20,6 +20,7 @@ import { RUNWAY_BACKUP_DIRNAME, RUNWAY_DB_FILENAME, openRunwayDb } from './runwa
 import { StateStore } from './stateStore';
 import { tempDataDir } from './stateTestFixtures';
 
+const GATE = { writeGateEnforced: true };
 const dirs: string[] = [];
 const closers: (() => void)[] = [];
 afterEach(() => {
@@ -42,7 +43,7 @@ function setup() {
   const coord = new CoordinatedOperations(journal, store, {
     runway: runwayParticipant(() => runway, join(dataDir, RUNWAY_BACKUP_DIRNAME)),
     preferences: jsonFilePreferenceParticipant(prefsFile),
-  });
+  }, GATE);
   return { dataDir, store, runway, journal, coord, prefsFile };
 }
 
@@ -176,7 +177,7 @@ describe('records', () => {
     const failing = new CoordinatedOperations(new OperationJournal(store), store, {
       runway: runwayParticipant(() => runway, join(dataDir, RUNWAY_BACKUP_DIRNAME)),
       preferences: { read: prefs.read, apply: () => Promise.reject(new Error('disk full')) },
-    });
+    }, GATE);
     const h = await failing.begin({
       kind: 'local.workspace-import',
       workspaceIds: ['ws-a'],
@@ -261,7 +262,7 @@ describe('recovery refusals', () => {
   it('a single step that fails: failed, nothing written, locks released', async () => {
     const { store, journal, dataDir } = setup();
     const prefs = jsonFilePreferenceParticipant(join(dataDir, 'preferences.json'));
-    const failing = new CoordinatedOperations(journal, store, { preferences: { read: prefs.read, apply: () => Promise.reject(new Error('disk full')) } });
+    const failing = new CoordinatedOperations(journal, store, { preferences: { read: prefs.read, apply: () => Promise.reject(new Error('disk full')) } }, GATE);
     const h = await failing.begin({ kind: 'local.workspace-import', workspaceIds: ['ws-a'], change: null, steps: [{ store: 'preferences', description: 'one', writes: [{ workspaceId: 'ws-a', key: 'k', value: '1' }] }] });
     await expect(h.run()).rejects.toMatchObject({ status: 'failed' });
     expect(readdirSync(dataDir)).not.toContain('preferences.json');
@@ -274,7 +275,7 @@ describe('recovery refusals', () => {
     const failing = new CoordinatedOperations(journal, store, {
       runway: runwayParticipant(() => runway, join(dataDir, RUNWAY_BACKUP_DIRNAME)),
       preferences: { read: prefs.read, apply: () => Promise.reject(new Error('disk full')) },
-    });
+    }, GATE);
     const h = await failing.begin({
       kind: 'local.workspace-import',
       workspaceIds: ['ws-a'],

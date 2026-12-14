@@ -37,9 +37,11 @@ import {
   type ItemWrite,
   type Participants,
   type StateParticipant,
+  valueSha256,
 } from './coordinatedOperation';
 import { JournalRefusedError, OperationJournal, type JournalFaultPoint } from './operationJournal';
 import { RUNWAY_BACKUP_DIRNAME, RUNWAY_DB_FILENAME, openRunwayDb } from './runwayDb';
+import { rowChecksum } from './stateDb';
 import { StateStore } from './stateStore';
 import { tempDataDir } from './stateTestFixtures';
 
@@ -138,7 +140,7 @@ function start(dataDir: string, faults: { journal?: JournalFaultPoint; coord?: C
     preferences: jsonFilePreferenceParticipant(join(dataDir, 'preferences.json')),
     ...override,
   };
-  const coord = new CoordinatedOperations(journal, store, participants, faults.coord ? { faults: { [faults.coord]: (c: { stepNo?: number }) => kill(faults.coord!, c.stepNo) } } : {});
+  const coord = new CoordinatedOperations(journal, store, participants, { writeGateEnforced: true, ...(faults.coord ? { faults: { [faults.coord]: (c: { stepNo?: number }) => kill(faults.coord!, c.stepNo) } } : {}) });
   return { store, journal, runway, coord };
 }
 
@@ -480,4 +482,230 @@ describe('what is never offered or overwritten (harness)', () => {
     const lockState = p.store.lockState('ws-b');
     verdict('locked workspace', { code: 'lock-held', lockState: 'locked', heldBy: op }, { code, lockState: lockState.state, heldBy: lockState.state === 'locked' ? lockState.operationId : null });
   });
+});
+
+// ─── VERM-244 corrections (Kevin, 2026-12-14): A–D ──────────────────────────
+
+const SHA = 'a'.repeat(64);
+const actionRows = (p: Proc, op: string) =>
+  (p.store.requireJournal('actions').prepare('SELECT action_id, kind, status FROM recovery_action WHERE operation_id = ? ORDER BY created_at, rowid').all(op) as { action_id: string; kind: string; status: string }[]);
+const statusOf = async (p: Proc, op: string) => (await p.journal.get(op))!.status;
+const findings = (p: Proc, op: string) => (p.store.requireJournal('f').prepare('SELECT count(*) AS n FROM finding WHERE subject = ?').get(op) as { n: number }).n;
+
+/** An operation interrupted with steps 1 and 2 applied, and a fresh process for its recovery. */
+async function interrupted(faults: Parameters<typeof start>[1] = {}): Promise<{ d: string; op: string; p: Proc }> {
+  await images();
+  const d = newDataDir();
+  const op = await runUntilKilled(d, { coord: 'after-apply', stepNo: 2 });
+  return { d, op, p: await restart(d, faults) };
+}
+
+describe('A. recovery actions are serialized and authoritative', () => {
+  it('concurrent Complete and Discard: the first runs to the end, the second is refused, nothing interleaves', async () => {
+    const { d, op, p } = await interrupted();
+    const [c, x] = await Promise.allSettled([p.coord.recover(op, 'complete', { stagedInputSha256: SHA }), p.coord.recover(op, 'discard')]);
+    verdict(
+      'A: concurrent Complete and Discard',
+      { complete: 'fulfilled', discard: 'rejected', discardRefused: true, status: 'completed', data: 'after', actions: ['complete:completed'], locks: [] },
+      {
+        complete: c.status,
+        discard: x.status,
+        discardRefused: x.status === 'rejected' && x.reason instanceof RecoveryRefusedError,
+        status: await statusOf(p, op),
+        data: which(observe(d, p)),
+        actions: actionRows(p, op).map((a) => `${a.kind}:${a.status}`),
+        locks: locks(p),
+      },
+    );
+  });
+
+  it('a concurrent Leave unresolved waits for the running Discard and is then refused', async () => {
+    const { d, op, p } = await interrupted();
+    const [x, l] = await Promise.allSettled([p.coord.recover(op, 'discard'), p.coord.leaveUnresolved(op, 'clicked during Discard')]);
+    verdict(
+      'A: concurrent Leave unresolved',
+      { discard: 'fulfilled', leave: 'rejected', status: 'failed', data: 'before', findings: 0, locks: [] },
+      { discard: x.status, leave: l.status, status: await statusOf(p, op), data: which(observe(d, p)), findings: findings(p, op), locks: locks(p) },
+    );
+  });
+
+  it('a superseded action writes nothing more and never releases the locks', async () => {
+    await images();
+    const d = newDataDir();
+    const op = await runUntilKilled(d, { coord: 'after-apply', stepNo: 2 });
+    const p = start(d);
+    await p.journal.settleInterrupted();
+    // Another process supersedes the action after its first step (as a switch would).
+    let superseded = '';
+    const coord = new CoordinatedOperations(p.journal, p.store, { state: docs, runway: runwayParticipant(() => p.runway, join(d, RUNWAY_BACKUP_DIRNAME)), preferences: jsonFilePreferenceParticipant(join(d, 'preferences.json')) }, {
+      faults: {
+        'recovery-after-apply': ({ actionId, stepNo }) => {
+          if (stepNo !== 1 || superseded) return;
+          const db = p.store.requireJournal('supersede');
+          const row = db.prepare('SELECT * FROM recovery_action WHERE action_id = ?').get(actionId!) as Record<string, unknown>;
+          const next = { ...row, status: 'superseded', note: 'superseded elsewhere' };
+          db.prepare('UPDATE recovery_action SET status = ?, note = ?, checksum = ? WHERE action_id = ?').run('superseded', 'superseded elsewhere', rowChecksum('recovery_action', next), actionId!);
+          superseded = actionId!;
+        },
+      },
+    });
+    let refused = '';
+    try {
+      await coord.recover(op, 'complete', { stagedInputSha256: SHA });
+    } catch (err) {
+      refused = err instanceof RecoveryRefusedError ? err.reasons.join() : String(err);
+    }
+    const laterMarkers = (p.runway.prepare('SELECT count(*) AS n FROM operation_step_marker WHERE action_id = ?').get(superseded) as { n: number }).n;
+    verdict(
+      'A: superseded action stops',
+      { refused: 'superseded', status: 'applied-unverified', locks: ['ws-a', 'ws-b'], laterRunwayMarkers: 0 },
+      { refused, status: await statusOf(p, op), locks: locks(p), laterRunwayMarkers: laterMarkers },
+    );
+  });
+});
+
+describe('B. actual data, not records, decides success', () => {
+  it('a Runway marker whose rows no longer hold the target image does not count: locks kept', async () => {
+    await images();
+    const d = newDataDir();
+    const op = await runUntilKilled(d, { coord: 'after-apply', stepNo: 2 });
+    // Complete killed right after its Runway step applied (marker written).
+    const p1 = await restart(d, { coord: 'recovery-after-apply', stepNo: 2 });
+    await p1.coord.recover(op, 'complete', { stagedInputSha256: SHA }).catch((e: unknown) => {
+      if (!(e instanceof Killed)) throw e;
+    });
+    const p = await restart(d);
+    // The rows are put back to their before-image by something else: the marker now lies.
+    p.runway.prepare("DELETE FROM runway_item WHERE workspace_id IN ('ws-a', 'ws-b')").run();
+    const ins = p.runway.prepare("INSERT INTO runway_item (workspace_id, item_id, kind, position, depth, text, added_at, updated_at) VALUES ('ws-a', ?, ?, ?, 0, ?, ?, ?)");
+    ins.run('yt:A-1', 'issue', 1, null, AT, AT);
+    ins.run('yt:A-2', 'issue', 2, null, AT, AT);
+    ins.run('sec:s1', 'section', 3, 'Later', AT, AT);
+    let reason = '';
+    try {
+      await p.coord.recover(op, 'complete', { stagedInputSha256: SHA });
+    } catch (err) {
+      reason = err instanceof RecoveryRefusedError ? err.reasons.join() : String(err);
+    }
+    verdict(
+      'B: marker with mismatched data',
+      { reason: 'evidence inconsistent', status: 'applied-unverified', locks: ['ws-a', 'ws-b'], running: 'complete:running' },
+      { reason, status: await statusOf(p, op), locks: locks(p), running: actionRows(p, op).map((a) => `${a.kind}:${a.status}`).find((a) => a.endsWith('running')) },
+    );
+  });
+
+  it('the final verification must pass before the locks are released', async () => {
+    const { d, op } = await interrupted();
+    const p = start(d, { coord: 'recovery-before-final' });
+    await p.journal.settleInterrupted();
+    // Instead of killing at the fault point, change a preference behind the action's back.
+    const coord = new CoordinatedOperations(p.journal, p.store, { state: docs, runway: runwayParticipant(() => p.runway, join(d, RUNWAY_BACKUP_DIRNAME)), preferences: jsonFilePreferenceParticipant(join(d, 'preferences.json')) }, {
+      faults: {
+        'recovery-before-final': () => {
+          const file = join(d, 'preferences.json');
+          const prefs = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+          prefs['ws-a.sort'] = { key: 'rank' }; // back to the before-image after Complete wrote the after-image
+          writeFileSync(file, JSON.stringify(prefs));
+        },
+      },
+    });
+    let reason = '';
+    try {
+      await coord.recover(op, 'complete', { stagedInputSha256: SHA });
+    } catch (err) {
+      reason = err instanceof RecoveryRefusedError ? err.reasons.join() : String(err);
+    }
+    verdict(
+      'B: final verification before unlock',
+      { reason: 'final verification failed', status: 'applied-unverified', locks: ['ws-a', 'ws-b'] },
+      { reason, status: await statusOf(p, op), locks: locks(p) },
+    );
+  });
+});
+
+describe('C. an error after the write applied is not a rejection', () => {
+  const plan2: CoordinatedStepPlan[] = [PLAN[2], PLAN[0]];
+  it('a preference write that applies, then reports an error: succeeded, operation left for recovery, locks kept', async () => {
+    await images();
+    const d = newDataDir();
+    const real = jsonFilePreferenceParticipant(join(d, 'preferences.json'));
+    const p = start(d, {}, { preferences: { read: real.read, apply: async (items) => { await real.apply(items); throw new Error('fsync of the directory failed'); } } });
+    const h = await p.coord.begin({ kind: 'local.workspace-import', workspaceIds: ['ws-a', 'ws-b'], change: null, steps: plan2 });
+    let status = '';
+    try {
+      await h.run();
+    } catch (err) {
+      status = (err as { status?: string }).status ?? String(err);
+    }
+    const op = (await p.journal.get(h.operationId))!;
+    verdict(
+      'C: applied then error',
+      { status: 'applied-unverified', steps: ['succeeded', 'planned'], locks: ['ws-a', 'ws-b'] },
+      { status, steps: op.steps.map((s) => s.status), locks: locks(p) },
+    );
+  });
+
+  it('a write whose outcome cannot be read back is uncertain, never rejected; locks kept, nothing retried', async () => {
+    await images();
+    const d = newDataDir();
+    const real = jsonFilePreferenceParticipant(join(d, 'preferences.json'));
+    let broken = false;
+    const p = start(d, {}, {
+      preferences: {
+        read: (items) => {
+          if (broken) throw new Error('file unreadable');
+          return real.read(items);
+        },
+        apply: async (items) => {
+          await real.apply(items);
+          broken = true;
+          throw new Error('device error');
+        },
+      },
+    });
+    const h = await p.coord.begin({ kind: 'local.workspace-import', workspaceIds: ['ws-a', 'ws-b'], change: null, steps: plan2 });
+    await h.run().catch(() => undefined);
+    const op = (await p.journal.get(h.operationId))!;
+    verdict(
+      'C: unreadable outcome',
+      { status: 'applied-unverified', steps: ['uncertain', 'planned'], locks: ['ws-a', 'ws-b'] },
+      { status: op.status, steps: op.steps.map((s) => s.status), locks: locks(p) },
+    );
+  });
+});
+
+describe('D. image completeness', () => {
+  for (const tamper of ['missing', 'unexpected'] as const) {
+    it(`a ${tamper} image record (every checksum valid) prevents recovery; locks kept`, async () => {
+      const { d, op, p } = await interrupted();
+      const db = p.store.requireJournal('tamper');
+      if (tamper === 'missing') {
+        db.prepare("DELETE FROM operation_image WHERE operation_id = ? AND item_key = 'item:yt:A-3'").run(op);
+      } else {
+        const row = { operation_id: op, step_no: 2, store: 'runway', workspace_id: 'ws-a', item_key: 'item:yt:A-9', before_value: null, before_sha256: valueSha256(null), after_value: null, after_sha256: valueSha256(null) };
+        db.prepare('INSERT INTO operation_image (operation_id, step_no, store, workspace_id, item_key, before_value, before_sha256, after_value, after_sha256, checksum) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+          row.operation_id, row.step_no, row.store, row.workspace_id, row.item_key, row.before_value, row.before_sha256, row.after_value, row.after_sha256, rowChecksum('operation_image', row),
+        );
+      }
+      const before = observe(d, p);
+      const inspection = await p.coord.inspect(op, SHA);
+      const refused: string[] = [];
+      for (const kind of ['complete', 'discard'] as const) {
+        await p.coord.recover(op, kind, { stagedInputSha256: SHA }).catch((e: unknown) => {
+          if (e instanceof RecoveryRefusedError) refused.push(kind);
+        });
+      }
+      verdict(
+        `D: ${tamper} image record`,
+        { problem: true, offered: [false, false, true], refused: ['complete', 'discard'], unchanged: true, locks: ['ws-a', 'ws-b'] },
+        {
+          problem: inspection.imageProblems.some((x) => x.includes(tamper === 'missing' ? 'missing' : 'not in the manifest')),
+          offered: [inspection.options.complete.offered, inspection.options.discard.offered, inspection.options.leaveUnresolved.offered],
+          refused,
+          unchanged: observe(d, p) === before,
+          locks: locks(p),
+        },
+      );
+    });
+  }
 });

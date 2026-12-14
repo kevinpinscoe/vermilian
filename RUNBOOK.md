@@ -960,6 +960,26 @@ a **recovery action** before any step runs; each recovery step's evidence is key
 action and step. An interrupted action is shown again with its progress; continuing it runs only
 the steps without evidence, and switching to the other action marks it `superseded`.
 
+**Safeguards** (Kevin's corrections, 2026-12-14):
+
+- **One recovery at a time.** Complete, Discard and Leave unresolved are serialized per state
+  database, from their first read to their last write. Before every step and before finishing, an
+  action checks that it is still the running one; a superseded action writes nothing more and never
+  releases a lock.
+- **Data, not records.** A step recorded as applied, or with its Runway marker, counts only when
+  its items actually hold the target image. Before the locks are released, every item in every store
+  is checked at its target image; any difference leaves the operation unfinished and locked, as a
+  conflict.
+- **An error is not a rollback.** When a store reports an error, the step's own evidence decides:
+  `rejected` only when it shows nothing applied, `succeeded` when it shows the write applied, and
+  `uncertain` when neither can be shown. The last two leave the operation `applied-unverified`
+  with its locks kept. Nothing is retried.
+- **Complete images.** The intent records a checksummed manifest of every item and the image
+  count. A missing, extra or mismatched image record means Complete and Discard are not offered.
+- **Not usable yet.** `begin` refuses until the application write gate enforces workspace locks
+  on every local write path (VERM-247 sets `writeGateEnforced`). Recovering an operation that is
+  already recorded is never gated.
+
 **Schema versions.** These records raised `vermilian-state.sqlite` to schema **v2** and
 `runway-metadata.sqlite` to schema **v3**. Each migrates on first open after a verified
 pre-migration copy (`state-backups/…pre-migration…`, `runway-backups/runway-pre-v3-migration-…`).
