@@ -996,7 +996,7 @@ the steps without evidence, and switching to the other action marks it `supersed
   on every local write path (VERM-247 sets `writeGateEnforced`). Recovering an operation that is
   already recorded is never gated.
 
-**Schema versions.** These records raised `vermilian-state.sqlite` to schema **v2** and
+**Schema versions.** These records raised `vermilian-state.sqlite` to schema **v2** (v3 since VERM-245) and
 `runway-metadata.sqlite` to schema **v3**. Each migrates on first open after a verified
 pre-migration copy (`state-backups/…pre-migration…`, `runway-backups/runway-pre-v3-migration-…`).
 An older Vermilian then refuses both files as newer schemas instead of writing to them (ADR-0015
@@ -1008,6 +1008,53 @@ markers are never imported.
 with `VERMILIAN_COORD_EVIDENCE_DIR` set to keep the summary. It kills the operation at every step
 and every recovery step (Complete interrupted then Discard, and the reverse) and checks that every
 store ends at the before- or after-image with no duplicate rows.
+
+### Machine-local workspace store (VERM-245)
+
+ADR-0015 D2–D4: workspace configuration moves into `vermilian-state.sqlite`, schema **v3**. Code:
+`app/src/main/services/workspaceStore.ts`. Nothing reads or writes it in the app yet: the read
+paths are VERM-246, the write paths and lock checks VERM-247, and the migration from YouTrack
+articles comes later.
+
+- **`workspace`**: one row per workspace. `document` is the validated `WorkspaceDocument` JSON
+  (unknown fields kept) without its dismissals. `revision` starts at 1 and rises by one with every
+  change to the document, its state or its dismissals. `state` is `ready`, `importing`,
+  `migrating` or `quarantined`, and `origin_operation_id` names the operation that last wrote the
+  row.
+- **`workspace_dismissal`**: the YouTrack "Not this week" dismissals, one row per issue.
+- **`quarantined_workspace`**: documents that fail validation, with their errors, kept for repair or
+  import. Secret-shaped values are replaced by `[redacted]` before they are stored, so a secret never
+  reaches the state database or its backups.
+- **IDs are kept as they are.** New workspaces get `ws-` and 12 hex digits; older `workspace-default`
+  and `workspace-<ms>` IDs stay, since Runway rows, filters and sorts are keyed by them. The table
+  refuses anything else.
+- **Validation:** every write and every read goes through `workspaceSchema.ts`. A stored row that no
+  longer validates is reported as invalid, never used.
+- **Membership is non-exclusive:** a project may belong to any number of workspaces on the same
+  tracker kind and server. Its identity is (tracker kind, normalised server or site URL, project ID);
+  names never match.
+- **Migration:** v2 opens as v3 after a verified pre-migration backup. An older build refuses the v3
+  file.
+- **Salvage of a damaged database** puts each workspace row through the same `workspaceSchema.ts`
+  validation and secret detection as the store. A row whose document, with its dismissals, is valid
+  is written exactly as it was: ID, revision, state and unknown fields. Any other readable row goes
+  to `quarantined_workspace` with its errors and its dismissals inside it, with secret-shaped values
+  redacted, and is never activated. Existing quarantine records are sanitised again. A payload that
+  cannot be shown to be free of secrets is left out, with the reason recorded and no part of the
+  payload kept. Text that is not JSON and names a credential is always left out. Dismissals with no
+  readable workspace row are reported as orphaned. They are never attached to another workspace,
+  and they remain in the preserved copy.
+- **The salvage report accounts for every expected table.** The source's schema version
+  (`user_version`) decides which tables are expected. Each table is reported as `read`, `empty`,
+  `partial`, `unreadable`, `missing`, or `not-in-schema` (when an older schema never had it), with
+  counts of recovered, quarantined, rejected and unreadable records. A count that cannot be
+  established is `unknown`, never 0. A missing or unreadable expected table, a partial table, a
+  quarantined or omitted record, or an orphan makes the salvage **incomplete**. `incompleteReasons`
+  says why, without record contents. A replacement database that passes its integrity check is not
+  by itself a complete recovery.
+
+Harness (AI-151): `pnpm vitest run src/main/services/workspaceStore.test.ts`, with
+`VERMILIAN_WS_EVIDENCE_DIR` set to keep the summary.
 
 ### Damaged state database
 

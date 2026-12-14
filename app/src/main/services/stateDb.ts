@@ -67,7 +67,7 @@ export const STATE_INITIALIZED_FILENAME = 'vermilian-state-initialized.json';
 /** PRAGMA application_id for the state database: ASCII "VRMS". */
 export const STATE_APPLICATION_ID = 0x5652_4d53;
 /** Schema version written to PRAGMA user_version. */
-export const STATE_SCHEMA_VERSION = 2;
+export const STATE_SCHEMA_VERSION = 3;
 
 export const OPERATION_STATUSES = [
   'pending',
@@ -264,17 +264,62 @@ CREATE TABLE recovery_step (
 ) STRICT;
 `;
 
+/** A workspace row's state (ADR-0015 D2). Only `ready` workspaces are shown and activatable. */
+export const WORKSPACE_STATES = ['ready', 'importing', 'migrating', 'quarantined'] as const;
+export type WorkspaceState = (typeof WORKSPACE_STATES)[number];
+
+/**
+ * Schema v3 additions (VERM-245, ADR-0015 D2–D4): machine-local workspace
+ * configuration. `workspace.document` is the WorkspaceDocument JSON without
+ * its dismissals, which are rows of `workspace_dismissal`; `revision` rises
+ * with every change to either. IDs are kept as they are (new ones are `ws-`
+ * and 12 hex digits; older `workspace-…` IDs are preserved, D3).
+ * `quarantined_workspace` keeps documents that
+ * fail validation, for later repair or import (secret-shaped values redacted).
+ */
+export const STATE_SCHEMA_V3_ADDITIONS = `
+CREATE TABLE workspace (
+  id                  TEXT    PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 64 AND id NOT GLOB '*[^a-z0-9-]*' AND id NOT GLOB '-*' AND id NOT GLOB '*-' AND id NOT GLOB '*--*'),
+  document            TEXT    NOT NULL CHECK (json_valid(document)),
+  revision            INTEGER NOT NULL CHECK (revision >= 1),
+  state               TEXT    NOT NULL CHECK (state IN (${list(WORKSPACE_STATES)})),
+  origin_operation_id TEXT,
+  updated_at          TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE workspace_dismissal (
+  workspace_id      TEXT NOT NULL REFERENCES workspace (id),
+  issue_id          TEXT NOT NULL CHECK (length(issue_id) > 0),
+  dismissed_week_of TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, issue_id)
+) STRICT;
+
+CREATE TABLE quarantined_workspace (
+  quarantine_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  workspace_id        TEXT,
+  source              TEXT    NOT NULL CHECK (length(source) > 0),
+  document            TEXT    NOT NULL,
+  errors              TEXT    NOT NULL CHECK (json_valid(errors)),
+  origin_operation_id TEXT,
+  quarantined_at      TEXT    NOT NULL
+) STRICT;
+`;
+
 export const DIAGNOSTIC_TABLES = ['run', 'finding', 'verification'] as const;
+/** Machine-local workspace configuration (v3), parents first. */
+export const WORKSPACE_TABLES = ['workspace', 'workspace_dismissal', 'quarantined_workspace'] as const;
+export type WorkspaceTable = (typeof WORKSPACE_TABLES)[number];
 export const COORDINATION_TABLES = ['operation_image', 'operation_backup', 'recovery_action', 'recovery_step'] as const;
 /** Every checksummed table, parents first (salvage copies them in this order). */
 export const JOURNAL_TABLES = ['operation', 'operation_step', 'operation_event', 'workspace_lock', ...COORDINATION_TABLES] as const;
 export const JOURNAL_V1_TABLES = ['operation', 'operation_step', 'operation_event', 'workspace_lock'] as const;
 export const STATE_V1_TABLES = ['installation', 'backup_meta', ...DIAGNOSTIC_TABLES, ...JOURNAL_V1_TABLES] as const;
 export const STATE_V2_TABLES = [...STATE_V1_TABLES, ...COORDINATION_TABLES] as const;
+export const STATE_V3_TABLES = [...STATE_V2_TABLES, ...WORKSPACE_TABLES] as const;
 
 /** The tables a database at `version` must hold. */
 export function stateTablesFor(version: number): readonly string[] {
-  return version <= 1 ? STATE_V1_TABLES : STATE_V2_TABLES;
+  return version <= 1 ? STATE_V1_TABLES : version === 2 ? STATE_V2_TABLES : STATE_V3_TABLES;
 }
 
 /**
@@ -284,6 +329,7 @@ export function stateTablesFor(version: number): readonly string[] {
 export type StateMigration = (db: DatabaseSync) => void;
 export const STATE_MIGRATIONS: Readonly<Record<number, StateMigration>> = {
   1: (db) => db.exec(STATE_SCHEMA_V2_ADDITIONS),
+  2: (db) => db.exec(STATE_SCHEMA_V3_ADDITIONS),
 };
 
 // ─── Row checksums ──────────────────────────────────────────────────────────

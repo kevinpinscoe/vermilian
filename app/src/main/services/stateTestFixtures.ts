@@ -1,7 +1,7 @@
 // Test fixtures for the state database suites (VERM-175). Imported only by
 // *.test.ts files.
 
-import { closeSync, mkdtempSync, openSync, statSync, truncateSync, writeSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, statSync, truncateSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -108,4 +108,36 @@ export function tamperLock(path: string, workspaceId: string): void {
   } finally {
     db.close();
   }
+}
+
+/**
+ * The leaf pages (1-based, left to right) of a rowid table's b-tree, read from
+ * the file: what to damage to make some, not all, of its rows unreadable.
+ */
+export function tableLeafPages(path: string, table: string): number[] {
+  const db = new DatabaseSync(path, { readOnly: true });
+  let root: number;
+  try {
+    root = (db.prepare('SELECT rootpage FROM sqlite_schema WHERE type = ? AND name = ?').get('table', table) as { rootpage: number }).rootpage;
+  } finally {
+    db.close();
+  }
+  const bytes = readFileSync(path);
+  const size = bytes.readUInt16BE(16) === 1 ? 65536 : bytes.readUInt16BE(16);
+  const leaves: number[] = [];
+  const walk = (page: number) => {
+    const base = (page - 1) * size;
+    const at = base + (page === 1 ? 100 : 0);
+    const type = bytes[at];
+    if (type === 0x0d) {
+      leaves.push(page);
+      return;
+    }
+    if (type !== 0x05) throw new Error(`page ${page} is not a table b-tree page`);
+    const cells = bytes.readUInt16BE(at + 3);
+    for (let i = 0; i < cells; i++) walk(bytes.readUInt32BE(base + bytes.readUInt16BE(at + 12 + 2 * i)));
+    walk(bytes.readUInt32BE(at + 8));
+  };
+  walk(root);
+  return leaves;
 }

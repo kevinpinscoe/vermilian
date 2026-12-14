@@ -1458,6 +1458,14 @@ export interface StateSalvageResultView {
   rejected: Record<string, number>;
   unreadableTables: string[];
   missingOperations: string[];
+  /** The damaged database's schema version; null when it could not be read. */
+  sourceSchemaVersion: number | null;
+  /** Per expected table: missing, not-in-schema, unreadable, partial, empty or read, with record counts ('unknown' when not countable). */
+  tables: Record<string, { status: string; recovered: number; quarantined: number; rejected: number; unreadable: number | 'unknown' }>;
+  /** Expected tables absent from the damaged database. */
+  missingTables: string[];
+  /** Why the salvage is incomplete; never carries a record's contents. */
+  incompleteReasons: string[];
   complete: boolean;
   markedAppliedUnverified: string[];
   quarantined: string[];

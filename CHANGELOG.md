@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Machine-local workspace store** (VERM-245, ADR-0015 D2–D4). Workspace configuration gets its own
+  tables in the state database (schema v3): one validated document per workspace with a revision and
+  a state (`ready`, `importing`, `migrating`, `quarantined`), its dismissals as rows, and a quarantine
+  for invalid documents with secret-shaped values redacted. Workspace IDs are preserved as they are;
+  project membership is non-exclusive. The database migrates after a verified pre-migration backup,
+  and salvage validates every workspace row (invalid ones are quarantined, secrets redacted or left
+  out). The salvage report accounts for every table the source schema expects, and calls the salvage
+  incomplete when a table is missing or unreadable. Not yet used by the app (read paths, write paths
+  and migration follow).
 - **Recoverable coordinated local operations** (VERM-244, ADR-0015 D13). An operation that changes
   several local stores (the state database, the Runway database, a preferences file) records,
   before anything changes, its affected workspaces' locks and the before- and after-image of every
