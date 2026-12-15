@@ -27,6 +27,8 @@ import {
   type StorageGuard,
   type StorageStatusView,
   MACHINE_LOCAL_GUARD,
+  storageWriteGuard,
+  minimumBuildRefusalMessage,
   MACHINE_LOCAL_WRITES_PENDING,
   isDocumentStorage,
   sharedMembershipOn,
@@ -606,7 +608,20 @@ export function runStateMaintenance(): void {
 // its workspace; one that names none (snapshot import, Markdown Apply) is
 // checked against every workspace. The gate reads the locks from the state
 // database; with none open, every workspace write is refused.
-setWriteGateLockSource(() => stateStore);
+// A machine-local workspace-storage.json this build refuses (a newer or an
+// unreadable minimum build, R1) makes every workspace's lock unknown, so
+// every workspace write is refused and the data is left untouched.
+setWriteGateLockSource(() => {
+  const refused = localDataRefusal();
+  return refused ? { lockState: () => ({ state: 'unknown' as const, reason: refused }) } : stateStore;
+});
+
+/** Why this computer's machine-local data is refused by this build, or null (R1). */
+function localDataRefusal(): string | null {
+  const local = readLocalStorageState();
+  if (local.state.mode !== 'machine-local' || !local.corrupt) return null;
+  return minimumBuildRefusalMessage(local.refusal ?? 'invalid-minimum-build', local.state.minimum_build ?? null).replace(/\.$/, '');
+}
 const runwayEditGate = applicationWriteGate;
 
 function stateFailure(e: unknown): { ok: false; error: string; code?: string } {
@@ -1779,6 +1794,8 @@ export function registerIpc(): void {
   // Every workspace listing read (VERM-246): on a machine-local computer the
   // state database, and never an article; otherwise the per-workspace articles.
   function localWorkspaceList(): (() => Promise<WorkspaceRead[]>) | null {
+    const refused = localDataRefusal();
+    if (refused) return () => Promise.reject(new Error(refused));
     const store = stateStore;
     return store ? () => new WorkspaceStore(store).list() : null;
   }
@@ -2275,11 +2292,13 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.getStorageStatus, async (): Promise<StorageStatusView> => {
     const local = readLocalStorageState();
     // Machine-local: answered from this computer alone; the marker is never read (VERM-246).
-    if (!local.corrupt && local.state.mode === 'machine-local') {
+    // A refused machine-local file (a newer or unreadable minimum build, R1) stays machine-local.
+    if (local.state.mode === 'machine-local') {
       return {
-        mode: 'machine-local', generation: null, localCorrupt: false, backupFile: null,
+        mode: 'machine-local', generation: null, localCorrupt: local.corrupt, backupFile: null,
         marker: 'none', markerGeneration: null, activatedAt: null,
-        guard: MACHINE_LOCAL_GUARD, legacyChangedSinceActivation: null, sharedMembership: false,
+        guard: local.corrupt ? storageWriteGuard(local.state, { status: 'none' }, true) : MACHINE_LOCAL_GUARD,
+        legacyChangedSinceActivation: null, sharedMembership: false,
       };
     }
     const client = await storageClient();

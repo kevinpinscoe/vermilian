@@ -1033,8 +1033,8 @@ articles comes later.
 - **Membership is non-exclusive:** a project may belong to any number of workspaces on the same
   tracker kind and server. Its identity is (tracker kind, normalised server or site URL, project ID);
   names never match.
-- **Migration:** v2 opens as v3 after a verified pre-migration backup. An older build refuses the v3
-  file.
+- **Migration:** v2 opens as v3, and v3 as v4 (the `compatibility` row, VERM-249), each after a
+  verified pre-migration backup. An older build refuses the newer file.
 - **Salvage of a damaged database** puts each workspace row through the same `workspaceSchema.ts`
   validation and secret detection as the store. A row whose document, with its dismissals, is valid
   is written exactly as it was: ID, revision, state and unknown fields. Any other readable row goes
@@ -1225,10 +1225,62 @@ sections below apply unchanged.
   Jira**; a data-restoring rollback first lists worklogs submitted since the backup for Kevin to
   confirm.
 - **Older builds after migration** refuse configuration and Runway writes without changing the
-  files, but can still log time to the tracker. Keep them out of launchers.
+  files, but can still log time to the tracker. Keep them out of launchers. Details, the minimum
+  build and the direct-launch harness: *Minimum build and older builds (VERM-249)* below.
 - **Retiring the shared configuration** (final archive export and the storage marker raised to
   schema 3) happens only after every computer has migrated, under Kevin's separate authorization.
   No workspace article is deleted or rewritten.
+
+### Minimum build and older builds (VERM-249)
+
+ADR-0015 D10, decisions R-a and R-f. Code: `DATA_BUILD` in `app/src/shared/storageActivation.ts`,
+the `compatibility` table in `app/src/main/services/stateDb.ts` (state schema 4).
+
+- **Minimum build.** Each build has a data build number, `DATA_BUILD`: 1 for the first
+  machine-local builds. Builds from before machine-local workspaces have none and count as 0. The
+  migration's commit point writes `workspace-storage.json` as schema 2, `mode: machine-local`,
+  with `minimum_build`, and records the same number in the state database's `compatibility` row.
+  `DATA_BUILD` is raised only when data a build writes would be mishandled by a build below it.
+- **A newer minimum is refused untouched.** A build whose `DATA_BUILD` is lower refuses the data,
+  like a newer schema:
+  - `workspace-storage.json` with a higher, missing or invalid `minimum_build` stays machine-local
+    but refused. Nothing is read or written, no article or marker is read, and the file is never
+    reset or read as legacy storage. Settings says why.
+  - The state database is `unavailable`, cause `newer-build`, and counts as incompatible, so
+    Restore, Salvage and Start new refuse to replace it.
+  - A backup recorded for a newer build is never restored. Salvage keeps the recorded minimum.
+- **Older builds on migrated data** (tested on the released v1.9.0 and v1.8.2):
+  - `workspace-storage.json` schema 2 reads as corrupt to them. Activation and the return to
+    legacy storage are refused, and their shared-configuration write is refused by their storage
+    guard (`storage-blocked`).
+  - `runway-metadata.sqlite` at schema 3 is refused as a newer schema. Their state database
+    support predates schema 4, or is absent.
+  - None of the three files is reset, deleted, repaired or reverted to writable legacy storage.
+- **What the guards do not stop:**
+  - **Tracker writes.** An older build still logs time (worklogs) to YouTrack or Jira, changes
+    issue fields (Focus and Why now included) and posts comments. Schema guards protect local data
+    only.
+  - **Re-sent held time.** Builds from before VERM-206/207 re-send held time on their own.
+  - **Its own local cache.** A layout edit in an older build reports success and rewrites that
+    build's legacy cache, `workspace-config.json`, even though the shared-article write is refused.
+    A machine-local build never reads that file. After a return to legacy storage, the file is
+    read only as an offline fallback once the article cannot be loaded.
+
+  Keep older builds out of every launcher (R2's retirement procedure).
+- **Direct-launch harness** (`pnpm test:older-builds`, from `app/`, Linux x64 only):
+  1. `e2e-older-builds/fetch-older-builds.sh` downloads each release's x64 AppImage and
+     `checksums.txt` from GitHub into `~/.cache/vermilian-older-builds/<version>/`, verifies the
+     checksum and extracts it. It never touches `~/Applications`.
+  2. The suite runs in the e2e suite's private Xvfb display, with isolated profiles and the fake
+     tracker. v1.9.0 writes its own data, this build migrates a copy, and each older build
+     (`VERMILIAN_OLDER_BUILDS`, default `1.9.0 1.8.2`) is launched on its own copy and asked to make
+     configuration and Runway writes.
+  3. **Pass:** every refusal is observed and the three files' checksums are unchanged.
+     **Failure:** a non-zero exit.
+  4. Evidence is always kept, pass or fail, in `~/evidence/VERM-249/<UTC>/`
+     (`VERMILIAN_OLDER_BUILDS_EVIDENCE` overrides it).
+
+  It is not part of CI, because it downloads release artifacts.
 
 ## Per-workspace configuration storage (VERM-53)
 

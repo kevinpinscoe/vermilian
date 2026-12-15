@@ -35,6 +35,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { writeFileAtomicSync } from './stateFiles';
 import { applyDurabilitySettings, DurabilitySettingsError, verifyDurabilitySettings } from './sqliteDurability';
+import { DATA_BUILD } from '../../shared/storageActivation';
 import {
   checkIntegrity,
   classifyHeader,
@@ -67,7 +68,7 @@ export const STATE_INITIALIZED_FILENAME = 'vermilian-state-initialized.json';
 /** PRAGMA application_id for the state database: ASCII "VRMS". */
 export const STATE_APPLICATION_ID = 0x5652_4d53;
 /** Schema version written to PRAGMA user_version. */
-export const STATE_SCHEMA_VERSION = 3;
+export const STATE_SCHEMA_VERSION = 4;
 
 export const OPERATION_STATUSES = [
   'pending',
@@ -305,6 +306,20 @@ CREATE TABLE quarantined_workspace (
 ) STRICT;
 `;
 
+/**
+ * Schema v4 additions (VERM-249, ADR-0015 D10, R1): the lowest data build
+ * (DATA_BUILD) that may open this database. Empty until a migration records
+ * one; a build below a recorded minimum refuses the database untouched. The
+ * schema version itself stops every build from before v4.
+ */
+export const STATE_SCHEMA_V4_ADDITIONS = `
+CREATE TABLE compatibility (
+  singleton     INTEGER PRIMARY KEY CHECK (singleton = 1),
+  minimum_build INTEGER NOT NULL CHECK (minimum_build >= 1),
+  recorded_at   TEXT    NOT NULL
+) STRICT;
+`;
+
 export const DIAGNOSTIC_TABLES = ['run', 'finding', 'verification'] as const;
 /** Machine-local workspace configuration (v3), parents first. */
 export const WORKSPACE_TABLES = ['workspace', 'workspace_dismissal', 'quarantined_workspace'] as const;
@@ -316,10 +331,12 @@ export const JOURNAL_V1_TABLES = ['operation', 'operation_step', 'operation_even
 export const STATE_V1_TABLES = ['installation', 'backup_meta', ...DIAGNOSTIC_TABLES, ...JOURNAL_V1_TABLES] as const;
 export const STATE_V2_TABLES = [...STATE_V1_TABLES, ...COORDINATION_TABLES] as const;
 export const STATE_V3_TABLES = [...STATE_V2_TABLES, ...WORKSPACE_TABLES] as const;
+export const COMPATIBILITY_TABLES = ['compatibility'] as const;
+export const STATE_V4_TABLES = [...STATE_V3_TABLES, ...COMPATIBILITY_TABLES] as const;
 
 /** The tables a database at `version` must hold. */
 export function stateTablesFor(version: number): readonly string[] {
-  return version <= 1 ? STATE_V1_TABLES : version === 2 ? STATE_V2_TABLES : STATE_V3_TABLES;
+  return version <= 1 ? STATE_V1_TABLES : version === 2 ? STATE_V2_TABLES : version === 3 ? STATE_V3_TABLES : STATE_V4_TABLES;
 }
 
 /**
@@ -330,6 +347,7 @@ export type StateMigration = (db: DatabaseSync) => void;
 export const STATE_MIGRATIONS: Readonly<Record<number, StateMigration>> = {
   1: (db) => db.exec(STATE_SCHEMA_V2_ADDITIONS),
   2: (db) => db.exec(STATE_SCHEMA_V3_ADDITIONS),
+  3: (db) => db.exec(STATE_SCHEMA_V4_ADDITIONS),
 };
 
 // ─── Row checksums ──────────────────────────────────────────────────────────
@@ -626,6 +644,8 @@ export type StateDamageCause =
 
 export type StateUnavailableCause =
   | 'newer-schema'
+  // A recorded minimum build above this build's DATA_BUILD (VERM-249, R1).
+  | 'newer-build'
   | 'missing-with-backups'
   | 'missing-after-initialization'
   | 'initialization-unknown'
@@ -710,7 +730,7 @@ class Damaged extends Error {
 
 class Unavailable extends Error {
   constructor(
-    readonly cause: 'newer-schema' | 'migration-backup-failed' | 'durability-settings',
+    readonly cause: 'newer-schema' | 'newer-build' | 'migration-backup-failed' | 'durability-settings',
     message: string,
   ) {
     super(message);
@@ -817,6 +837,14 @@ function inspect(db: DatabaseSync, currentVersion: number): StoreHeader {
   if (missing.length > 0) {
     const cause = missing.some((t) => (JOURNAL_TABLES as readonly string[]).includes(t)) ? 'journal-tables' : 'incomplete-schema';
     throw new Damaged(cause, `The state database is missing ${missing.join(', ')}`);
+  }
+  // Before anything is written, migration and durability settings included.
+  const minimum = readMinimumBuild(db, header.version);
+  if (minimum !== null && minimum > DATA_BUILD) {
+    throw new Unavailable(
+      'newer-build',
+      `The state database needs a newer version of Vermilian (minimum build ${minimum}; this version is build ${DATA_BUILD}); it is left untouched`,
+    );
   }
   let failures: ChecksumFailure[];
   try {
@@ -1027,6 +1055,34 @@ export function createSchema(
     step(db);
   }
   db.exec(`PRAGMA user_version = ${currentVersion}`);
+}
+
+/**
+ * The minimum build recorded in a database at `version` (schema v4 and
+ * later), or null when none is recorded. Throws when it cannot be read: a
+ * minimum that cannot be read is never taken for none.
+ */
+export function readMinimumBuild(db: DatabaseSync, version: number = STATE_SCHEMA_VERSION): number | null {
+  if (version < 4) return null;
+  const row = db.prepare('SELECT minimum_build FROM compatibility WHERE singleton = 1').get() as { minimum_build: number | bigint } | undefined;
+  if (!row) return null;
+  const n = Number(row.minimum_build);
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error('The recorded minimum build is not valid');
+  return n;
+}
+
+/**
+ * Records `build` as the database's minimum build, inside the caller's
+ * transaction. Only ever raises it: a lower value leaves the record as it is.
+ */
+export function recordMinimumBuildIn(db: DatabaseSync, build: number, at: Date): number {
+  if (!Number.isSafeInteger(build) || build < 1) throw new Error(`Not a valid minimum build: ${build}`);
+  const current = readMinimumBuild(db);
+  if (current !== null && current >= build) return current;
+  db.prepare(
+    'INSERT INTO compatibility (singleton, minimum_build, recorded_at) VALUES (1, ?, ?) ON CONFLICT (singleton) DO UPDATE SET minimum_build = excluded.minimum_build, recorded_at = excluded.recorded_at',
+  ).run(build, at.toISOString());
+  return build;
 }
 
 /**

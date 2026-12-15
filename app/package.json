@@ -25,6 +25,7 @@
     "test:e2e:stop": "node e2e/stop.mjs",
     "test:e2e:report": "playwright show-report",
     "test:live": "playwright test -c playwright.live.config.ts",
+    "test:older-builds": "bash e2e/package-e2e-build.sh && playwright test -c playwright.older-builds.config.ts",
     "test:live:package": "bash e2e-live/package-dev-build.sh"
   },
   "keywords": [],
