@@ -28,17 +28,34 @@ set -euo pipefail
 # configuration is edited on one computer at a time (VERM-208): while the preview runs here,
 # make no workspace changes on the other computer.
 #
-# Rollback: quit the preview and start /Applications/Vermilian.app. To put the local data back
-# as it was, quit Vermilian and run:
-#   bash /path/to/vermilian/app/scripts/mac-preview.sh --restore-data <backup-dir>
+# Rollback: quit the preview and start /Applications/Vermilian.app. Check first that it can open
+# the current data (VERM-250: refused when the data's minimum build is above the app's DATA_BUILD,
+# or unknown):
+#   bash /path/to/vermilian/app/scripts/mac-preview.sh --rollback-check [--target <app>]
+# To put the local data back as it was, quit Vermilian, complete a worklog reconciliation record
+# (print one with --worklog-template <backup-dir>) and run:
+#   bash /path/to/vermilian/app/scripts/mac-preview.sh --restore-data <backup-dir> --worklogs <record> [--target <app>]
+# The target is the app that will open the restored data (default /Applications/Vermilian.app).
+# The restore refuses, changing nothing, in this order (ADR-0015 D10): the backup does not verify
+# or needs a newer build than the target; the current data holds any timer file (VERM-221); the
+# backup does; the worklogs submitted since the backup are not listed from the trackers and
+# confirmed in the record; a tracker was unreachable or a worklog is unmatched or uncertain.
 # Before going back to a build without VERM-206/207, settle every Time not logged and Was this
-# time logged? entry in the preview: an older build re-sends held time on its own. The restore
-# refuses, changing nothing, while the current data or the backup holds any timer file (VERM-221).
+# time logged? entry in the preview: an older build re-sends held time on its own. Restoring data
+# never reverses a worklog already submitted. The restored directory holds the backup's verified
+# workspace-config.json; the current one stays with the replaced data and is not used.
 #
 # Every command the script prints for you to run uses its own absolute path, so it works from
 # whatever directory your shell is in (VERM-212).
 # The stable build reads a shared-membership configuration but cannot save changes to it.
 
+# Fixture mode (tests only): every path under VERMILIAN_FIXTURE_HOME, which must be under /tmp.
+if [ -n "${VERMILIAN_FIXTURE_HOME:-}" ]; then
+  case $VERMILIAN_FIXTURE_HOME in /tmp/*) HOME=$VERMILIAN_FIXTURE_HOME;; *) echo "ERROR: VERMILIAN_FIXTURE_HOME must be under /tmp" >&2; exit 1;; esac
+fi
+SYSTEM_APP="${VERMILIAN_FIXTURE_SYSTEM_APPS:-/Applications}/Vermilian.app"
+# shellcheck source=rollback-compat.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/rollback-compat.sh"
 APP_DATA="$HOME/Library/Application Support/Vermilian"
 STATE="$HOME/Library/Application Support/vermilian-preview"
 APPS="$HOME/Applications"
@@ -97,15 +114,25 @@ $(printf '%s\n' "$backup" | sed 's/^/    /')
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 MODE=install
-RESTORE=""
-case ${1:-} in
-  "") ;;
-  --check) MODE=check;;
-  --restore-data) MODE=restore; RESTORE=${2:?usage: --restore-data <backup-dir>}; RESTORE=${RESTORE%/};;
-  *) die "usage: bash \"$SELF\" [--check | --restore-data <backup-dir>]";;
-esac
+RESTORE=""; WORKLOGS=""; TARGET=$SYSTEM_APP
+USAGE="usage: bash \"$SELF\" [--check | --rollback-check [--target <app>] | --worklog-template <backup-dir> | --restore-data <backup-dir> --worklogs <record> [--target <app>]]"
+while [ $# -gt 0 ]; do
+  case $1 in
+    --check) MODE=check; shift;;
+    --rollback-check) MODE=rollback-check; shift;;
+    --worklog-template) rc_worklog_template "${2:?$USAGE}"; exit 0;;
+    --restore-data) MODE=restore; RESTORE=${2:?$USAGE}; RESTORE=${RESTORE%/}; shift 2;;
+    --worklogs) WORKLOGS=${2:?$USAGE}; shift 2;;
+    --target) TARGET=${2:?$USAGE}; TARGET=${TARGET%/}; shift 2;;
+    *) die "$USAGE";;
+  esac
+done
 
 require_not_running() {
+  if [ -n "${VERMILIAN_FIXTURE_HOME:-}" ]; then
+    [ ! -e "$HOME/.vermilian-running" ] || die "Vermilian is running (fixture). Nothing was changed."
+    return 0
+  fi
   if pgrep -x Vermilian >/dev/null 2>&1; then
     die "Vermilian is running. Quit it from its menu (Vermilian > Quit), wait for it to close, then rerun. Nothing was changed."
   fi
@@ -115,9 +142,9 @@ require_not_running() {
 manifest() {
   local root=$1
   ( cd "$root" && find . | LC_ALL=C sort | while IFS= read -r p; do
-      if [ -L "$p" ]; then printf 'l %s %s -> %s\n' "$(stat -f '%Lp' "$p")" "$p" "$(readlink "$p")"
-      elif [ -d "$p" ]; then printf 'd %s %s\n' "$(stat -f '%Lp' "$p")" "$p"
-      elif [ -f "$p" ]; then printf 'f %s %s %s\n' "$(stat -f '%Lp' "$p")" "$p" "$(shasum -a 256 < "$p" | cut -d' ' -f1)"
+      if [ -L "$p" ]; then printf 'l %s %s -> %s\n' "$(rc_mode "$p")" "$p" "$(readlink "$p")"
+      elif [ -d "$p" ]; then printf 'd %s %s\n' "$(rc_mode "$p")" "$p"
+      elif [ -f "$p" ]; then printf 'f %s %s %s\n' "$(rc_mode "$p")" "$p" "$(rc_sha256 "$p")"
       else printf 'o %s\n' "$p"
       fi
     done )
@@ -140,13 +167,39 @@ verify_copy() {  # <manifest-file> <dir>
   [ "$bad" -eq 0 ]
 }
 
+# The app that will open the data: identified from this repository, never run (VERM-250).
+target_build() {  # <app>
+  [ -d "$1" ] || die "the target app $1 does not exist"
+  local repo; repo=${VERMILIAN_FIXTURE_REPO:-$(git -C "$(dirname "$SELF")" rev-parse --show-toplevel 2>/dev/null)} || die "run it from a clone of the vermilian repository"
+  rc_identify "$(rc_resolve "$1")" "$repo"
+  echo "  Target: $1 ($RC_VERSION, data build $RC_DATA_BUILD, pre-206 $RC_PRE206, pre-207 $RC_PRE207)"
+  [ "$RC_DATA_BUILD" != unknown ] || die "the target app cannot be identified from this repository, so its compatibility is unknown; nothing changed"
+}
+
+# ---- App-only rollback check ---------------------------------------------------------------------
+if [ "$MODE" = rollback-check ]; then
+  say "Rollback check: can $TARGET open the current data?"
+  target_build "$TARGET"
+  rc_check_app_only "$APP_DATA" "$RC_DATA_BUILD" || die "do not start $TARGET on this data"
+  live=$(timer_files "$APP_DATA")
+  [ -z "$live" ] || die "the current data holds timer time that is not resolved yet; settle it in the preview first:
+$(printf '%s\n' "$live" | sed 's/^/    /')"
+  echo "OK: $TARGET can open the current data. Nothing was changed."
+  exit 0
+fi
+
 # ---- Restore ------------------------------------------------------------------------------------
 if [ "$MODE" = restore ]; then
   say "Restore local data from $RESTORE"
   require_not_running
   [ -f "$RESTORE/COMPLETE" ] && [ -f "$RESTORE/MANIFEST" ] && [ -d "$RESTORE/data" ] || die "$RESTORE is not a complete backup made by this script"
+  # D10 data-restoring rollback checks, in order (VERM-250).
   verify_copy "$RESTORE/MANIFEST" "$RESTORE/data" || die "the backup no longer matches its manifest; nothing changed"
+  target_build "$TARGET"
+  rc_backup_pairing "$RESTORE/data" "$RC_DATA_BUILD" || die "restore refused (above); nothing changed"
   refuse_restore_over_timer_time "$APP_DATA" "$RESTORE/data"
+  rc_check_worklogs "$RESTORE" "$WORKLOGS" || die "restore refused (above). Restoring local data never removes a submitted worklog; nothing changed"
+  rc_cache_report "$APP_DATA" "$RESTORE/data"
   PARENT=$(dirname "$APP_DATA")
   STAGED="$PARENT/.Vermilian.restore-$STAMP"
   cp -Rp "$RESTORE/data" "$STAGED"
@@ -159,7 +212,8 @@ if [ "$MODE" = restore ]; then
     [ ! -e "$ASIDE" ] || mv "$ASIDE" "$APP_DATA"
     die "could not move the restored data into place; the previous data is back"
   fi
-  echo "Restored. The data it replaced is kept at: $ASIDE"
+  rc_cache_restored "$APP_DATA" "$RESTORE/data" || die "the restored data is not the backup's (above); the data it replaced is at $ASIDE"
+  echo "Restored. The data it replaced is kept at: $ASIDE (its workspace-config.json is not used)"
   exit 0
 fi
 
@@ -258,4 +312,6 @@ echo "Done. Start the preview with:  open \"$LINK\""
 echo "Vermilian > About shows channel preview and commit $SHORT."
 echo "Run one Vermilian at a time. Edit workspace configuration on one computer at a time."
 echo "Build reports: $REPORT"
-[ -z "$BACKUP" ] || echo "Data backup: $BACKUP   (restore: bash \"$SELF\" --restore-data \"$BACKUP\")"
+[ -z "$BACKUP" ] || echo "Data backup: $BACKUP"
+[ -z "$BACKUP" ] || echo "  To restore it: bash \"$SELF\" --worklog-template \"$BACKUP\" > worklogs.txt, complete it, then"
+[ -z "$BACKUP" ] || echo "  bash \"$SELF\" --restore-data \"$BACKUP\" --worklogs worklogs.txt"
