@@ -40,6 +40,7 @@ describe('isTrackerDataKey (VERM-248)', () => {
     [['config']],
     [['cred-status']],
     [['credential-ref-status', 'jira-cc']],
+    [['credential-ref-save-error', 'jira-cc']],
     [['tracker-context']],
     [['workspace', 'config']],
     [['workspace', 'active']],

@@ -59,3 +59,23 @@ it('a switch counts at once, before it is written', async () => {
   expect(m.activeWorkspaceGeneration()).toBe(before + 1);
   await write;
 });
+
+it('a switch counts again once it is written, so a read begun while the old ID was still stored is superseded (VERM-248)', async () => {
+  const seen: number[] = [];
+  m.onActiveWorkspaceGeneration(() => seen.push(m.activeWorkspaceGeneration()));
+  const before = m.activeWorkspaceGeneration();
+  const write = m.writeStoredActiveWorkspaceId('y');
+  const during = m.activeWorkspaceGeneration();
+  await write;
+  expect(during).toBe(before + 1);
+  expect(m.activeWorkspaceGeneration()).toBe(before + 2);
+  expect(await m.readStoredActiveWorkspaceId()).toBe('y');
+  expect(seen).toEqual([before + 1, before + 2]);
+});
+
+it('a failed switch write still moves the generation again', async () => {
+  vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('EIO'));
+  const before = m.activeWorkspaceGeneration();
+  await m.writeStoredActiveWorkspaceId('z').catch(() => undefined);
+  expect(m.activeWorkspaceGeneration()).toBe(before + 2);
+});

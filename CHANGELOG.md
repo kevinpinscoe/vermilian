@@ -473,7 +473,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, including a late answer, is discarded. A credential that stops resolving drops the
   provider. Every tracker-data cache in the window (project lists, issue lists, search, field
   values, Jira lists) is reset when the connection or credential changes, so data read under
-  one is never shown under another; rollbacks after a failed save never put it back. New
+  one is never shown under another; rollbacks after a failed save never put it back. A
+  workspace switch now also supersedes a tracker read that began while the switch was being
+  written, which could otherwise resolve the previous workspace's connection under the new
+  workspace. A new Jira token saved from the reconnect state, or a new source set in Settings,
+  reconnects the board without **Try again**. New
   shared rules (`trackerIdentity`) for the coming import: memberships match by tracker kind,
   server and internal ID, a short-name match is only a suggestion needing confirmation, an
   imported credential reference bound here to another server is a typed mismatch, and exports

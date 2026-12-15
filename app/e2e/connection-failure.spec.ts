@@ -20,6 +20,7 @@ import * as path from 'path';
 import { freshUserDataDir, launchAppWithRevokedToken, launchAppWithUserDataDir } from './helpers/launch';
 import type { ElectronApplication } from '@playwright/test';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
+import { FAKE_JIRA_BAD_TOKEN } from '../src/main/api/fakeJira';
 
 test.describe('Broken YouTrack connection', () => {
   let app: ElectronApplication;
@@ -168,17 +169,37 @@ test.describe('Revoked Jira token — per-workspace storage (e2e gate)', () => {
     await expect(reconnect).toHaveCount(0);
   });
 
-  test('replacing the token at its source and trying again reconnects the board', async () => {
+  test('a new token source saved in Settings reconnects the board on its own (VERM-248)', async () => {
     await choose('Jira work');
     await expect(page.locator('[data-testid="jira-reconnect"]')).toBeVisible();
 
-    // The user puts a new token where jira-1 reads it from (a file source).
+    // The user points jira-2 at a file holding a new token. The credential
+    // change resets what was read under the old one, so the board reads again
+    // at once: no Retry is needed.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verm-e2e-jira-'));
     const file = path.join(dir, 'jira-token');
     fs.writeFileSync(file, 'e2e-replaced-jira-token\n', { mode: 0o600 });
     const set = await page.evaluate((f) => window.vermilian.setCredentialRefSources('jira-2', { command: '', file: f }), file);
     expect(set.ok).toBe(true);
 
+    await expect(page.locator('[data-testid="jira-reconnect"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="jira-card"]')).toHaveCount(3);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('replacing the token at its source outside Vermilian and trying again reconnects the board', async () => {
+    // jira-2 reads a file that holds a token Jira rejects.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verm-e2e-jira-'));
+    const file = path.join(dir, 'jira-token');
+    fs.writeFileSync(file, `${FAKE_JIRA_BAD_TOKEN}\n`, { mode: 0o600 });
+    const set = await page.evaluate((f) => window.vermilian.setCredentialRefSources('jira-2', { command: '', file: f }), file);
+    expect(set.ok).toBe(true);
+    await choose('Jira work');
+    await expect(page.locator('[data-testid="jira-reconnect"]')).toHaveAttribute('data-reason', 'unauthorized');
+
+    // The user replaces the token in that file, outside Vermilian, then tries
+    // again: the credential is resolved again on that read (VERM-248).
+    fs.writeFileSync(file, 'e2e-replaced-jira-token\n', { mode: 0o600 });
     await page.locator('[data-testid="jira-reconnect-retry"]').click();
     await expect(page.locator('[data-testid="jira-reconnect"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="jira-card"]')).toHaveCount(3);
