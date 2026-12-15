@@ -17,6 +17,7 @@
 //
 // No Electron import: the caller passes the data directory.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -108,6 +109,29 @@ export interface StateStoreOptions {
   backupFaults?: Partial<Record<PublicationStep, () => void>>;
   migrations?: Readonly<Record<number, StateMigration>>;
   currentVersion?: number;
+  /**
+   * The application write gate (VERM-247). Recovery takes it exclusively
+   * before it enters this store's queue: gate first, queue second, never the
+   * reverse. Without one (unit tests of the store alone) recovery takes the
+   * queue only.
+   */
+  writeGate?: RecoveryWriteGate;
+}
+
+/** What the store needs of the application write gate. */
+export interface RecoveryWriteGate {
+  exclusive<T>(operation: () => T | Promise<T>): Promise<T>;
+  /** Whether the caller is inside the gate's active turn. */
+  inside(): boolean;
+}
+
+/** A recovery requested where it would have to nest inside a write; refused, nothing changed. */
+export class RecoveryNestingError extends Error {
+  readonly code = 'recovery-nested';
+  constructor(where: string) {
+    super(`A state database recovery cannot start from inside ${where}; it runs on its own. Nothing was changed.`);
+    this.name = 'RecoveryNestingError';
+  }
 }
 
 export interface MaintenanceReport {
@@ -129,6 +153,8 @@ export class StateStore {
   private lastFailure: string | undefined;
   private queue: Promise<unknown> = Promise.resolve();
   private recovering = false;
+  // Marks work running in the queue, to refuse a recovery that would nest in it.
+  private readonly queueSlot = new AsyncLocalStorage<{ active: boolean }>();
   private readonly now: () => Date;
   private readonly paths: ReturnType<typeof statePaths>;
   readonly recovery: StateRecovery;
@@ -157,15 +183,24 @@ export class StateStore {
         destination: () => this.destination(),
         // The store's one queue: recovery excludes every other write, backup,
         // maintenance step and recovery request, and is never nested.
-        exclusive: (work) =>
-          this.run(async () => {
-            this.recovering = true;
-            try {
-              return await work();
-            } finally {
-              this.recovering = false;
-            }
-          }),
+        // Gate first (VERM-247): no application write overlaps the
+        // replacement, reopening or verification. A request from inside the
+        // queue or a gate turn would wait on itself, so it is refused.
+        exclusive: (work) => {
+          if (this.inQueue()) return Promise.reject(new RecoveryNestingError('a state database write'));
+          const gate = this.opts.writeGate;
+          if (gate?.inside()) return Promise.reject(new RecoveryNestingError('an application write'));
+          const queued = () =>
+            this.run(async () => {
+              this.recovering = true;
+              try {
+                return await work();
+              } finally {
+                this.recovering = false;
+              }
+            });
+          return gate ? gate.exclusive(queued) : queued();
+        },
         preRecoveryBackup: async () => (await this.publishBackup('pre-recovery')).path,
         preserveLive: () => this.preserveLive(),
         closeLive: () => this.closeLive(),
@@ -216,16 +251,31 @@ export class StateStore {
     }
   }
 
+  private inQueue(): boolean {
+    return this.queueSlot.getStore()?.active === true;
+  }
+
   /**
    * Runs `work` after every write queued before it, one at a time. Journal
    * damage discovered by the work turns the store damaged (fail closed): a
    * clean start-up check never outweighs later evidence.
    */
   run<T>(work: () => T | Promise<T>): Promise<T> {
-    const next = this.queue.then(work).catch((err: unknown) => {
-      this.noteDamage(err);
-      throw err;
-    });
+    const next = this.queue
+      .then(() => {
+        const slot = { active: true };
+        return this.queueSlot.run(slot, async () => {
+          try {
+            return await work();
+          } finally {
+            slot.active = false;
+          }
+        });
+      })
+      .catch((err: unknown) => {
+        this.noteDamage(err);
+        throw err;
+      });
     this.queue = next.catch(() => undefined);
     return next;
   }

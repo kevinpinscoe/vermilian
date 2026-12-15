@@ -555,6 +555,9 @@ export function openStateStore(): void {
     // database (VERM-245, VERM-259); a backup holding such data is refused until then.
     requiredParticipants: ['timer-worklogs'],
     backupFaults: e2eBackupFaults(),
+    // Restore, salvage and start new take the application write gate before
+    // the store's queue (VERM-247): no write overlaps a database replacement.
+    writeGate: applicationWriteGate,
   });
   const status = stateStore.open();
   if (status.state !== 'ready') console.error(`State database ${status.state}: ${status.detail}`);

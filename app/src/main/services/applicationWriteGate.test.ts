@@ -116,3 +116,113 @@ describe('application write gate: lock refusal', () => {
     expect(lockRefusal(unlocked, 'ws-a')).toBeNull();
   });
 });
+
+describe('application write gate: ownership ends with the turn', () => {
+  // One full event-loop turn, not a timed wait.
+  const settle = () => new Promise<void>((r) => setImmediate(r));
+
+  /**
+   * Runs a turn that leaves behind a callback inheriting its async context:
+   * `release()` fires the callback after the turn has finished, and the
+   * callback attempts `write` through the gate.
+   */
+  function leaveStaleCallback(gate: ApplicationWriteGate, outcome: 'return' | 'throw' | 'reject') {
+    const later = deferred();
+    let sawInside: boolean | undefined;
+    let staleWrite!: Promise<unknown>;
+    const fired = deferred();
+    const attempt = (write: () => Promise<unknown>) => {
+      staleWrite = new Promise((resolve) => {
+        void later.promise.then(() => {
+          sawInside = gate.inside();
+          resolve(write().catch((e: unknown) => e));
+          fired.resolve();
+        });
+      });
+    };
+    return {
+      turn: (write: () => Promise<unknown>) =>
+        gate.run(() => {
+          attempt(write); // registered inside the turn: inherits its context
+          if (outcome === 'throw') throw new Error('outer failed');
+          if (outcome === 'reject') return Promise.reject(new Error('outer rejected'));
+          return 'outer done';
+        }, 'none'),
+      release: async () => { later.resolve(); await fired.promise; },
+      result: () => staleWrite,
+      sawInside: () => sawInside,
+    };
+  }
+
+  it('6. an awaited nested write completes inline without deadlock, under run and exclusive', async () => {
+    const gate = new ApplicationWriteGate(source({}));
+    const log: string[] = [];
+    await gate.exclusive(async () => {
+      await gate.run(async () => {
+        await gate.run(() => { log.push('depth 2'); }, { workspaces: ['ws-a'] });
+        log.push('depth 1');
+      }, { workspaces: ['ws-b'] });
+      log.push('outer');
+    });
+    expect(log).toEqual(['depth 2', 'depth 1', 'outer']);
+  });
+
+  it('7. a delayed callback from a finished turn has no ownership: it takes a new turn and repeats the lock check', async () => {
+    let state: WorkspaceLockState = unlocked;
+    const gate = new ApplicationWriteGate(() => ({ lockState: () => state }));
+    const stale = leaveStaleCallback(gate, 'return');
+    let wrote = false;
+    await stale.turn(() => gate.run(() => { wrote = true; }, { workspaces: ['ws-a'] }));
+    state = { state: 'locked', operationId: 'op-late', reason: 'locked after the turn ended' };
+    await stale.release();
+    expect(stale.sawInside()).toBe(false);
+    expect(await stale.result()).toMatchObject({ code: 'workspace-locked', operationId: 'op-late' });
+    expect(wrote).toBe(false);
+  });
+
+  it('8. a stale callback cannot write while another operation owns the gate', async () => {
+    const gate = new ApplicationWriteGate(source({}));
+    const stale = leaveStaleCallback(gate, 'return');
+    const log: string[] = [];
+    await stale.turn(() => gate.run(() => { log.push('stale write'); }, { workspaces: ['ws-a'] }));
+    const hold = deferred();
+    const owner = gate.exclusive(async () => { log.push('owner start'); await hold.promise; log.push('owner end'); });
+    await settle();
+    await stale.release();
+    await settle();
+    expect(log).toEqual(['owner start']); // queued behind the owner, not inline
+    hold.resolve();
+    await owner;
+    await stale.result();
+    expect(log).toEqual(['owner start', 'owner end', 'stale write']);
+  });
+
+  it('9. a turn that throws or rejects ends its ownership too', async () => {
+    for (const outcome of ['throw', 'reject'] as const) {
+      const gate = new ApplicationWriteGate(source({}));
+      const stale = leaveStaleCallback(gate, outcome);
+      const log: string[] = [];
+      await expect(stale.turn(() => gate.run(() => { log.push('stale write'); }, 'none'))).rejects.toThrow(/outer/);
+      const hold = deferred();
+      const owner = gate.exclusive(async () => { await hold.promise; log.push('owner'); });
+      await stale.release();
+      expect(stale.sawInside()).toBe(false);
+      await settle();
+      expect(log).toEqual([]);
+      hold.resolve();
+      await owner;
+      await stale.result();
+      expect(log).toEqual(['owner', 'stale write']);
+    }
+  });
+
+  it('10. nested writes keep every workspace lock check, inside run and inside exclusive', async () => {
+    const gate = new ApplicationWriteGate(source({ 'ws-a': { state: 'locked', operationId: 'op-3', reason: 'x' } }));
+    const ran: string[] = [];
+    const inRun = await gate.run(() => gate.run(() => { ran.push('run'); }, { workspaces: ['ws-b', 'ws-a'] }).catch((e: unknown) => e), { workspaces: ['ws-b'] });
+    const inExclusive = await gate.exclusive(() => gate.run(() => { ran.push('exclusive'); }, { workspaces: ['ws-a'] }).catch((e: unknown) => e));
+    expect(inRun).toMatchObject({ code: 'workspace-locked', operationId: 'op-3' });
+    expect(inExclusive).toBeInstanceOf(WorkspaceWriteRefusedError);
+    expect(ran).toEqual([]);
+  });
+});

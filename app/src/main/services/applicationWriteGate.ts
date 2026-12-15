@@ -22,6 +22,24 @@
 // Writes that touch no workspace (an application-wide setting) pass the gate
 // in turn without a lock check, so Settings stays usable when the state
 // database is damaged.
+//
+// Acquisition order (VERM-247 corrections): the application write gate is
+// always taken before the state store's internal queue, never after it.
+// Database recovery (restore, salvage, start new) takes the gate exclusively
+// and only then enters the store's queue (StateStore `writeGate`), so no
+// application write, snapshot replacement, Markdown Apply or settings write
+// overlaps a database replacement. Nothing running inside the store's queue
+// acquires the gate, and a recovery requested from inside a gate turn or
+// the store's queue is refused rather than nested. Coordinated operations
+// (I4b) must take the gate the same way, through `exclusive`.
+//
+// Ownership lifecycle: each turn has its own ownership record, active from
+// the moment the turn starts until its operation settles (resolved, rejected
+// or thrown). A callback that inherits the async context of a finished turn
+// (a timer, an un-awaited promise) sees an inactive record and is treated
+// as having no ownership: it queues for a new turn and repeats every lock
+// check. Awaited nested writes run inline in the active turn, and a nested
+// `run` still checks its own scope's locks.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { WorkspaceLockState } from './stateDb';
@@ -76,8 +94,10 @@ export function lockRefusal(state: WorkspaceLockState, workspaceId: string | und
   );
 }
 
+/** One turn's ownership record; inactive once the turn's operation settles. */
 interface Turn {
   readonly gate: ApplicationWriteGate;
+  active: boolean;
 }
 
 export class ApplicationWriteGate {
@@ -86,9 +106,26 @@ export class ApplicationWriteGate {
 
   constructor(private readonly locks: LockSource) {}
 
-  /** Whether the caller is already running inside this gate's turn. */
+  /** Whether the caller is running inside this gate's active turn (an inherited, finished turn does not count). */
   inside(): boolean {
-    return this.turn.getStore()?.gate === this;
+    const t = this.turn.getStore();
+    return t?.gate === this && t.active;
+  }
+
+  /** Queues `operation` for a new turn, whose ownership ends when it settles. */
+  private enqueue<T>(operation: () => T | Promise<T>): Promise<T> {
+    const result = this.tail.then(() => {
+      const turn: Turn = { gate: this, active: true };
+      return this.turn.run(turn, async () => {
+        try {
+          return await operation();
+        } finally {
+          turn.active = false;
+        }
+      });
+    });
+    this.tail = result.catch(() => undefined);
+    return result;
   }
 
   /**
@@ -141,9 +178,7 @@ export class ApplicationWriteGate {
         return Promise.reject(e);
       }
     }
-    const result = this.tail.then(() => this.turn.run({ gate: this }, checked));
-    this.tail = result.catch(() => undefined);
-    return result;
+    return this.enqueue(checked);
   }
 
   /**
@@ -159,9 +194,7 @@ export class ApplicationWriteGate {
         return Promise.reject(e);
       }
     }
-    const result = this.tail.then(() => this.turn.run({ gate: this }, operation));
-    this.tail = result.catch(() => undefined);
-    return result;
+    return this.enqueue(operation);
   }
 }
 

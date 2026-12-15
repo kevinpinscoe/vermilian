@@ -1177,6 +1177,21 @@ Every local write passes one in-process gate, which extends the Runway write gat
   a lock writes its own workspace.
 - **What to do:** a `workspace-locked` refusal means a coordinated operation is unfinished. Resolve
   it in the recovery dialog (Complete, Discard or Leave unresolved); do not edit the database.
+- **Database recovery holds the gate.** Restore, Salvage and Start new take the gate exclusively
+  before the state database's own queue, and hold both through replacement, reopening and
+  verification. A write requested meanwhile waits and then repeats its lock check against the
+  replaced database; a recovery requested meanwhile re-checks its confirmation and is refused as
+  stale (`stale-preview`, `not-damaged`) if what it confirmed changed.
+- **Acquisition order:** the gate first, then the state database queue, never the reverse. A
+  recovery requested from inside a write or the database queue is refused (`recovery-nested`),
+  never nested. Coordinated operations (I4b) take the gate the same way.
+- **Ownership ends with the turn.** A delayed callback left behind by a finished write (a timer,
+  an un-awaited promise) holds no gate ownership: its write queues for a new turn and repeats
+  every lock check. Awaited nested writes run inside their turn and still check their own locks.
+- **Settings repair and I4b.** Settings-file repair still takes the gate exclusively while lock
+  information is unavailable. I4b must not let a restored older settings file complete or
+  discard an interrupted operation on its markers alone: the actual preference images are
+  revalidated first, and a conflicting image keeps its locks and is reported for resolution.
 
 ## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
 
