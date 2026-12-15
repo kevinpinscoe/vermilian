@@ -18,6 +18,10 @@
   background: var(--negative-color-selected, #fbd8dd);
 }
 
+.waiting {
+  background: var(--warning-color-selected, #fff0c2);
+}
+
 .unknown {
   background: var(--ui-background-color, #e6e9ef);
 }

@@ -5,7 +5,7 @@
 //
 // Kevin's decisions (VERM-98, 2026-11-23):
 //   - All tasks shows a badge beside Runway #, in the list and on Kanban
-//     cards, only for Blocked or Unknown; the full reason on hover and focus.
+//     cards, only for Waiting (VERM-267), Blocked or Unknown; the full reason on hover and focus.
 //   - Add to Runway puts an external blocker immediately above its dependent;
 //     every existing row keeps its relative order.
 //   - Move prerequisite above moves the prerequisite immediately above its
@@ -17,8 +17,10 @@
 //   - A refresh only re-reads tickets: nothing here ever writes on its own.
 
 import {
+  blockerDisplayOf,
   blockerStateOf,
   describeBlockerReport,
+  type BlockerDisplay,
   type BlockerReport,
   type RunwayPlace,
 } from '../../../shared/blockerState';
@@ -70,20 +72,24 @@ export function issueBlockers(
 }
 
 export interface BlockerBadge {
-  label: 'Blocked' | 'Unknown';
+  display: 'waiting' | 'blocked' | 'unknown';
+  label: string;
   /** The full reason, for hover and keyboard focus. */
   reason: string;
 }
 
-/** The All tasks badge: only for Blocked or Unknown; null otherwise. */
+/** The All tasks badge: only for Waiting, Blocked or Unknown; null otherwise. */
 export function blockerBadge(report: BlockerReport | null | undefined): BlockerBadge | null {
-  if (!report || (report.state !== 'blocked' && report.state !== 'unknown')) return null;
-  return { label: report.state === 'blocked' ? 'Blocked' : 'Unknown', reason: describeBlockerReport(report) };
+  if (!report) return null;
+  const display = blockerDisplayOf(report);
+  if (display === 'ready' || display === 'done') return null;
+  return { display, label: BLOCKER_DISPLAY_LABEL[display], reason: describeBlockerReport(report) };
 }
 
-/** The Runway view's label for each state. */
-export const BLOCKER_STATE_LABEL: Record<BlockerReport['state'], string> = {
+/** The label for each state, in the Runway view and the All tasks badge. */
+export const BLOCKER_DISPLAY_LABEL: Record<BlockerDisplay, string> = {
   done: 'Done',
+  waiting: 'Waiting',
   blocked: 'Blocked',
   ready: 'Ready',
   unknown: 'Unknown',

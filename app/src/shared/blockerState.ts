@@ -99,6 +99,8 @@ export type StatusBlock =
 
 export interface BlockerReport {
   state: BlockerState;
+  /** The ticket's own status name, for display beside the state; null when it has none. */
+  ownStatus: string | null;
   /** Prerequisites known to be open, in link order. */
   blockers: Prerequisite[];
   /** Prerequisites whose resolved state is unknown, in link order. */
@@ -168,6 +170,7 @@ function resolvedOf(link: IssueLink, place: RunwayPlace | null): boolean | null 
 export function blockerStateOf(issue: BoardIssue, ctx: BlockerContext, options: BlockerOptions = {}): BlockerReport {
   const report: BlockerReport = {
     state: 'ready',
+    ownStatus: issue.fields.status ?? null,
     blockers: [],
     unknownPrerequisites: [],
     statusBlock: null,
@@ -228,6 +231,18 @@ export function blockerStateOf(issue: BoardIssue, ctx: BlockerContext, options: 
 
 // ---- Wording, for the Runway view and the All tasks badge (VERM-98) ----
 
+/**
+ * How a report is shown. A ticket held up only by open prerequisites reads
+ * Waiting; Blocked is kept for one whose own status says so. With one word for
+ * both, a ticket moved from BLOCKED to In Progress looked as if the Runway had
+ * not been refreshed (Kevin, VERM-267). The state itself is still 'blocked'.
+ */
+export type BlockerDisplay = BlockerState | 'waiting';
+
+export function blockerDisplayOf(r: BlockerReport): BlockerDisplay {
+  return r.state === 'blocked' && r.statusBlock === null ? 'waiting' : r.state;
+}
+
 /** "SYNC-3 (#2 here)", "PLAT-40 (external, In Progress)", "PLAT-40 (external)". */
 export function describePrerequisite(p: Prerequisite): string {
   if (p.runwayNumber !== null) return `${p.key} (#${p.runwayNumber} here)`;
@@ -252,7 +267,7 @@ export function describeOrderConflict(c: OrderConflict): string {
     : `Possible order conflict — ${c.key} is #${c.prerequisiteNumber}, after this (#${c.dependentNumber}); not both known to be open`;
 }
 
-/** The one-line summary a row shows: "Ready", "Blocked by SYNC-3 (#2 here).", "Unknown: Links were not read". */
+/** The one-line summary a row shows: "Ready", "Waiting on SYNC-3 (#2 here).", "Blocked by SYNC-3 (#2 here).", "Unknown: Links were not read". */
 export function describeBlockerReport(r: BlockerReport): string {
   switch (r.state) {
     case 'done': return 'Done';
@@ -267,7 +282,8 @@ export function describeBlockerReport(r: BlockerReport): string {
       // Sentences, each ending in a full stop, so the status wording reads
       // exactly as decided: "Blocked by status, no linked prerequisite."
       const parts: string[] = [];
-      if (r.blockers.length > 0) parts.push(`Blocked by ${r.blockers.map(describePrerequisite).join(', ')}.`);
+      const verb = blockerDisplayOf(r) === 'waiting' ? 'Waiting on' : 'Blocked by';
+      if (r.blockers.length > 0) parts.push(`${verb} ${r.blockers.map(describePrerequisite).join(', ')}.`);
       const status = describeStatusBlock(r.statusBlock);
       if (status && r.statusBlock !== 'with-blockers') parts.push(status);
       if (r.unknownPrerequisites.length > 0) parts.push(`Status unknown for ${r.unknownPrerequisites.map(describePrerequisite).join(', ')}.`);

@@ -400,6 +400,10 @@
   background: var(--negative-color-selected, #fbd8dd);
 }
 
+.blocker_waiting {
+  background: var(--warning-color-selected, #fff0c2);
+}
+
 .blocker_ready {
   background: var(--positive-color-selected, #cdeee1);
 }
@@ -407,6 +411,12 @@
 .blocker_done {
   background: none;
   color: var(--secondary-text-color, #676879);
+}
+
+/* The ticket's own status, beside the blocker state (VERM-267). */
+.ownStatus {
+  color: var(--primary-text-color, #323338);
+  white-space: nowrap;
 }
 
 .blockerText {

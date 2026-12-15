@@ -52,13 +52,14 @@ import { RunwayClearButton, RunwayRestoreNotice } from './RunwayClear';
 import { workspaceListFromQuery, type ImportWorkspaceList } from './importPreview';
 import { useWorkspaceConfig } from '../workspace-nav/api';
 import {
+  blockerDisplayOf,
   describeBlockerReport,
   describeOrderConflict,
   describePrerequisite,
   type BlockerReport,
 } from '../../../shared/blockerState';
 import {
-  BLOCKER_STATE_LABEL,
+  BLOCKER_DISPLAY_LABEL,
   blockerAliases,
   linkedEntityId,
   rowForKey,
@@ -661,7 +662,7 @@ function AffectedHostView({ cell }: { cell: AffectedHostCell | null }) {
   );
 }
 
-/** A ticket's blocker state, its reason, and its two explicit actions. */
+/** A ticket's own status, its blocker state, the reason, and its two explicit actions. */
 function BlockerView({ report, busy, onAddBlocker, onMovePrerequisiteAbove }: {
   report: BlockerReport;
   busy: boolean;
@@ -669,11 +670,17 @@ function BlockerView({ report, busy, onAddBlocker, onMovePrerequisiteAbove }: {
   onMovePrerequisiteAbove(key: string): void;
 }) {
   const external = report.blockers.filter((b) => b.runwayNumber === null);
+  const display = blockerDisplayOf(report);
   const detail = report.state === 'blocked' || report.state === 'unknown' ? describeBlockerReport(report) : null;
   return (
-    <span className={styles.blocker} data-testid="runway-blocker" data-blocker-state={report.state} onClick={(e) => e.stopPropagation()}>
-      <span className={`${styles.blockerState} ${styles[`blocker_${report.state}`] ?? ''}`} data-testid="runway-blocker-state">
-        {BLOCKER_STATE_LABEL[report.state]}
+    <span className={styles.blocker} data-testid="runway-blocker" data-blocker-state={display} onClick={(e) => e.stopPropagation()}>
+      {report.ownStatus && (
+        <span className={styles.ownStatus} title={`Status: ${report.ownStatus}`} data-testid="runway-ticket-status">
+          {report.ownStatus}
+        </span>
+      )}
+      <span className={`${styles.blockerState} ${styles[`blocker_${display}`] ?? ''}`} data-testid="runway-blocker-state">
+        {BLOCKER_DISPLAY_LABEL[display]}
       </span>
       {detail && (
         <span className={styles.blockerText} data-testid="runway-blocker-text">

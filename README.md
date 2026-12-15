@@ -187,8 +187,9 @@ the workspace.
   remembered per workspace on this computer. On YouTrack a sort replaces the status sections with
   one flat list; on Jira it orders the cards within each status column. Changing the sort never
   changes a Runway # or a tracker field.
-- **Blockers:** each Runway ticket shows **Ready**, **Blocked**, **Unknown** or **Done**, from its
-  prerequisite links (All tasks shows a badge only for **Blocked** and **Unknown**). A blocker outside the Runway offers **Add KEY to Runway**; a prerequisite placed
+- **Blockers:** each Runway ticket shows its own status, then **Ready**, **Waiting** (a prerequisite
+  is open), **Blocked** (its own status says so), **Unknown** or **Done** (All tasks shows a badge
+  only for **Waiting**, **Blocked** and **Unknown**). A blocker outside the Runway offers **Add KEY to Runway**; a prerequisite placed
   after its dependent shows **Order conflict** with **Move prerequisite above**. Nothing moves
   until you click.
 - **Priority Desk:** Desk cards show their **Runway #**, and Runway and All tasks rows show their

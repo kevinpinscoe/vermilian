@@ -210,6 +210,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Runway: a ticket with an open prerequisite no longer reads as Blocked** (VERM-267). A ticket moved
+  from BLOCKED to In Progress looked stuck, however often the Runway was refreshed, because an open
+  prerequisite and a blocked status shared one word. Each Runway row now shows the ticket's own
+  status, and an open prerequisite reads **Waiting** (*Waiting on SYNC-3*), also in the All tasks
+  badge. **Blocked** is kept for a ticket whose own status is blocked.
 - **The Runway is always reachable from the rail** (VERM-266). Priority Desk, Runway and All tasks
   are pinned above the scrolling tree, so a long folder or Unassigned list can no longer scroll them
   out of view. The Unassigned section collapses from its header, starts collapsed, shows its project
