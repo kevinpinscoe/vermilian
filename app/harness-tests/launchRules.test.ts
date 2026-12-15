@@ -88,7 +88,7 @@ describe('display numbers', () => {
 
 describe('every launch goes through one helper', () => {
   const ALLOWED = 'e2e/helpers/electronLaunch.ts';
-  const files = ['e2e', 'e2e-live'].flatMap((d) =>
+  const files = ['e2e', 'e2e-live', 'e2e-older-builds'].flatMap((d) =>
     (fs.readdirSync(path.join(APP, d), { recursive: true }) as string[]).map((f) => path.posix.join(d, f)).filter((f) => /\.(ts|tsx|mjs|js)$/.test(f)));
   /** A use of Playwright's Electron launcher, in code rather than a comment. */
   const direct = (src: string) => /\b_electron\b|electron\s*\.\s*launch\s*\(/.test(src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, ''));
@@ -104,8 +104,8 @@ describe('every launch goes through one helper', () => {
     expect(files.filter((f) => f !== ALLOWED && direct(fs.readFileSync(path.join(APP, f), 'utf-8')))).toEqual([]);
   });
 
-  it('both Playwright configs scrub the runner and prepare the display', () => {
-    for (const [config, setup] of [['playwright.config.ts', 'e2e/global-setup.ts'], ['playwright.live.config.ts', 'e2e-live/global-setup.ts']]) {
+  it('every Playwright config scrubs the runner and prepares the display', () => {
+    for (const [config, setup] of [['playwright.config.ts', 'e2e/global-setup.ts'], ['playwright.live.config.ts', 'e2e-live/global-setup.ts'], ['playwright.older-builds.config.ts', 'e2e/global-setup.ts']]) {
       const src = fs.readFileSync(path.join(APP, config), 'utf-8');
       expect(src).toMatch(/^scrubRunner\(\);$/m);
       expect(src).toContain(`globalSetup: './${setup}'`);

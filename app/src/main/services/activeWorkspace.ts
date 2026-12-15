@@ -15,6 +15,7 @@ import {
   LEGACY_LOCAL_STATE,
   LOCAL_STORAGE_STATE_SCHEMA,
   MACHINE_LOCAL_STORAGE_STATE_SCHEMA,
+  DATA_BUILD,
   parseLocalStorageState,
   type LocalStorageState,
   type WorkspaceStorageMode,
@@ -77,14 +78,14 @@ function storageFile(): string {
   return path.join(app.getPath('userData'), 'workspace-storage.json');
 }
 
-let storageCache: { state: LocalStorageState; corrupt: boolean } | null = null;
+let storageCache: ReturnType<typeof parseLocalStorageState> | null = null;
 
 function e2eForcedStorage(): { state: LocalStorageState; corrupt: boolean } | null {
   // VERM-246: a machine-local computer, with workspaces seeded into the state
   // database by VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES (main/ipc.ts).
   if (IS_E2E && process.env.VERMILIAN_E2E_WORKSPACE_STORAGE === 'machine-local') {
     return {
-      state: { schema: MACHINE_LOCAL_STORAGE_STATE_SCHEMA, mode: 'machine-local', generation: null, changedAt: null, backupFile: null, operationId: null },
+      state: { schema: MACHINE_LOCAL_STORAGE_STATE_SCHEMA, mode: 'machine-local', generation: null, changedAt: null, backupFile: null, operationId: null, minimum_build: DATA_BUILD },
       corrupt: false,
     };
   }
@@ -96,7 +97,7 @@ function e2eForcedStorage(): { state: LocalStorageState; corrupt: boolean } | nu
 }
 
 /** This machine's storage state, read once and cached; writes update the cache. */
-export function readLocalStorageState(): { state: LocalStorageState; corrupt: boolean } {
+export function readLocalStorageState(): ReturnType<typeof parseLocalStorageState> {
   const forced = e2eForcedStorage();
   if (forced) return forced;
   if (storageCache) return storageCache;

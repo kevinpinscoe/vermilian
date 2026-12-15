@@ -14,7 +14,10 @@ import {
   STATE_SCHEMA_VERSION,
   STATE_V1_TABLES,
   STATE_V3_TABLES,
+  STATE_V4_TABLES,
   openStateDb,
+  readMinimumBuild,
+  recordMinimumBuildIn,
   readOperation,
   rowChecksum,
   runwayEditDecision,
@@ -23,6 +26,7 @@ import {
   type StateOpenResult,
 } from './stateDb';
 import { missingTables, pragmaInt } from './sqliteStore';
+import { DATA_BUILD } from '../../shared/storageActivation';
 import {
   damageHeader,
   damagePage,
@@ -243,7 +247,7 @@ describe('migration (v1 to v2, VERM-244; v2 to v3, VERM-245)', () => {
     expect(verifyJournalChecksums(r.db)).toEqual([]);
   });
 
-  it('a v2 database migrates to v3 after its pre-migration backup, keeping its journal', () => {
+  it('a v2 database migrates to the current schema after its pre-migration backup, keeping its journal', () => {
     populated(3, 2);
     const calls: number[] = [];
     const r = ready({
@@ -255,7 +259,7 @@ describe('migration (v1 to v2, VERM-244; v2 to v3, VERM-245)', () => {
     });
     expect(calls).toEqual([2]);
     expect(r.migratedFrom).toEqual({ version: 2, backupPath: '/backups/pre-v3' });
-    expect(pragmaInt(r.db, 'user_version')).toBe(3);
+    expect(pragmaInt(r.db, 'user_version')).toBe(STATE_SCHEMA_VERSION);
     expect(missingTables(r.db, STATE_V3_TABLES)).toEqual([]);
     expect(r.db.prepare('SELECT count(*) AS n FROM operation').get()).toEqual({ n: 3 });
     expect(verifyJournalChecksums(r.db)).toEqual([]);
@@ -285,6 +289,47 @@ describe('migration (v1 to v2, VERM-244; v2 to v3, VERM-245)', () => {
     });
     expect(r).toMatchObject({ kind: 'unavailable', cause: 'migration-backup-failed' });
     expect(sha(paths.db)).toBe(before);
+  });
+});
+
+describe('minimum build (VERM-249, ADR-0015 D10, R1)', () => {
+  it('a v3 database migrates to v4 after its pre-migration backup; no minimum is recorded until a migration records one', () => {
+    populated(3, 3);
+    const calls: number[] = [];
+    const r = ready({ preMigrationBackup: (_db, from) => (calls.push(from), '/backups/pre-v4') });
+    expect(calls).toEqual([3]);
+    expect(pragmaInt(r.db, 'user_version')).toBe(4);
+    expect(missingTables(r.db, STATE_V4_TABLES)).toEqual([]);
+    expect(readMinimumBuild(r.db)).toBeNull();
+    expect(r.db.prepare('SELECT count(*) AS n FROM operation').get()).toEqual({ n: 3 });
+  });
+
+  it('records a minimum build and only ever raises it', () => {
+    const r = ready();
+    expect(recordMinimumBuildIn(r.db, 1, new Date('2026-12-15T10:00:00Z'))).toBe(1);
+    expect(recordMinimumBuildIn(r.db, 3, new Date('2026-12-15T11:00:00Z'))).toBe(3);
+    expect(recordMinimumBuildIn(r.db, 2, new Date('2026-12-15T12:00:00Z'))).toBe(3);
+    expect(readMinimumBuild(r.db)).toBe(3);
+    expect(() => recordMinimumBuildIn(r.db, 0, new Date())).toThrow(/Not a valid minimum build/);
+  });
+
+  it('a database recorded for a newer build is refused untouched, like a newer schema', () => {
+    const r = ready();
+    recordMinimumBuildIn(r.db, DATA_BUILD + 1, new Date('2026-12-15T10:00:00Z'));
+    closeAll();
+    const before = sha(paths.db);
+    const refused = open();
+    expect(refused).toMatchObject({ kind: 'unavailable', cause: 'newer-build' });
+    expect((refused as { detail: string }).detail).toMatch(new RegExp(`minimum build ${DATA_BUILD + 1}; this version is build ${DATA_BUILD}`));
+    expect(sha(paths.db)).toBe(before);
+    expect(existsSync(paths.damaged)).toBe(false); // not damaged, so nothing preserved
+  });
+
+  it('a database recorded for this build opens', () => {
+    const r = ready();
+    recordMinimumBuildIn(r.db, DATA_BUILD, new Date('2026-12-15T10:00:00Z'));
+    closeAll();
+    expect(ready().kind).toBe('ready');
   });
 });
 

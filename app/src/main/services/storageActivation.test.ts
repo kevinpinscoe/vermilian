@@ -14,7 +14,7 @@ import {
 import type { WorkspaceCredentialCheck } from '../../shared/ipc';
 import { listWorkspaceArticles, type WorkspaceArticleRecord } from './workspaceArticles';
 import * as shipped from '../../shared/storageActivation.shipped.fixture';
-import { SHARED_MEMBERSHIP_MARKER_SCHEMA, sharedMembershipOn } from '../../shared/storageActivation';
+import { DATA_BUILD, SHARED_MEMBERSHIP_MARKER_SCHEMA, machineLocalStorageState, sharedMembershipOn } from '../../shared/storageActivation';
 import {
   activateWorkspaceStorage,
   disableSharedMembership,
@@ -637,7 +637,7 @@ describe('shared project membership', () => {
 // ─── Machine-local computers (VERM-246, ADR-0015 D8/D12) ─────────────────────
 
 describe('machine-local storage', () => {
-  const ML_FILE = JSON.stringify({ schema: 2, mode: 'machine-local', operationId: 'op-migrate-1', changedAt: '2026-12-14T10:00:00Z' });
+  const ML_FILE = JSON.stringify({ schema: 2, mode: 'machine-local', operationId: 'op-migrate-1', changedAt: '2026-12-14T10:00:00Z', minimum_build: 1 });
   const mlState = () => parseLocalStorageState(ML_FILE).state;
 
   function countingMarkerReads() {
@@ -652,7 +652,7 @@ describe('machine-local storage', () => {
 
   it('the schema-2 file reads as machine-local; anything else at schema 2 is corrupt', () => {
     expect(parseLocalStorageState(ML_FILE)).toEqual({
-      state: { schema: 2, mode: 'machine-local', generation: null, changedAt: '2026-12-14T10:00:00Z', backupFile: null, operationId: 'op-migrate-1' },
+      state: { schema: 2, mode: 'machine-local', generation: null, changedAt: '2026-12-14T10:00:00Z', backupFile: null, operationId: 'op-migrate-1', minimum_build: 1 },
       corrupt: false,
     });
     expect(parseLocalStorageState(JSON.stringify({ schema: 2, mode: 'per-workspace' })).corrupt).toBe(true);
@@ -682,6 +682,45 @@ describe('machine-local storage', () => {
     expect(s.guard.reason).toBe('machine-local');
     expect(s.local.mode).toBe('machine-local');
     expect(reads()).toBe(0);
+  });
+
+  // ─── Minimum build (VERM-249, ADR-0015 D10, R1) ───
+  const withMinimum = (minimum: unknown) => JSON.stringify({ ...JSON.parse(ML_FILE), minimum_build: minimum });
+
+  it('the commit point writes this build as the minimum build, and it reads back usable', () => {
+    const state = machineLocalStorageState('op-migrate-1', '2026-12-15T10:00:00Z');
+    expect(state).toMatchObject({ schema: 2, mode: 'machine-local', minimum_build: DATA_BUILD, operationId: 'op-migrate-1' });
+    expect(parseLocalStorageState(JSON.stringify(state))).toEqual({ state, corrupt: false });
+    // The older builds still read it as corrupt, so they refuse every configuration write.
+    expect(shipped.parseLocalStorageState(JSON.stringify(state)).corrupt).toBe(true);
+  });
+
+  it('a newer minimum build is refused: still machine-local, never legacy, nothing written, the marker never read', async () => {
+    const reads = countingMarkerReads();
+    const p = parseLocalStorageState(withMinimum(DATA_BUILD + 1));
+    expect(p).toMatchObject({ corrupt: true, refusal: 'newer-build', state: { mode: 'machine-local', minimum_build: DATA_BUILD + 1 } });
+    for (const mode of ['legacy', 'per-workspace', 'machine-local'] as const) {
+      const g = await authorizeConfigWrite(mode, p, yt);
+      expect(g).toMatchObject({ allowed: false, reason: 'local-state-corrupt' });
+      expect(g.message).toMatch(new RegExp(`minimum build ${DATA_BUILD + 1}; this version is build ${DATA_BUILD}`));
+    }
+    const status = await storageStatus({ ...fldw.deps(), local: { read: async () => p, write: async () => { throw new Error('never written'); } } });
+    expect(status).toMatchObject({ localCorrupt: true, marker: { status: 'none' }, guard: { allowed: false, reason: 'local-state-corrupt' } });
+    expect(status.local.mode).toBe('machine-local');
+    expect(reads()).toBe(0);
+  });
+
+  it('a missing or invalid minimum build is refused, never taken as none', () => {
+    for (const bad of [undefined, null, 0, -1, 1.5, '1', 'x']) {
+      const raw = bad === undefined ? JSON.stringify({ ...JSON.parse(ML_FILE), minimum_build: undefined }) : withMinimum(bad);
+      const p = parseLocalStorageState(raw);
+      expect(p).toMatchObject({ corrupt: true, refusal: 'invalid-minimum-build', state: { mode: 'machine-local' } });
+      expect(storageWriteGuard(p.state, { status: 'none' }, true).message).toMatch(/does not record a valid minimum build/);
+    }
+  });
+
+  it('a minimum build at or below this build opens', () => {
+    expect(parseLocalStorageState(withMinimum(DATA_BUILD)).corrupt).toBe(false);
   });
 
   it('activation and the return to legacy storage refuse and change nothing', async () => {

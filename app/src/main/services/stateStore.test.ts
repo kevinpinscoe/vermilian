@@ -20,7 +20,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { listPublishedBackups } from './stateBackup';
-import { INSTALLATION_FILENAME, STATE_DB_FILENAME, STATE_SCHEMA_VERSION, readOperation, statePaths, transitionOperation, verifyJournalChecksums } from './stateDb';
+import { INSTALLATION_FILENAME, STATE_DB_FILENAME, STATE_SCHEMA_VERSION, readMinimumBuild, readOperation, recordMinimumBuildIn, statePaths, transitionOperation, verifyJournalChecksums } from './stateDb';
+import { DATA_BUILD } from '../../shared/storageActivation';
 import { inImmediateTransaction, pragmaInt } from './sqliteStore';
 import { StateRecoveryError, type RestoreParticipant } from './stateRecovery';
 import { JournalUnavailableError, RecoveryNestingError, StateStore, timerSafeguardParticipant } from './stateStore';
@@ -492,6 +493,53 @@ describe('database recovery takes the application write gate first (VERM-247)', 
     await write;
     expect(await restore).toMatchObject({ code: 'stale-preview' });
     expect(readOperation(journal(s), 'late-op')?.operation.status).toBe('applying'); // nothing replaced
+  });
+});
+
+describe('minimum build through recovery (VERM-249, R1)', () => {
+  it('a backup recorded for a newer build is never restored by this one', async () => {
+    const dataDir = newDir();
+    const s = store(dataDir);
+    inImmediateTransaction(journal(s), () => recordMinimumBuildIn(journal(s), DATA_BUILD + 1, new Date('2026-12-15T10:00:00Z')));
+    await s.backupNow('daily');
+    const preview = await s.recovery.preview(s.recovery.candidates()[0].path);
+    expect(preview.blockers.join(' ')).toMatch(new RegExp(`needs a newer version of Vermilian \\(minimum build ${DATA_BUILD + 1}`));
+    await expect(s.recovery.apply(preview.token, { sha256: preview.backup.sha256, workspaceIds: [] })).rejects.toMatchObject({ code: 'blocked' });
+  });
+
+  it('a backup recorded for this build restores with its minimum build', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    inImmediateTransaction(journal(s), () => recordMinimumBuildIn(journal(s), DATA_BUILD, new Date('2026-12-15T10:00:00Z')));
+    const newest = await s.backupNow('daily');
+    const preview = await s.recovery.preview(newest.path);
+    expect(preview.blockers).toEqual([]);
+    await s.recovery.apply(preview.token, { sha256: preview.backup.sha256, workspaceIds: [] });
+    expect(readMinimumBuild(journal(s))).toBe(DATA_BUILD);
+  });
+
+  it('salvage keeps the recorded minimum build', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    inImmediateTransaction(journal(s), () => recordMinimumBuildIn(journal(s), DATA_BUILD, new Date('2026-12-15T10:00:00Z')));
+    s.close();
+    tamperOperation(statePaths(dataDir).db, 'done-7');
+    s.open();
+    await s.recovery.salvage({ confirmed: true });
+    expect(readMinimumBuild(journal(s))).toBe(DATA_BUILD);
+  });
+
+  it('a live database recorded for a newer build is incompatible: never replaced by a restore', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    inImmediateTransaction(journal(s), () => recordMinimumBuildIn(journal(s), DATA_BUILD + 1, new Date('2026-12-15T10:00:00Z')));
+    s.close();
+    const before = sha(statePaths(dataDir).db);
+    s.open();
+    expect(s.status()).toMatchObject({ state: 'unavailable', cause: 'newer-build' });
+    await expect(s.recovery.startNew({ acceptLossOfUnresolvedRecords: true })).rejects.toMatchObject({ code: 'incompatible' });
+    await expect(s.recovery.salvage({ confirmed: true })).rejects.toMatchObject({ code: 'incompatible' });
+    expect(sha(statePaths(dataDir).db)).toBe(before);
   });
 });
 

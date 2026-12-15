@@ -46,6 +46,21 @@ export const LOCAL_STORAGE_STATE_SCHEMA = 1;
 // build reads schema 2 as corrupt, so it refuses configuration writes there.
 export const MACHINE_LOCAL_STORAGE_STATE_SCHEMA = 2;
 
+/**
+ * This build's data-compatibility build number (ADR-0015 D10, R1). Migrated
+ * data records the lowest build that may open it, as `minimum_build` in
+ * `workspace-storage.json` and in the state database's `compatibility` row;
+ * a build whose DATA_BUILD is lower refuses that data (the newer-schema
+ * pattern), leaving it untouched. Builds from before machine-local workspaces
+ * have none and count as 0 (they are stopped by the schema guards instead).
+ * Raise it only when data written by this build would be mishandled by a
+ * build below it.
+ */
+export const DATA_BUILD = 1;
+
+/** Why a machine-local `workspace-storage.json` is refused, when it is. */
+export type LocalStateRefusal = 'newer-build' | 'invalid-minimum-build';
+
 // `machine-local`: workspace configuration is read from this computer's state
 // database (VERM-245/246); no configuration article and no marker is read.
 export type WorkspaceStorageMode = 'legacy' | 'per-workspace' | 'machine-local';
@@ -96,6 +111,35 @@ export interface LocalStorageState {
   backupFile: string | null; // the activation backup this machine wrote, if any
   // machine-local only: the migration operation that committed it (ADR-0015 D8)
   operationId?: string | null;
+  // machine-local only: the lowest DATA_BUILD that may open this computer's data (R1)
+  minimum_build?: number;
+}
+
+/** The schema-2 state migration's commit point writes (ADR-0015 D8, I4b). */
+export function machineLocalStorageState(operationId: string, changedAt: string): LocalStorageState {
+  return {
+    schema: MACHINE_LOCAL_STORAGE_STATE_SCHEMA,
+    mode: 'machine-local',
+    generation: null,
+    changedAt,
+    backupFile: null,
+    operationId,
+    minimum_build: DATA_BUILD,
+  };
+}
+
+/** Whether `n` is a valid recorded minimum build: a positive integer. */
+export function isMinimumBuild(n: unknown): n is number {
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 1;
+}
+
+/** The refusal message for data needing a newer build, or one whose minimum cannot be read. */
+export function minimumBuildRefusalMessage(refusal: LocalStateRefusal, minimumBuild: number | null): string {
+  return refusal === 'newer-build'
+    ? `This computer's workspaces were migrated by a newer version of Vermilian (minimum build ${minimumBuild}; this version is build ${DATA_BUILD}). ` +
+        'Nothing is read from or saved to them by this version, and they are left untouched. Use the newer version.'
+    : 'This computer\'s workspace storage setting (workspace-storage.json) does not record a valid minimum build, so this version cannot tell whether it may open the data. ' +
+        'Nothing is read from or saved to it, and it is left untouched. See the RUNBOOK recovery steps.';
 }
 
 export const LEGACY_LOCAL_STATE: LocalStorageState = {
@@ -177,8 +221,13 @@ export function serialiseStorageMarker(m: StorageMarker): string {
   return '```json\n' + JSON.stringify(m, null, 2) + '\n```';
 }
 
-/** A missing, unreadable or malformed file is legacy; `corrupt` says which. */
-export function parseLocalStorageState(raw: string | null): { state: LocalStorageState; corrupt: boolean } {
+/**
+ * A missing, unreadable or malformed file is legacy; `corrupt` says which.
+ * A machine-local file stays machine-local even when refused (a higher or an
+ * unreadable `minimum_build`): it is then corrupt, so nothing is written, and
+ * it is never read as legacy storage.
+ */
+export function parseLocalStorageState(raw: string | null): { state: LocalStorageState; corrupt: boolean; refusal?: LocalStateRefusal } {
   if (raw === null) return { state: LEGACY_LOCAL_STATE, corrupt: false };
   let v: unknown;
   try {
@@ -195,8 +244,13 @@ export function parseLocalStorageState(raw: string | null): { state: LocalStorag
         changedAt: typeof v.changedAt === 'string' ? v.changedAt : null,
         backupFile: null,
         operationId: typeof v.operationId === 'string' ? v.operationId : null,
+        ...(isMinimumBuild(v.minimum_build) ? { minimum_build: v.minimum_build } : {}),
       },
-      corrupt: false,
+      ...(!isMinimumBuild(v.minimum_build)
+        ? { corrupt: true, refusal: 'invalid-minimum-build' as const }
+        : v.minimum_build > DATA_BUILD
+          ? { corrupt: true, refusal: 'newer-build' as const }
+          : { corrupt: false }),
     };
   }
   if (!isObject(v) || v.schema !== LOCAL_STORAGE_STATE_SCHEMA) return { state: LEGACY_LOCAL_STATE, corrupt: true };
@@ -272,6 +326,10 @@ export const MACHINE_LOCAL_GUARD: StorageGuard = { allowed: false, reason: 'mach
 
 /** May this machine write configuration in its current storage mode? */
 export function storageWriteGuard(local: LocalStorageState, read: MarkerRead, localCorrupt = false): StorageGuard {
+  if (localCorrupt && local.mode === 'machine-local') {
+    const refusal: LocalStateRefusal = isMinimumBuild(local.minimum_build) ? 'newer-build' : 'invalid-minimum-build';
+    return { allowed: false, reason: 'local-state-corrupt', message: minimumBuildRefusalMessage(refusal, local.minimum_build ?? null) };
+  }
   if (localCorrupt) {
     return {
       allowed: false,

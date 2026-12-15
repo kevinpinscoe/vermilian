@@ -178,7 +178,9 @@ export async function authorizeConfigWrite(
   client: Pick<StorageActivationClient, 'listMarkers'> | null,
 ): Promise<StorageGuard> {
   // Machine-local: refused before anything is read, the marker included (ADR-0015 D12).
-  if (!local.corrupt && local.state.mode === 'machine-local') return MACHINE_LOCAL_GUARD;
+  if (local.state.mode === 'machine-local') {
+    return local.corrupt ? storageWriteGuard(local.state, { status: 'none' }, true) : MACHINE_LOCAL_GUARD;
+  }
   if (!local.corrupt && local.state.mode !== mode) {
     return {
       allowed: false,
@@ -197,8 +199,9 @@ export async function authorizeConfigWrite(
 export async function storageStatus(deps: Pick<ActivationDeps, 'client' | 'local'>): Promise<StorageStatus> {
   const { state: local, corrupt } = await deps.local.read();
   // Machine-local: the marker is never read (ADR-0015 D12).
-  if (!corrupt && local.mode === 'machine-local') {
-    return { local, localCorrupt: false, marker: { status: 'none' }, guard: MACHINE_LOCAL_GUARD, legacyChangedSinceActivation: null };
+  if (local.mode === 'machine-local') {
+    const guard = corrupt ? storageWriteGuard(local, { status: 'none' }, true) : MACHINE_LOCAL_GUARD;
+    return { local, localCorrupt: corrupt, marker: { status: 'none' }, guard, legacyChangedSinceActivation: null };
   }
   const marker = await readMarker(deps.client);
   const guard = storageWriteGuard(local, marker, corrupt);

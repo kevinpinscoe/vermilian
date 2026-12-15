@@ -40,12 +40,15 @@ import { copyFileSync, constants as fsConstants, existsSync, mkdirSync, readFile
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { directorySyncSupported, fsyncDirectory, fsyncFile } from './stateFiles';
+import { DATA_BUILD } from '../../shared/storageActivation';
 import {
   JOURNAL_TABLES,
   STATE_APPLICATION_ID,
   STATE_MIGRATIONS,
   STATE_SCHEMA_VERSION,
-  STATE_V3_TABLES,
+  STATE_V4_TABLES,
+  readMinimumBuild,
+  recordMinimumBuildIn,
   WORKSPACE_TABLES,
   UNFINISHED_STATUSES,
   createSchema,
@@ -443,12 +446,21 @@ export class StateRecovery {
       };
       const reports = await Promise.all(participants.map((p) => p.inspect(db, ctx)));
       const blockers = reports.flatMap((r) => r.blockers ?? []);
+      // Data marked for a newer build is never restored by this one (R1).
+      try {
+        const minimum = readMinimumBuild(db, facts.schemaVersion);
+        if (minimum !== null && minimum > DATA_BUILD) {
+          blockers.push(`The backup needs a newer version of Vermilian (minimum build ${minimum}; this version is build ${DATA_BUILD})`);
+        }
+      } catch (err) {
+        blockers.push(`The backup's minimum build cannot be read, so whether this version may restore it cannot be established: ${(err as Error).message}`);
+      }
       // A check that does not exist is never taken for one that passed.
       const present = new Set(participants.map((p) => p.name));
       for (const name of this.opts.requiredParticipants ?? []) {
         if (!present.has(name)) blockers.push(`The ${name} check is not available, so this restore cannot be verified`);
       }
-      const known = new Set<string>([...STATE_V3_TABLES, ...participants.flatMap((p) => p.covers ?? [])]);
+      const known = new Set<string>([...STATE_V4_TABLES, ...participants.flatMap((p) => p.covers ?? [])]);
       const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[])
         .map((r) => r.name)
         .filter((t) => !known.has(t));
@@ -654,6 +666,16 @@ export class StateRecovery {
             }
           }
           this.salvageWorkspaces(target, scan, tables, workspaceRows);
+          // The minimum build survives salvage (R1). One that cannot be read
+          // from a v4 or later source is recorded as this build's own, so it
+          // is never lowered below what this build may open.
+          let minimum: number | null;
+          try {
+            minimum = readMinimumBuild(source, sourceSchemaVersion ?? STATE_SCHEMA_VERSION);
+          } catch {
+            minimum = DATA_BUILD;
+          }
+          if (minimum !== null) recordMinimumBuildIn(target, minimum, this.now());
           markedAppliedUnverified = markOwnUnfinished(target, this.opts.installationId, this.now(), 'salvaged from a damaged database; outcome not recorded');
         });
       } finally {

@@ -519,7 +519,7 @@ export class StateStore {
     const o = this.opened;
     if (o?.kind === 'ready') return 'ready';
     if (o?.kind === 'damaged') return 'damaged';
-    if (o?.kind === 'unavailable' && o.cause === 'newer-schema') return 'incompatible';
+    if (o?.kind === 'unavailable' && (o.cause === 'newer-schema' || o.cause === 'newer-build')) return 'incompatible';
     if (!existsSync(this.paths.db)) return 'missing';
     return 'unavailable';
   }

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Minimum build for migrated data, and older-build direct-launch tests** (VERM-249, ADR-0015 D10,
+  R1). `workspace-storage.json` schema 2 records `minimum_build`, and the state database (schema 4)
+  records it in a `compatibility` row. A build below a recorded minimum refuses the data
+  untouched, like a newer schema; an unreadable minimum is refused, never taken as none. A new
+  harness, `pnpm test:older-builds`, launches the released v1.9.0 and v1.8.2 builds in Xvfb
+  against an isolated migrated data folder. It shows they refuse configuration and Runway writes
+  and leave all three files byte-identical. Their tracker writes are not stopped, as documented.
 - **Application write gate and workspace lock checks** (VERM-247, ADR-0015 D6, ADR-0014 §5). Every
   local write (Runway rows, sections and notes, the snapshot import, Markdown Apply, workspace
   settings, board settings, dismissals and the machine-local workspace store) goes through one
