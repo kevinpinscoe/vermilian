@@ -1,10 +1,10 @@
 // Test fixtures for the state database suites (VERM-175). Imported only by
 // *.test.ts files.
 
-import { closeSync, mkdtempSync, openSync, readFileSync, statSync, truncateSync, writeSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import {
   appendEventRow,
   writeLockRow,
@@ -140,4 +140,49 @@ export function tableLeafPages(path: string, table: string): number[] {
   };
   walk(root);
   return leaves;
+}
+
+/**
+ * Leaves `sql` applied only in the database's WAL, as a process that stopped
+ * before any checkpoint would (VERM-249): the main file keeps its previous
+ * contents and the change exists only in `-wal`. No `-shm` is left; SQLite
+ * rebuilds it from the WAL.
+ */
+export function walOnlyChange(dbPath: string, sql: string, ...params: SQLInputValue[]): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec('PRAGMA wal_autocheckpoint = 0');
+    db.prepare(sql).run(...params);
+    const main = readFileSync(dbPath);
+    const wal = readFileSync(`${dbPath}-wal`);
+    db.close();
+    writeFileSync(dbPath, main);
+    writeFileSync(`${dbPath}-wal`, wal);
+    rmSync(`${dbPath}-shm`, { force: true });
+  } catch (err) {
+    if (db.isOpen) db.close();
+    throw err;
+  }
+}
+
+/**
+ * Drops the compatibility table's type and value constraints, as damage to
+ * the schema record would, so a test can store a value the table normally
+ * refuses (zero, a fraction, text, null). VERM-249 fixtures only.
+ */
+export function unconstrainCompatibility(dbPath: string): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      BEGIN;
+      CREATE TABLE compatibility_unconstrained (singleton INTEGER PRIMARY KEY, minimum_build, recorded_at TEXT);
+      INSERT INTO compatibility_unconstrained SELECT * FROM compatibility;
+      DROP TABLE compatibility;
+      ALTER TABLE compatibility_unconstrained RENAME TO compatibility;
+      COMMIT;
+    `);
+  } finally {
+    db.close();
+  }
 }

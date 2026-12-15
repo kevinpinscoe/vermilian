@@ -30,7 +30,8 @@
 // vitest. Callers pass every path.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { writeFileAtomicSync } from './stateFiles';
@@ -308,10 +309,15 @@ CREATE TABLE quarantined_workspace (
 
 /**
  * Schema v4 additions (VERM-249, ADR-0015 D10, R1): the lowest data build
- * (DATA_BUILD) that may open this database. Empty until a migration records
- * one; a build below a recorded minimum refuses the database untouched. The
+ * (DATA_BUILD) that may open this database, one required row. Creation and
+ * the v3 to v4 migration write the schema-4 baseline; the machine-local
+ * migration (VERM-252) and later builds only ever raise it. A build below the
+ * recorded minimum refuses the database untouched; a v4 database whose row is
+ * missing, invalid or unreadable has an unknown minimum and is refused too.
+ * Schemas before v4 have no record and are compatible (they predate it). The
  * schema version itself stops every build from before v4.
  */
+export const SCHEMA4_BASELINE_MINIMUM_BUILD = 1;
 export const STATE_SCHEMA_V4_ADDITIONS = `
 CREATE TABLE compatibility (
   singleton     INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -347,7 +353,10 @@ export type StateMigration = (db: DatabaseSync) => void;
 export const STATE_MIGRATIONS: Readonly<Record<number, StateMigration>> = {
   1: (db) => db.exec(STATE_SCHEMA_V2_ADDITIONS),
   2: (db) => db.exec(STATE_SCHEMA_V3_ADDITIONS),
-  3: (db) => db.exec(STATE_SCHEMA_V4_ADDITIONS),
+  3: (db) => {
+    db.exec(STATE_SCHEMA_V4_ADDITIONS);
+    db.prepare('INSERT INTO compatibility (singleton, minimum_build, recorded_at) VALUES (1, ?, ?)').run(SCHEMA4_BASELINE_MINIMUM_BUILD, new Date().toISOString());
+  },
 };
 
 // ─── Row checksums ──────────────────────────────────────────────────────────
@@ -640,6 +649,8 @@ export type StateDamageCause =
   | 'journal-tables'
   | 'journal-checksums'
   | 'empty-after-initialization'
+  // A v4 or later database whose required minimum-build record cannot be read (VERM-249).
+  | 'minimum-build-unknown'
   | 'open-failed';
 
 export type StateUnavailableCause =
@@ -683,6 +694,8 @@ export type StateOpenResult =
 
 export interface OpenStateDbOptions {
   now?: () => Date;
+  /** This build's DATA_BUILD (tests only; default the shared constant). */
+  dataBuild?: number;
   /** Migrations to use instead of STATE_MIGRATIONS (tests). */
   migrations?: Readonly<Record<number, StateMigration>>;
   /** The schema version this build writes (tests, with `migrations`). */
@@ -797,14 +810,40 @@ export function isNewerStateDatabase(path: string, currentVersion = STATE_SCHEMA
   } catch {
     return false;
   }
-  let db: DatabaseSync | null = null;
+  // Read from a private copy (VERM-249): even a read-only connection to the
+  // file itself would create a -shm beside it.
   try {
-    db = new DatabaseSync(path, { readOnly: true });
-    return classifyHeader(db, STATE_APPLICATION_ID, currentVersion).kind === 'newer';
+    return withPrivateCopy(path, (db) => classifyHeader(db, STATE_APPLICATION_ID, currentVersion).kind === 'newer');
   } catch {
     return false;
+  }
+}
+
+/**
+ * Runs `read` on a private copy of the database at `path` and its persistent
+ * side files (-wal, -journal), so what an uncheckpointed WAL holds counts and
+ * nothing beside the database is opened, checkpointed, created or changed. A
+ * transient -shm is never copied: SQLite rebuilds it from the WAL. The copy is
+ * discarded.
+ */
+export function withPrivateCopy<T>(path: string, read: (db: DatabaseSync) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), 'vermilian-state-copy-'));
+  let db: DatabaseSync | null = null;
+  try {
+    const copy = join(dir, 'state.sqlite');
+    copyFileSync(path, copy);
+    for (const suffix of ['-wal', '-journal']) {
+      if (existsSync(path + suffix)) copyFileSync(path + suffix, copy + suffix);
+    }
+    db = new DatabaseSync(copy);
+    return read(db);
   } finally {
-    db?.close();
+    try {
+      db?.close();
+    } catch {
+      /* the copy is discarded */
+    }
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -838,14 +877,7 @@ function inspect(db: DatabaseSync, currentVersion: number): StoreHeader {
     const cause = missing.some((t) => (JOURNAL_TABLES as readonly string[]).includes(t)) ? 'journal-tables' : 'incomplete-schema';
     throw new Damaged(cause, `The state database is missing ${missing.join(', ')}`);
   }
-  // Before anything is written, migration and durability settings included.
-  const minimum = readMinimumBuild(db, header.version);
-  if (minimum !== null && minimum > DATA_BUILD) {
-    throw new Unavailable(
-      'newer-build',
-      `The state database needs a newer version of Vermilian (minimum build ${minimum}; this version is build ${DATA_BUILD}); it is left untouched`,
-    );
-  }
+
   let failures: ChecksumFailure[];
   try {
     failures = verifyJournalChecksums(db);
@@ -964,6 +996,30 @@ export function openStateDb(dataDir: string, options: OpenStateDbOptions = {}): 
     };
   }
 
+  // Minimum build (VERM-249, R1), also before any read-write connection, and
+  // read from a copy so a record held only in the WAL counts. An
+  // incompatible database is refused untouched; a v4 or later database whose
+  // required record cannot be read is preserved (a copy) and refused, never
+  // opened for writing. One whose schema cannot be read at all goes on to the
+  // damage checks below, as before.
+  if (existed) {
+    const compat = minimumBuildCompatibility(paths.db, options.dataBuild ?? DATA_BUILD);
+    if (compat.kind === 'incompatible') {
+      return { kind: 'unavailable', cause: 'newer-build', detail: newerBuildDetail(compat.minimum, options.dataBuild ?? DATA_BUILD), installationId };
+    }
+    if (compat.kind === 'unknown' && compat.version !== null && compat.version >= 4 && compat.version <= currentVersion) {
+      const preservedDir = preserveOnce(paths.db, paths.damaged, now());
+      if (compat.corrupt) return { kind: 'damaged', cause: 'integrity', detail: compat.corrupt, preservedDir, installationId };
+      return {
+        kind: 'damaged',
+        cause: 'minimum-build-unknown',
+        detail: `The state database's minimum build cannot be established (${compat.reason}), so whether this version may open it is unknown; it is left untouched`,
+        preservedDir,
+        installationId,
+      };
+    }
+  }
+
   try {
     db = new DatabaseSync(paths.db);
     let header = inspect(db, currentVersion);
@@ -1058,17 +1114,77 @@ export function createSchema(
 }
 
 /**
- * The minimum build recorded in a database at `version` (schema v4 and
- * later), or null when none is recorded. Throws when it cannot be read: a
- * minimum that cannot be read is never taken for none.
+ * The minimum build recorded in a database at `version`: null for a schema
+ * before v4, which predates the record. From v4 the row is required: a
+ * missing, invalid or unreadable one throws, and is never taken for none.
  */
 export function readMinimumBuild(db: DatabaseSync, version: number = STATE_SCHEMA_VERSION): number | null {
   if (version < 4) return null;
-  const row = db.prepare('SELECT minimum_build FROM compatibility WHERE singleton = 1').get() as { minimum_build: number | bigint } | undefined;
-  if (!row) return null;
-  const n = Number(row.minimum_build);
-  if (!Number.isSafeInteger(n) || n < 1) throw new Error('The recorded minimum build is not valid');
+  const row = db.prepare('SELECT minimum_build FROM compatibility WHERE singleton = 1').get() as { minimum_build: unknown } | undefined;
+  if (!row) throw new Error('The required minimum-build record is missing');
+  const n = typeof row.minimum_build === 'bigint' ? Number(row.minimum_build) : row.minimum_build;
+  if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1) throw new Error('The recorded minimum build is not valid');
   return n;
+}
+
+/** A database's minimum-build compatibility with a build, established without touching it. */
+export type MinimumBuildCompatibility =
+  /** `minimum` null: a schema before v4, which predates the record. */
+  | { kind: 'compatible'; version: number; minimum: number | null }
+  | { kind: 'incompatible'; version: number; minimum: number }
+  /**
+   * `version` null: not even the schema version could be read. `corrupt`:
+   * the copy failed quick_check, so the file is damaged, not merely missing
+   * its record.
+   */
+  | { kind: 'unknown'; version: number | null; reason: string; corrupt?: string };
+
+/**
+ * The minimum-build compatibility of the database at `dbPath` with
+ * `dataBuild`, read from a private copy of the file and its persistent side
+ * files (-wal, -journal), so a record present only in an uncheckpointed WAL
+ * counts, and nothing beside the database is opened, checkpointed, created or
+ * changed. A transient -shm is not copied: SQLite rebuilds it from the WAL.
+ */
+export function minimumBuildCompatibility(dbPath: string, dataBuild: number = DATA_BUILD): MinimumBuildCompatibility {
+  try {
+    return withPrivateCopy(dbPath, (db): MinimumBuildCompatibility => {
+      let version: number;
+      try {
+        const appId = pragmaNumber(db, 'application_id');
+        version = pragmaNumber(db, 'user_version');
+        if (appId !== STATE_APPLICATION_ID) return { kind: 'unknown', version: null, reason: 'The file is not a Vermilian state database' };
+      } catch (err) {
+        return { kind: 'unknown', version: null, reason: `The schema version cannot be read: ${(err as Error).message}` };
+      }
+      try {
+        const minimum = readMinimumBuild(db, version);
+        if (minimum !== null && minimum > dataBuild) return { kind: 'incompatible', version, minimum };
+        return { kind: 'compatible', version, minimum };
+      } catch (err) {
+        let corrupt: string | undefined;
+        try {
+          const integrity = checkIntegrity(db, 'quick');
+          if (!integrity.ok) corrupt = `quick_check failed: ${integrity.messages.slice(0, 3).join('; ')}`;
+        } catch (e) {
+          corrupt = (e as Error).message;
+        }
+        return { kind: 'unknown', version, reason: (err as Error).message, ...(corrupt ? { corrupt } : {}) };
+      }
+    });
+  } catch (err) {
+    return { kind: 'unknown', version: null, reason: `The database cannot be read: ${(err as Error).message}` };
+  }
+}
+
+function pragmaNumber(db: DatabaseSync, name: string): number {
+  const row = db.prepare(`PRAGMA ${name}`).get() as Record<string, number | bigint>;
+  return Number(row[name]);
+}
+
+/** The refusal text for a database recorded for a newer build. */
+export function newerBuildDetail(minimum: number, dataBuild: number = DATA_BUILD): string {
+  return `The state database needs a newer version of Vermilian (minimum build ${minimum}; this version is build ${dataBuild}); it is left untouched`;
 }
 
 /**

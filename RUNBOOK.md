@@ -1248,14 +1248,48 @@ the `compatibility` table in `app/src/main/services/stateDb.ts` (state schema 4)
     reset or read as legacy storage. Settings says why.
   - The state database is `unavailable`, cause `newer-build`, and counts as incompatible, so
     Restore, Salvage and Start new refuse to replace it.
-  - A backup recorded for a newer build is never restored. Salvage keeps the recorded minimum.
+  - **Checked before any read-write connection.** Like the newer-schema check, the minimum is read
+    before the database is opened for writing, from a private copy of the file with its `-wal` and
+    `-journal` (never `-shm`). A minimum held only in an uncheckpointed WAL therefore counts, and an
+    incompatible database is never checkpointed, truncated, migrated or repaired: its file and side
+    files stay byte-identical, and not even a `-shm` is created. The newer-schema check reads a
+    non-empty WAL the same way.
+- **An unknown minimum fails closed.** From schema 4 the `compatibility` row is required: creating
+  the database and the v3 to v4 migration write the baseline, 1. Schemas 1 to 3 predate the row and
+  stay compatible. A schema-4 database whose row is missing, invalid or unreadable:
+  - is `damaged`, cause `minimum-build-unknown`. It is preserved (a copy), never opened for
+    writing, and the Runway edit rule fails closed as for any damaged journal. If `quick_check`
+    also fails, the cause stays `integrity`;
+  - is replaced by no recovery. Restore, Salvage and Start new all refuse (`compatibility-unknown`)
+    and leave it in place. Replacing it is the separate, authorized rollback (R2, VERM-250); there
+    is no override in the application.
+- **Recovery never lowers the minimum.** The computer's minimum is the highest of the database's
+  own row and `workspace-storage.json`'s `minimum_build` (a computer that never migrated has at
+  most the baseline). `DATA_BUILD` is never substituted for an unreadable record.
+  - A machine-local `workspace-storage.json` with a missing or invalid `minimum_build` stops every
+    recovery (`compatibility-unknown`); a higher one stops it as incompatible.
+  - Restore refuses a backup recorded for a newer build, a backup whose row cannot be read, and a
+    backup requiring less than this computer (`would-lower-minimum` at apply).
+  - Salvage refuses a schema-4 source whose row cannot be read, and gives the salvaged database the
+    computer's minimum. Start new records the computer's minimum, never only the baseline.
+  - At the point of replacement, under the application write gate and the recovery exclusion
+    (VERM-247), the computer's minimum and the replacement's are established again. A change since
+    the preview or confirmation stops the replacement and removes the temporary file; the live
+    database is left as it was.
 - **Older builds on migrated data** (tested on the released v1.9.0 and v1.8.2):
   - `workspace-storage.json` schema 2 reads as corrupt to them. Activation and the return to
     legacy storage are refused, and their shared-configuration write is refused by their storage
     guard (`storage-blocked`).
   - `runway-metadata.sqlite` at schema 3 is refused as a newer schema. Their state database
     support predates schema 4, or is absent.
-  - None of the three files is reset, deleted, repaired or reverted to writable legacy storage.
+  - None of the protected files is reset, deleted, replaced, repaired or reverted to writable
+    legacy storage, and both databases' logical contents are unchanged. An uncheckpointed WAL in
+    the state database is left as it was: these builds never open that file.
+  - **They open the Runway file read-write before reading its schema.** The Runway database uses
+    SQLite's rollback journal, so this changes nothing on real data. Forced into WAL mode in a test,
+    v1.9.0 checkpointed the WAL into the file and deleted it, with the logical contents unchanged
+    (evidence: `~/evidence/VERM-249/20261215T132407Z-forced-runway-wal-finding/`). Do not put the
+    Runway database into WAL mode while released older builds can still be launched.
 - **What the guards do not stop:**
   - **Tracker writes.** An older build still logs time (worklogs) to YouTrack or Jira, changes
     issue fields (Focus and Why now included) and posts comments. Schema guards protect local data
@@ -1275,7 +1309,22 @@ the `compatibility` table in `app/src/main/services/stateDb.ts` (state schema 4)
      tracker. v1.9.0 writes its own data, this build migrates a copy, and each older build
      (`VERMILIAN_OLDER_BUILDS`, default `1.9.0 1.8.2`) is launched on its own copy and asked to make
      configuration and Runway writes.
-  3. **Pass:** every refusal is observed and the three files' checksums are unchanged.
+     Each older build runs twice: once on checkpointed data, once with a change held only in the
+     state database's uncheckpointed WAL.
+  3. **Pass:** every write is refused with its explicit compatibility refusal; the build is still
+     running and responsive, with no renderer crash or uncaught error; and
+     `e2e-older-builds/dataIntegrity.ts` finds no modification. It compares:
+     - every protected file (`workspace-storage.json`, both databases, their `-wal` and
+       `-journal`, and the files in `state-backups/`, `state-damaged/` and `runway-backups/`) by
+       SHA-256, size and inode, so a creation, deletion or byte-identical replacement shows;
+     - both databases' logical contents (header, schema and every row), read from private copies.
+
+     `-shm` files are reported separately, as transient: SQLite rebuilds them from the WAL, so
+     their creation alone is not a change. The check never opens the databases themselves, and
+     each snapshot verifies that it changed nothing it examined. Negative controls on the same
+     migrated data show it detects a WAL-only change and a logical change; synthetic ones
+     (`harness-tests/olderBuildIntegrity.test.ts`, run by `pnpm test`) cover a changed WAL, a
+     byte-identical replacement, a deleted WAL, a created journal and a `-shm` alone.
      **Failure:** a non-zero exit.
   4. Evidence is always kept, pass or fail, in `~/evidence/VERM-249/<UTC>/`
      (`VERMILIAN_OLDER_BUILDS_EVIDENCE` overrides it).

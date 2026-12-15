@@ -502,6 +502,8 @@ describe('minimum build through recovery (VERM-249, R1)', () => {
     const s = store(dataDir);
     inImmediateTransaction(journal(s), () => recordMinimumBuildIn(journal(s), DATA_BUILD + 1, new Date('2026-12-15T10:00:00Z')));
     await s.backupNow('daily');
+    // The live database goes back to this build's minimum; only the backup needs a newer build.
+    journal(s).prepare('UPDATE compatibility SET minimum_build = ?').run(DATA_BUILD);
     const preview = await s.recovery.preview(s.recovery.candidates()[0].path);
     expect(preview.blockers.join(' ')).toMatch(new RegExp(`needs a newer version of Vermilian \\(minimum build ${DATA_BUILD + 1}`));
     await expect(s.recovery.apply(preview.token, { sha256: preview.backup.sha256, workspaceIds: [] })).rejects.toMatchObject({ code: 'blocked' });
