@@ -40,13 +40,15 @@ import { copyFileSync, constants as fsConstants, existsSync, mkdirSync, readFile
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { directorySyncSupported, fsyncDirectory, fsyncFile } from './stateFiles';
-import { DATA_BUILD } from '../../shared/storageActivation';
+import { DATA_BUILD, parseLocalStorageState } from '../../shared/storageActivation';
 import {
   JOURNAL_TABLES,
   STATE_APPLICATION_ID,
   STATE_MIGRATIONS,
   STATE_SCHEMA_VERSION,
   STATE_V4_TABLES,
+  SCHEMA4_BASELINE_MINIMUM_BUILD,
+  minimumBuildCompatibility,
   readMinimumBuild,
   recordMinimumBuildIn,
   WORKSPACE_TABLES,
@@ -86,7 +88,9 @@ export class StateRecoveryError extends Error {
       | 'stale-preview'
       | 'replacement-failed'
       | 'reopen-failed'
-      | 'salvage-failed',
+      | 'salvage-failed'
+      | 'compatibility-unknown'
+      | 'would-lower-minimum',
     message: string,
   ) {
     super(message);
@@ -238,6 +242,8 @@ export interface RecoveryOptions {
   platform?: NodeJS.Platform;
   currentVersion?: number;
   migrations?: Readonly<Record<number, StateMigration>>;
+  /** This build's DATA_BUILD (tests only; default the shared constant). */
+  dataBuild?: number;
 }
 
 export interface BackupCandidate {
@@ -355,6 +361,10 @@ interface Pending {
 }
 
 export class StateRecovery {
+  private get dataBuild(): number {
+    return this.opts.dataBuild ?? DATA_BUILD;
+  }
+
   private pending: Pending | null = null;
   private readonly now: () => Date;
   private readonly paths: ReturnType<typeof statePaths>;
@@ -416,6 +426,94 @@ export class StateRecovery {
         'The state database was written by a newer version of Vermilian. It is not damaged and is never replaced or changed by an older version; open it with the newer version.',
       );
     }
+    this.liveMinimum();
+  }
+
+  /**
+   * The minimum build the live data requires (VERM-249, R1), established
+   * without touching it, or a refusal. The highest of: the live database's
+   * own record (read from a copy, its WAL included) and this computer's
+   * workspace-storage.json record (machine-local `minimum_build`; a computer
+   * that never migrated holds no more than the schema-4 baseline). When the
+   * database's record is unknown (missing, invalid, unreadable, or the file
+   * cannot be read at all), only the storage record settles it; when neither
+   * does, the requirement is unknown and every recovery is refused. This
+   * build's own DATA_BUILD is never substituted for a record.
+   */
+  private liveMinimum(): number {
+    let fromDb: number | null = null;
+    let dbUnknown: string | null = null;
+    if (existsSync(this.paths.db)) {
+      const c = minimumBuildCompatibility(this.paths.db, this.dataBuild);
+      if (c.kind === 'incompatible') throw this.incompatibleBuild(c.minimum);
+      if (c.kind === 'compatible') fromDb = c.minimum ?? 0;
+      else if (c.version !== null && c.version >= 4) {
+        // The schema requires the record and it cannot be read: unresolved,
+        // whatever else is known. Nothing replaces such a database here.
+        throw new StateRecoveryError(
+          'compatibility-unknown',
+          `The state database's minimum build cannot be established (${c.reason}), so whether a replacement would lower it is unknown. It is left in place, unchanged; replacing it is a separate, authorized operation.`,
+        );
+      } else dbUnknown = c.reason;
+    }
+    const stored = this.storageMinimum();
+    if (stored.kind === 'unknown') {
+      throw new StateRecoveryError(
+        'compatibility-unknown',
+        `This computer's minimum build cannot be established (${stored.reason}${dbUnknown ? `; the state database: ${dbUnknown}` : ''}), so no recovery can go ahead. Nothing was changed.`,
+      );
+    }
+    if (stored.minimum > this.dataBuild) throw this.incompatibleBuild(stored.minimum);
+    return Math.max(fromDb ?? 0, stored.minimum);
+  }
+
+  /** This computer's minimum build as workspace-storage.json records it. */
+  private storageMinimum(): { kind: 'known'; minimum: number } | { kind: 'unknown'; reason: string } {
+    let raw: string | null = null;
+    try {
+      raw = readFileSync(join(this.opts.dataDir, 'workspace-storage.json'), 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { kind: 'unknown', reason: `workspace-storage.json cannot be read: ${(err as Error).message}` };
+    }
+    const local = parseLocalStorageState(raw);
+    if (local.state.mode === 'machine-local') {
+      if (local.refusal === 'newer-build' && local.state.minimum_build) return { kind: 'known', minimum: local.state.minimum_build };
+      if (local.corrupt || !local.state.minimum_build) return { kind: 'unknown', reason: 'workspace-storage.json does not record a valid minimum build' };
+      return { kind: 'known', minimum: local.state.minimum_build };
+    }
+    if (local.corrupt) return { kind: 'unknown', reason: 'workspace-storage.json cannot be read' };
+    // Never migrated: nothing above the schema-4 baseline can have been recorded.
+    return { kind: 'known', minimum: SCHEMA4_BASELINE_MINIMUM_BUILD };
+  }
+
+  private incompatibleBuild(minimum: number): StateRecoveryError {
+    return new StateRecoveryError(
+      'incompatible',
+      `This computer's data needs a newer version of Vermilian (minimum build ${minimum}; this version is build ${this.dataBuild}). It is never replaced or changed by an older version. Nothing was changed.`,
+    );
+  }
+
+  /**
+   * At the point of replacement, under the same exclusion: the live data's
+   * requirement is established again, and the replacement must be one this
+   * build may open that requires no less (ordinary recovery never lowers the
+   * minimum build; rolling back below it is VERM-250's, never this path's).
+   */
+  private requireReplacementCompatible(replacement: string): void {
+    const live = this.liveMinimum();
+    const c = minimumBuildCompatibility(replacement, this.dataBuild);
+    if (c.kind === 'incompatible') throw this.incompatibleBuild(c.minimum);
+    if (c.kind === 'unknown') {
+      throw new StateRecoveryError('compatibility-unknown', `The replacement's minimum build cannot be established (${c.reason}). Nothing was changed.`);
+    }
+    // A schema before v4 is migrated on reopen and gets the schema-4 baseline.
+    const produced = c.minimum ?? SCHEMA4_BASELINE_MINIMUM_BUILD;
+    if (produced < live) {
+      throw new StateRecoveryError(
+        'would-lower-minimum',
+        `The replacement requires minimum build ${produced}, below this computer's ${live}. Ordinary recovery never lowers it; rolling back is a separate, authorized operation. Nothing was changed.`,
+      );
+    }
   }
 
   private async buildPreview(token: string, original: string, staged: string): Promise<RestorePreview> {
@@ -446,14 +544,24 @@ export class StateRecovery {
       };
       const reports = await Promise.all(participants.map((p) => p.inspect(db, ctx)));
       const blockers = reports.flatMap((r) => r.blockers ?? []);
-      // Data marked for a newer build is never restored by this one (R1).
+      // Data marked for a newer build, or whose required minimum build cannot
+      // be read, is never restored by this one; nor is data that requires
+      // less than this computer's (R1). A schema before v4 is migrated on
+      // reopen and gets the schema-4 baseline.
       try {
-        const minimum = readMinimumBuild(db, facts.schemaVersion);
-        if (minimum !== null && minimum > DATA_BUILD) {
-          blockers.push(`The backup needs a newer version of Vermilian (minimum build ${minimum}; this version is build ${DATA_BUILD})`);
+        const minimum = readMinimumBuild(db, facts.schemaVersion) ?? SCHEMA4_BASELINE_MINIMUM_BUILD;
+        if (minimum > this.dataBuild) {
+          blockers.push(`The backup needs a newer version of Vermilian (minimum build ${minimum}; this version is build ${this.dataBuild})`);
+        } else {
+          try {
+            const live = this.liveMinimum();
+            if (minimum < live) blockers.push(`The backup requires minimum build ${minimum}, below this computer's ${live}; ordinary recovery never lowers it`);
+          } catch (err) {
+            blockers.push((err as Error).message);
+          }
         }
       } catch (err) {
-        blockers.push(`The backup's minimum build cannot be read, so whether this version may restore it cannot be established: ${(err as Error).message}`);
+        blockers.push(`The backup's minimum build cannot be established, so whether this version may restore it is unknown: ${(err as Error).message}`);
       }
       // A check that does not exist is never taken for one that passed.
       const present = new Set(participants.map((p) => p.name));
@@ -579,6 +687,17 @@ export class StateRecovery {
     this.refuseIncompatible();
     const state = this.opts.hooks.liveState();
     if (state !== 'damaged') throw new StateRecoveryError('not-damaged', 'Salvage applies only to a damaged state database');
+    // Salvage builds its result from this database, so its own required
+    // minimum-build record must be readable (R1): an unknown requirement is
+    // never replaced by a guess. A schema before v4 predates the record.
+    const sourceCompat = minimumBuildCompatibility(this.paths.db, this.dataBuild);
+    if (sourceCompat.kind === 'unknown' && (sourceCompat.version === null || sourceCompat.version >= 4)) {
+      throw new StateRecoveryError(
+        'compatibility-unknown',
+        `The damaged database's minimum build cannot be established (${sourceCompat.reason}), so it is not salvaged; it is left in place. Restore a backup, or start a new database.`,
+      );
+    }
+    const salvageMinimum = this.liveMinimum();
     const preservedDir = this.opts.hooks.preserveLive();
     if (!existsSync(join(preservedDir, basename(this.paths.db)))) {
       throw new StateRecoveryError('destination-not-preserved', 'The damaged database was not preserved, so it is left in place');
@@ -666,16 +785,10 @@ export class StateRecovery {
             }
           }
           this.salvageWorkspaces(target, scan, tables, workspaceRows);
-          // The minimum build survives salvage (R1). One that cannot be read
-          // from a v4 or later source is recorded as this build's own, so it
-          // is never lowered below what this build may open.
-          let minimum: number | null;
-          try {
-            minimum = readMinimumBuild(source, sourceSchemaVersion ?? STATE_SCHEMA_VERSION);
-          } catch {
-            minimum = DATA_BUILD;
-          }
-          if (minimum !== null) recordMinimumBuildIn(target, minimum, this.now());
+          // The minimum build survives salvage (R1): the salvaged database
+          // requires what the live data required (liveMinimum, established
+          // before anything was changed), never less.
+          recordMinimumBuildIn(target, salvageMinimum, this.now());
           markedAppliedUnverified = markOwnUnfinished(target, this.opts.installationId, this.now(), 'salvaged from a damaged database; outcome not recorded');
         });
       } finally {
@@ -864,6 +977,7 @@ export class StateRecovery {
       this.refuseIncompatible();
       const state = this.opts.hooks.liveState();
       if (state === 'ready') throw new StateRecoveryError('not-damaged', 'The state database is usable; it is not replaced');
+      const minimum = this.liveMinimum();
       const preservedDir = existsSync(this.paths.db) ? this.opts.hooks.preserveLive() : null;
       if (preservedDir && !existsSync(join(preservedDir, basename(this.paths.db)))) {
         throw new StateRecoveryError('destination-not-preserved', 'The damaged database was not preserved, so it is left in place');
@@ -873,7 +987,11 @@ export class StateRecovery {
         const db = new DatabaseSync(tmp);
         try {
           db.exec('PRAGMA journal_mode = DELETE');
-          inImmediateTransaction(db, () => createSchema(db, this.opts.installationId, this.now(), this.opts.migrations, this.opts.currentVersion));
+          inImmediateTransaction(db, () => {
+            createSchema(db, this.opts.installationId, this.now(), this.opts.migrations, this.opts.currentVersion);
+            // The new database requires what the data it replaces required (R1).
+            recordMinimumBuildIn(db, minimum, this.now());
+          });
         } finally {
           db.close();
         }
@@ -911,6 +1029,13 @@ export class StateRecovery {
   // reported, and nothing is deleted.
   private finish(tmp: string, what: string, kept: string[]): void {
     const keptText = kept.length ? ` Kept: ${kept.join(', ')}.` : '';
+    try {
+      this.requireReplacementCompatible(tmp);
+    } catch (err) {
+      rmSync(tmp, { force: true });
+      this.opts.hooks.reopen();
+      throw err;
+    }
     let replaced = false;
     try {
       this.install(tmp, () => (replaced = true));

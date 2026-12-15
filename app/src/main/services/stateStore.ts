@@ -109,6 +109,8 @@ export interface StateStoreOptions {
   backupFaults?: Partial<Record<PublicationStep, () => void>>;
   migrations?: Readonly<Record<number, StateMigration>>;
   currentVersion?: number;
+  /** This build's DATA_BUILD (tests only; default the shared constant). */
+  dataBuild?: number;
   /**
    * The application write gate (VERM-247). Recovery takes it exclusively
    * before it enters this store's queue: gate first, queue second, never the
@@ -178,6 +180,7 @@ export class StateStore {
       platform: opts.platform,
       migrations: opts.migrations,
       currentVersion: opts.currentVersion,
+      dataBuild: opts.dataBuild,
       hooks: {
         liveState: () => this.liveState(),
         destination: () => this.destination(),
@@ -218,6 +221,7 @@ export class StateStore {
       now: this.now,
       migrations: this.opts.migrations,
       currentVersion: this.opts.currentVersion,
+      dataBuild: this.opts.dataBuild,
       platform: this.opts.platform,
       preMigrationBackup: (db) =>
         publishStateCopySync(db, {

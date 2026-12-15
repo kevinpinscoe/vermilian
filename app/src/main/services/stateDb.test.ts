@@ -15,6 +15,7 @@ import {
   STATE_V1_TABLES,
   STATE_V3_TABLES,
   STATE_V4_TABLES,
+  minimumBuildCompatibility,
   openStateDb,
   readMinimumBuild,
   recordMinimumBuildIn,
@@ -35,6 +36,8 @@ import {
   tamperOperation,
   tempDataDir,
   truncateHalf,
+  unconstrainCompatibility,
+  walOnlyChange,
 } from './stateTestFixtures';
 
 let dir: string;
@@ -293,14 +296,14 @@ describe('migration (v1 to v2, VERM-244; v2 to v3, VERM-245)', () => {
 });
 
 describe('minimum build (VERM-249, ADR-0015 D10, R1)', () => {
-  it('a v3 database migrates to v4 after its pre-migration backup; no minimum is recorded until a migration records one', () => {
+  it('a v3 database migrates to v4 after its pre-migration backup, recording the schema-4 baseline', () => {
     populated(3, 3);
     const calls: number[] = [];
     const r = ready({ preMigrationBackup: (_db, from) => (calls.push(from), '/backups/pre-v4') });
     expect(calls).toEqual([3]);
     expect(pragmaInt(r.db, 'user_version')).toBe(4);
     expect(missingTables(r.db, STATE_V4_TABLES)).toEqual([]);
-    expect(readMinimumBuild(r.db)).toBeNull();
+    expect(readMinimumBuild(r.db)).toBe(1); // SCHEMA4_BASELINE_MINIMUM_BUILD
     expect(r.db.prepare('SELECT count(*) AS n FROM operation').get()).toEqual({ n: 3 });
   });
 
@@ -330,6 +333,110 @@ describe('minimum build (VERM-249, ADR-0015 D10, R1)', () => {
     recordMinimumBuildIn(r.db, DATA_BUILD, new Date('2026-12-15T10:00:00Z'));
     closeAll();
     expect(ready().kind).toBe('ready');
+  });
+});
+
+describe('minimum build before any writable connection (VERM-249 corrections)', () => {
+  const sidecars = (p: string) => ['-wal', '-journal'].filter((x) => existsSync(p + x)).map((x) => `${x}:${sha(p + x)}`);
+  const mainOnlyMinimum = (p: string) => {
+    const copyDir = tempDataDir();
+    try {
+      writeFileSync(join(copyDir, 'main.sqlite'), readFileSync(p));
+      const db = new DatabaseSync(join(copyDir, 'main.sqlite'), { readOnly: true });
+      try {
+        return readMinimumBuild(db);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(copyDir, { recursive: true, force: true });
+    }
+  };
+
+  it('1. a current schema recording a higher minimum build is refused before a writable connection, unchanged', () => {
+    const r = ready();
+    recordMinimumBuildIn(r.db, 7, new Date('2026-12-15T10:00:00Z'));
+    closeAll();
+    const before = { main: sha(paths.db), side: sidecars(paths.db) };
+    expect(minimumBuildCompatibility(paths.db, 6)).toEqual({ kind: 'incompatible', version: STATE_SCHEMA_VERSION, minimum: 7 });
+    const refused = open({ dataBuild: 6 });
+    expect(refused).toMatchObject({ kind: 'unavailable', cause: 'newer-build' });
+    expect((refused as { detail: string }).detail).toMatch(/minimum build 7; this version is build 6/);
+    expect({ main: sha(paths.db), side: sidecars(paths.db) }).toEqual(before);
+    expect(existsSync(`${paths.db}-shm`)).toBe(false); // not even a shared-memory file: never opened
+    expect(existsSync(paths.damaged)).toBe(false);
+  });
+
+  it('2, 3. a higher minimum held only in an uncheckpointed WAL is detected; main file and WAL are left byte-identical', () => {
+    ready();
+    closeAll();
+    walOnlyChange(paths.db, 'UPDATE compatibility SET minimum_build = ?', 9);
+    expect(mainOnlyMinimum(paths.db)).toBe(1); // the change exists only in the WAL
+    const before = { main: sha(paths.db), side: sidecars(paths.db) };
+    expect(before.side).toHaveLength(1);
+    const refused = open({ dataBuild: 8 });
+    expect(refused).toMatchObject({ kind: 'unavailable', cause: 'newer-build' });
+    expect((refused as { detail: string }).detail).toMatch(/minimum build 9; this version is build 8/);
+    expect({ main: sha(paths.db), side: sidecars(paths.db) }).toEqual(before); // no checkpoint, no truncation
+    expect(existsSync(`${paths.db}-shm`)).toBe(false);
+  });
+
+  it('a compatible WAL-only minimum opens normally (the WAL is then the database\'s own business)', () => {
+    ready();
+    closeAll();
+    walOnlyChange(paths.db, 'UPDATE compatibility SET minimum_build = ?', 2);
+    const r = ready({ dataBuild: 2 });
+    expect(readMinimumBuild(r.db)).toBe(2);
+  });
+
+  const unknown: Record<string, string> = {
+    'the required row is missing': 'DELETE FROM compatibility',
+    'zero': 'UPDATE compatibility SET minimum_build = 0',
+    'a fraction': 'UPDATE compatibility SET minimum_build = 1.5',
+    'text': "UPDATE compatibility SET minimum_build = 'two'",
+    'null': 'UPDATE compatibility SET minimum_build = NULL',
+    'the table is unreadable (gone)': 'DROP TABLE compatibility',
+  };
+  for (const [name, sql] of Object.entries(unknown)) {
+    it(`4, 5. a v4 minimum-build record that is ${name} fails closed: preserved, never opened for writing, unchanged`, () => {
+      ready();
+      closeAll();
+      unconstrainCompatibility(paths.db);
+      const db = new DatabaseSync(paths.db);
+      db.exec(sql);
+      db.close();
+      const compat = minimumBuildCompatibility(paths.db);
+      if (compat.kind !== 'unknown') return expect.fail(`the fixture did not make the record unknown: ${JSON.stringify(compat)}`);
+      const before = { main: sha(paths.db), side: sidecars(paths.db) };
+      const refused = open();
+      expect(refused).toMatchObject({ kind: 'damaged', cause: 'minimum-build-unknown' });
+      expect({ main: sha(paths.db), side: sidecars(paths.db) }).toEqual(before);
+      expect(existsSync(`${paths.db}-shm`)).toBe(false);
+      const kept = (refused as { preservedDir: string }).preservedDir;
+      expect(sha(join(kept, STATE_DB_FILENAME))).toBe(before.main); // evidence preserved
+    });
+  }
+
+  it('8. legitimately older schemas, which predate the record, stay compatible and migrate', () => {
+    for (const version of [1, 2, 3]) {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      populated(1, version);
+      expect(minimumBuildCompatibility(paths.db)).toEqual({ kind: 'compatible', version, minimum: null });
+      const r = ready({ preMigrationBackup: () => '/backups/pre' });
+      expect(readMinimumBuild(r.db)).toBe(1);
+      closeAll();
+    }
+  });
+
+  it('damage the minimum-build check meets is still reported as damage, with its evidence preserved', () => {
+    ready();
+    closeAll();
+    damageHeader(paths.db);
+    const r = open();
+    expect(r.kind).toBe('damaged');
+    expect((r as { cause: string }).cause).not.toBe('minimum-build-unknown');
+    expect(existsSync((r as { preservedDir: string }).preservedDir)).toBe(true);
   });
 });
 

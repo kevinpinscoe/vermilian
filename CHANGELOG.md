@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   harness, `pnpm test:older-builds`, launches the released v1.9.0 and v1.8.2 builds in Xvfb
   against an isolated migrated data folder. It shows they refuse configuration and Runway writes
   and leave all three files byte-identical. Their tracker writes are not stopped, as documented.
+  The minimum is checked before any read-write connection, from a private copy that includes an
+  uncheckpointed WAL, so an incompatible database and its side files are never changed. An unknown
+  minimum fails closed: a schema-4 database whose record is missing, invalid or unreadable is
+  preserved and not opened for writing, and Restore, Salvage and Start new refuse to replace it.
+  They never lower the computer's minimum, and check it again at the point of replacement. The
+  harness also compares the WAL, rollback journal, backup directories, file identity and both
+  databases' logical contents, and runs each older build against an uncheckpointed state WAL.
 - **Application write gate and workspace lock checks** (VERM-247, ADR-0015 D6, ADR-0014 §5). Every
   local write (Runway rows, sections and notes, the snapshot import, Markdown Apply, workspace
   settings, board settings, dismissals and the machine-local workspace store) goes through one

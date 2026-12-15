@@ -16,7 +16,7 @@
 // after start-up, missing locks, and checks a restore needs that do not exist.
 
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,19 +33,38 @@ vi.mock('./stateFiles', async (importOriginal) => {
   };
 });
 
+// Runs while recovery keeps the destination: after the confirmation is
+// revalidated, before the replacement (VERM-249 test 9).
+const preserve = vi.hoisted(() => ({ before: null as (() => void) | null }));
+vi.mock('./stateDb', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./stateDb')>();
+  return {
+    ...actual,
+    preserveOnce: (...args: Parameters<typeof actual.preserveOnce>) => {
+      preserve.before?.();
+      return actual.preserveOnce(...args);
+    },
+  };
+});
+
 import { listPublishedBackups } from './stateBackup';
-import { STATE_DAMAGED_DIRNAME, STATE_INITIALIZED_FILENAME, readOperation, statePaths } from './stateDb';
+import { STATE_DAMAGED_DIRNAME, STATE_INITIALIZED_FILENAME, readMinimumBuild, readOperation, recordMinimumBuildIn, statePaths } from './stateDb';
+import { inImmediateTransaction } from './sqliteStore';
+import { ApplicationWriteGate } from './applicationWriteGate';
+import { machineLocalStorageState } from '../../shared/storageActivation';
 import { type RestoreParticipant } from './stateRecovery';
 import { StateStore } from './stateStore';
-import { damageHeader, seedOperation, tamperOperation, tempDataDir } from './stateTestFixtures';
+import { damageHeader, seedOperation, tamperOperation, tempDataDir, unconstrainCompatibility } from './stateTestFixtures';
 
 const dirs: string[] = [];
 const stores: StateStore[] = [];
 beforeEach(() => {
   sync.onDirectory = null;
+  preserve.before = null;
 });
 afterEach(() => {
   sync.onDirectory = null;
+  preserve.before = null;
   for (const s of stores.splice(0)) s.close();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
@@ -375,4 +394,134 @@ describe('checks a restore needs', () => {
     expect(p.blockers.join()).toMatch(/no restore check covers yet \(workspace_config\)/);
     await expect(s.recovery.apply(p.token, confirm)).rejects.toMatchObject({ code: 'blocked' });
   });
+});
+
+describe('minimum-build compatibility through recovery (VERM-249 corrections)', () => {
+  const at = new Date('2026-12-15T10:00:00Z');
+  /** This computer's workspace-storage.json as a migration (VERM-252) leaves it, recording `minimum`. */
+  const machineLocal = (dataDir: string, minimum: unknown) =>
+    writeFileSync(join(dataDir, 'workspace-storage.json'), JSON.stringify({ ...machineLocalStorageState('op-1', at.toISOString()), minimum_build: minimum }));
+  const raise = (s: StateStore, n: number) => inImmediateTransaction(journal(s), () => recordMinimumBuildIn(journal(s), n, at));
+  const everyRecovery = async (s: StateStore, path: string) => {
+    const outcomes: Record<string, unknown> = {};
+    const p = await s.recovery.preview(path).catch((e) => e);
+    if (p instanceof Error) outcomes.restore = (p as { code?: string }).code;
+    else {
+      outcomes.restoreBlockers = p.blockers;
+      outcomes.restore = await s.recovery.apply(p.token, { sha256: p.backup.sha256, workspaceIds: p.workspaces.map((w: { id: string }) => w.id) }).then(() => 'replaced', (e) => e.code);
+    }
+    outcomes.salvage = await s.recovery.salvage({ confirmed: true }).then(() => 'replaced', (e) => e.code);
+    outcomes.startNew = await s.recovery.startNew({ acceptLossOfUnresolvedRecords: true }).then(() => 'replaced', (e) => e.code);
+    return outcomes;
+  };
+
+  it('6. a live v4 database whose required record is unknown: Restore, Salvage and Start new all refuse; nothing replaced, evidence kept', async () => {
+    const dataDir = newDir();
+    const { s, backup } = await withBackup(dataDir);
+    s.close();
+    unconstrainCompatibility(statePaths(dataDir).db);
+    const db = new DatabaseSync(statePaths(dataDir).db);
+    db.exec('DELETE FROM compatibility');
+    db.close();
+    const before = sha(statePaths(dataDir).db);
+    s.open();
+    expect(s.status()).toMatchObject({ state: 'damaged', cause: 'minimum-build-unknown' });
+    const outcomes = await everyRecovery(s, backup.path);
+    // The preview reports it; applying refuses before anything is kept or replaced.
+    expect((outcomes.restoreBlockers as string[]).join(' ')).toMatch(/minimum build cannot be established/);
+    expect(outcomes.restore).toBe('compatibility-unknown');
+    expect(outcomes.salvage).toBe('compatibility-unknown');
+    expect(outcomes.startNew).toBe('compatibility-unknown');
+    expect(sha(statePaths(dataDir).db)).toBe(before);
+    const kept = (s.status() as { preservedDir: string }).preservedDir;
+    expect(existsSync(join(kept, 'vermilian-state.sqlite'))).toBe(true);
+  });
+
+  it('6. a machine-local computer whose recorded minimum is missing or invalid: no recovery replaces its data', async () => {
+    for (const minimum of [undefined, 0, 'x']) {
+      const dataDir = newDir();
+      const { s, backup } = await withBackup(dataDir);
+      s.close();
+      tamperOperation(statePaths(dataDir).db, 'open-op');
+      machineLocal(dataDir, minimum);
+      const before = sha(statePaths(dataDir).db);
+      s.open();
+      const outcomes = await everyRecovery(s, backup.path);
+      expect(outcomes, `minimum_build ${String(minimum)}`).toMatchObject({ restore: 'compatibility-unknown', salvage: 'compatibility-unknown', startNew: 'compatibility-unknown' });
+      expect(sha(statePaths(dataDir).db)).toBe(before);
+    }
+  });
+
+  it('6. a computer recorded for a newer build: every recovery refuses as incompatible', async () => {
+    const dataDir = newDir();
+    const { s, backup } = await withBackup(dataDir);
+    s.close();
+    tamperOperation(statePaths(dataDir).db, 'open-op');
+    machineLocal(dataDir, 5);
+    const before = sha(statePaths(dataDir).db);
+    s.open();
+    expect(await everyRecovery(s, backup.path)).toMatchObject({ restore: 'incompatible', salvage: 'incompatible', startNew: 'incompatible' });
+    expect(sha(statePaths(dataDir).db)).toBe(before);
+  });
+
+  it('6. a backup whose required record is unknown, or that requires less than this computer, is never restored', async () => {
+    const dataDir = newDir();
+    const s = store(dataDir, { dataBuild: 3 });
+    const low = await s.backupNow('daily'); // baseline minimum 1
+    raise(s, 3);
+    machineLocal(dataDir, 3);
+    const lowered = await previewed(s, low.path);
+    expect(lowered.p.blockers.join(' ')).toMatch(/requires minimum build 1, below this computer's 3/);
+    await expect(s.recovery.apply(lowered.p.token, lowered.confirm)).rejects.toMatchObject({ code: 'blocked' });
+    expect(readMinimumBuild(journal(s))).toBe(3);
+  });
+
+  it('7. salvage keeps a valid recorded minimum build above the baseline', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir, { dataBuild: 3 });
+    raise(s, 3);
+    s.close();
+    tamperOperation(statePaths(dataDir).db, 'open-op');
+    s.open();
+    await s.recovery.salvage({ confirmed: true });
+    expect(readMinimumBuild(journal(s))).toBe(3);
+  });
+
+  it('Start new keeps the computer\'s recorded minimum build; it never falls back to the baseline', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir, { dataBuild: 3 });
+    s.close();
+    damageHeader(statePaths(dataDir).db); // not even the schema version is readable
+    machineLocal(dataDir, 3);
+    s.open();
+    await s.recovery.startNew({ acceptLossOfUnresolvedRecords: true });
+    expect(readMinimumBuild(journal(s))).toBe(3);
+  });
+
+  for (const which of ['restore', 'salvage'] as const) {
+    it(`9. compatibility is established again at replacement, under the write gate: a raise after the ${which} began stops it`, async () => {
+      const dataDir = newDir();
+      let ref: StateStore | null = null;
+      const gate = new ApplicationWriteGate(() => ref as StateStore);
+      const { s, backup } = await withBackup(dataDir, { dataBuild: 3, writeGate: gate });
+      ref = s;
+      s.close();
+      tamperOperation(statePaths(dataDir).db, 'open-op');
+      s.open();
+      const live = sha(statePaths(dataDir).db);
+      const { p, confirm } = await previewed(s, backup.path);
+      expect(p.blockers).toEqual([]);
+      let underGate: boolean | null = null;
+      preserve.before = () => {
+        if (underGate !== null) return;
+        underGate = gate.inside();
+        machineLocal(dataDir, 3); // this computer now requires build 3; the replacement records 1
+      };
+      const run = which === 'restore' ? s.recovery.apply(p.token, confirm) : s.recovery.salvage({ confirmed: true });
+      await expect(run).rejects.toMatchObject({ code: 'would-lower-minimum' });
+      expect(underGate).toBe(true);
+      expect(sha(statePaths(dataDir).db)).toBe(live);
+      expect(readdirSync(dataDir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    });
+  }
 });
