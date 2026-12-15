@@ -8,6 +8,7 @@ import {
 } from './issueLink';
 import {
   LINKS_NOT_READ,
+  blockerDisplayOf,
   blockerStateOf,
   describeBlockerReport,
   describeOrderConflict,
@@ -123,7 +124,7 @@ describe('blockerStateOf: Blocked wins over unknown (Kevin, VERM-97)', () => {
     expect(r.state).toBe('blocked');
     expect(r.blockers.map((b) => b.key)).toEqual(['SYNC-3']);
     expect(r.unknownPrerequisites.map((p) => p.key)).toEqual(['SYNC-5']);
-    expect(describeBlockerReport(r)).toBe('Blocked by SYNC-3 (external). Status unknown for SYNC-5 (external).');
+    expect(describeBlockerReport(r)).toBe('Waiting on SYNC-3 (external). Status unknown for SYNC-5 (external).');
   });
 });
 
@@ -189,6 +190,46 @@ describe('regression: the no-link status wording reads the same for both tracker
   });
 });
 
+describe('regression: an open prerequisite never reads as the ticket\'s own blocked status (VERM-267)', () => {
+  const links = [link('SYNC-3', false)];
+
+  it('In Progress with an open prerequisite is Waiting on it', () => {
+    const r = blockerStateOf(issue('READ-14', { status: 'In Progress', links }), yt());
+    expect(r.state).toBe('blocked'); // the VERM-97 rule is unchanged
+    expect(r.ownStatus).toBe('In Progress');
+    expect(blockerDisplayOf(r)).toBe('waiting');
+    expect(describeBlockerReport(r)).toBe('Waiting on SYNC-3 (external).');
+  });
+
+  it('BLOCKED with an open prerequisite is Blocked by it', () => {
+    const r = blockerStateOf(issue('READ-14', { status: 'BLOCKED', links }), yt());
+    expect(r.ownStatus).toBe('BLOCKED');
+    expect(blockerDisplayOf(r)).toBe('blocked');
+    expect(describeBlockerReport(r)).toBe('Blocked by SYNC-3 (external).');
+  });
+
+  it('moving from BLOCKED to In Progress changes what is shown, with the prerequisite still open', () => {
+    const before = blockerStateOf(issue('READ-14', { status: 'BLOCKED', links }), yt());
+    const after = blockerStateOf(issue('READ-14', { status: 'In Progress', links }), yt());
+    expect(blockerDisplayOf(after)).not.toBe(blockerDisplayOf(before));
+    expect(describeBlockerReport(after)).not.toBe(describeBlockerReport(before));
+  });
+
+  it('a Jira status mapped to blocked is Blocked; any other is Waiting', () => {
+    const jira: BlockerContext = { prerequisiteTypes: JIRA_DEFAULT_PREREQUISITE_LINK_TYPES, runway: [] };
+    const blocks = [link('OPS-2', false, { type: 'Blocks' })];
+    expect(blockerDisplayOf(blockerStateOf(issue('OPS-956', { status: 'Impeded', statusRole: 'blocked', links: blocks }), jira))).toBe('blocked');
+    expect(blockerDisplayOf(blockerStateOf(issue('OPS-956', { status: 'Doing', statusRole: 'inProgress', links: blocks }), jira))).toBe('waiting');
+  });
+
+  it('the other states show as they are', () => {
+    expect(blockerDisplayOf(blockerStateOf(issue('READ-14', { status: 'BLOCKED' }), yt()))).toBe('blocked');
+    expect(blockerDisplayOf(blockerStateOf(issue('READ-14'), yt()))).toBe('ready');
+    expect(blockerDisplayOf(blockerStateOf(issue('READ-14', { links: undefined }), yt()))).toBe('unknown');
+    expect(blockerDisplayOf(blockerStateOf(issue('READ-14', { resolved: 1 }), yt()))).toBe('done');
+  });
+});
+
 describe('blockerStateOf: external prerequisites', () => {
   it('a prerequisite not on this Runway is external, with the status supplied with the link', () => {
     const read14 = issue('READ-14', { links: [link('PLAT-40', false, { status: 'In Progress' })] });
@@ -208,7 +249,7 @@ describe('blockerStateOf: external prerequisites', () => {
     const read14 = issue('READ-14', { links: [link('SYNC-3', false, { status: 'stale name' })] });
     const r = blockerStateOf(read14, yt([place(2, sync3), place(3, read14)]));
     expect(r.blockers).toEqual([{ key: 'SYNC-3', summary: 'SYNC-3 summary', runwayNumber: 2, status: 'In Progress' }]);
-    expect(describeBlockerReport(r)).toBe('Blocked by SYNC-3 (#2 here).');
+    expect(describeBlockerReport(r)).toBe('Waiting on SYNC-3 (#2 here).');
   });
 
   it('a Runway row that could not be read is still matched by its ID, keeping the link\'s status', () => {

@@ -1,5 +1,5 @@
 // The All tasks blocker badge (VERM-98): beside a ticket's Runway #, in the
-// list and on Kanban cards, shown only when the ticket is Blocked or Unknown.
+// list and on Kanban cards, shown only when the ticket is Waiting, Blocked or Unknown.
 // The full reason shows on hover and on keyboard focus (the badge is
 // focusable, and the reason is also its accessible description). It never
 // opens the row: its clicks and keys stay with it.
@@ -25,12 +25,12 @@ export function RunwayBlockerBadge({ workspaceId, tracker, issue }: RunwayBlocke
   if (!badge) return null;
   return (
     <span
-      className={`${styles.badge} ${badge.label === 'Blocked' ? styles.blocked : styles.unknown}`}
+      className={`${styles.badge} ${styles[badge.display]}`}
       tabIndex={0}
       aria-label={badge.label}
       aria-describedby={reasonId}
       data-testid="blocker-badge"
-      data-blocker-state={badge.label === 'Blocked' ? 'blocked' : 'unknown'}
+      data-blocker-state={badge.display}
       data-issue-id={issue.idReadable}
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}

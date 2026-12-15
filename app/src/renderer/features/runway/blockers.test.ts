@@ -76,14 +76,14 @@ describe('runwayBlockers: the worked example', () => {
   const rows = buildRunwayRows(ITEMS, reads());
   const reports = runwayBlockers(rows, YT);
 
-  it('READ-14 is Blocked by SYNC-3, #2 here; the rest are Ready', () => {
+  it('READ-14 is waiting on SYNC-3, #2 here; the rest are Ready', () => {
     expect(reports.get('yt:2-14')?.state).toBe('blocked');
     expect(reports.get('yt:2-14')?.blockers).toEqual([{ key: 'SYNC-3', summary: 'SYNC-3', runwayNumber: 2, status: 'In Progress' }]);
     expect(reports.get('yt:2-12')?.state).toBe('ready');
     expect(reports.get('yt:2-20')?.state).toBe('ready');
   });
 
-  it('SYNC-7 is Blocked by PLAT-40, external, In Progress', () => {
+  it('SYNC-7 is waiting on PLAT-40, external, In Progress', () => {
     expect(reports.get('yt:2-107')?.blockers).toEqual([{ key: 'PLAT-40', summary: 'PLAT-40', runwayNumber: null, status: 'In Progress' }]);
   });
 
@@ -108,11 +108,15 @@ describe('runwayBlockers: the worked example', () => {
 describe('blockerBadge (All tasks)', () => {
   const rows = buildRunwayRows(ITEMS, reads());
 
-  it('only Blocked and Unknown get a badge, with the full reason', () => {
+  it('only Waiting, Blocked and Unknown get a badge, with the full reason', () => {
     expect(blockerBadge(issueBlockers(issue('READ-14', { links: [dependsOn('SYNC-3', false)] }), rows, YT)))
-      .toEqual({ label: 'Blocked', reason: 'Blocked by SYNC-3 (#2 here).' });
+      .toEqual({ display: 'waiting', label: 'Waiting', reason: 'Waiting on SYNC-3 (#2 here).' });
+    const blocked = issue('READ-14', { links: [dependsOn('SYNC-3', false)] });
+    blocked.fields.status = 'BLOCKED';
+    expect(blockerBadge(issueBlockers(blocked, rows, YT)))
+      .toEqual({ display: 'blocked', label: 'Blocked', reason: 'Blocked by SYNC-3 (#2 here).' });
     expect(blockerBadge(issueBlockers({ ...issue('READ-9'), links: undefined }, rows, YT)))
-      .toEqual({ label: 'Unknown', reason: 'Unknown: Links were not read' });
+      .toEqual({ display: 'unknown', label: 'Unknown', reason: 'Unknown: Links were not read' });
     expect(blockerBadge(issueBlockers(issue('READ-12'), rows, YT))).toBeNull();
     expect(blockerBadge(issueBlockers(issue('READ-1', { resolved: 3, links: [dependsOn('SYNC-3', false)] }), rows, YT))).toBeNull();
     expect(blockerBadge(null)).toBeNull();

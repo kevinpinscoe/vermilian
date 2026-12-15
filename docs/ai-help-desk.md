@@ -50,7 +50,7 @@ relative to `app/src/` unless they start with `app/` or `docs/`, and `tid` means
 | Move, renumber, drag or remove a Runway ticket | Both | [Reorder a Runway](#reorder-a-runway) |
 | Section headings and notes on a Runway | Both | [Sections and notes](#sections-and-notes) |
 | Sort All tasks by Runway #, priority or ticket ID | Both | [Sort All tasks](#sort-all-tasks) |
-| Blocked, Ready, Unknown, Add to Runway, Order conflict, Move prerequisite above | Both | [Blockers and order conflicts](#blockers-and-order-conflicts) |
+| Blocked, Waiting, Ready, Unknown, Add to Runway, Order conflict, Move prerequisite above | Both | [Blockers and order conflicts](#blockers-and-order-conflicts) |
 | Which link types count as prerequisites | Both | [Choose prerequisite link types](#choose-prerequisite-link-types) |
 | Runway # on a Desk card, Now / Next / Then on a Runway row | Both | [Runway # and Desk slot](#runway--and-desk-slot) |
 | Import a schedule or plan from Markdown | Both | [Import a schedule from Markdown](#import-a-schedule-from-markdown) |
@@ -518,18 +518,24 @@ or a tracker field.
 
 ### Blockers and order conflicts
 
-In the Runway view each ticket shows **Ready**, **Blocked**, **Unknown** or **Done**, recomputed on
-every read; **Refresh** re-reads the tickets. Nothing is ever reordered automatically.
+In the Runway view each ticket shows its own tracker status, then **Ready**, **Waiting**,
+**Blocked**, **Unknown** or **Done**, recomputed on every read; **Refresh** re-reads the tickets.
+Nothing is ever reordered automatically.
 
-- *Blocked by SYNC-3 (#2 here).* — the prerequisite is on this Runway.
-- *Blocked by PLAT-40 (external, In Progress)* — the prerequisite is not on this Runway. Click
-  **Add PLAT-40 to Runway** to put it immediately above the blocked ticket.
+**Waiting** means a prerequisite is still open, whatever the ticket's own status is, so a ticket can be
+In Progress and Waiting. It clears when the prerequisite is resolved or the link is removed, then
+**Refresh**. **Blocked** means the ticket's own status is blocked.
+
+- *Waiting on SYNC-3 (#2 here).* — the prerequisite is on this Runway. It reads *Blocked by …* when
+  the ticket's own status is blocked too.
+- *Waiting on PLAT-40 (external, In Progress)* — the prerequisite is not on this Runway. Click
+  **Add PLAT-40 to Runway** to put it immediately above the waiting ticket.
 - *Order conflict — SYNC-3 is #5, after this (#2)* — a prerequisite sits after its dependent. Click
   **Move prerequisite above** to move it immediately above. *Possible order conflict …* means one of
   the two is not known to be open.
 
-**All tasks** shows a badge beside the Runway # only for **Blocked** or **Unknown**, with the reason
-on hover.
+**All tasks** shows a badge beside the Runway # only for **Waiting**, **Blocked** or
+**Unknown**, with the reason on hover.
 
 ### Choose prerequisite link types
 
