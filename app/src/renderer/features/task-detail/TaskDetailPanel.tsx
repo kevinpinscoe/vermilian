@@ -25,6 +25,7 @@ import { useProjectFieldValues } from '../project-fields/useProjectFieldValues';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useTimerStore, fmtMs, getTotalWorkMs } from '../../stores/timer';
 import { useQueryClient } from '@tanstack/react-query';
+import { contextUnchanged, currentTrackerContext } from '../tracker-context/trackerCacheIsolation';
 import styles from './TaskDetailPanel.module.css';
 
 // Fields with a detailOrder, sorted by it — derived from FIELD_DEFS rather than
@@ -593,6 +594,7 @@ export function TaskDetailPanel({
       return Promise.resolve();
       function apply() {
         const snapshot = queryClient.getQueryData<IssueDetail>(detailKey);
+        const context = currentTrackerContext(queryClient);
         if (snapshot) {
           const optimistic: IssueDetail = field === 'summary'
             ? { ...snapshot, summary: (value as string) ?? '' }
@@ -601,7 +603,8 @@ export function TaskDetailPanel({
         }
         patchMutation.mutate({ field, value }, {
           onError: () => {
-            if (snapshot) queryClient.setQueryData(detailKey, snapshot);
+            // Never restored under another tracker context (VERM-248).
+            if (snapshot && contextUnchanged(queryClient, context)) queryClient.setQueryData(detailKey, snapshot);
           },
         });
       }

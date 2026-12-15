@@ -130,3 +130,47 @@ describe('Jira provider cache: an obsolete acquisition never rebuilds its old co
     });
   }
 });
+
+describe('Jira provider cache: credential identity in the key (VERM-248, ADR-0015 D14)', () => {
+  // ipc.ts keys a provider by [connection, credential fingerprint], resolving
+  // the credential before every acquire.
+  const keyOf = (fp: string) => JSON.stringify(['conn', fp]);
+
+  it('a token replaced behind the same reference is a different key: the old provider is never used again', async () => {
+    const cache = createJiraProviderCache<string>();
+    const observe = vi.fn();
+    await cache.acquire('ws', keyOf('fp-old'), async () => ({ provider: 'old', credential: 'fp-old' }), observe);
+    const build = vi.fn(async () => ({ provider: 'new', credential: 'fp-new' }));
+    await expect(cache.acquire('ws', keyOf('fp-new'), build, observe)).resolves.toBe('new');
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(observe.mock.calls.map((c) => c[0])).toEqual(['fp-old', 'fp-new']);
+  });
+
+  it('drop removes the provider, and a build in flight when it happened is superseded, never cached', async () => {
+    const cache = createJiraProviderCache<string>();
+    const observe = vi.fn();
+    await cache.acquire('ws', 'k', async () => ({ provider: 'p1', credential: 'fp' }), observe);
+    cache.drop('ws');
+    const build = vi.fn(async () => ({ provider: 'p2', credential: 'fp' }));
+    await expect(cache.acquire('ws', 'k', build, observe)).resolves.toBe('p2');
+    expect(build).toHaveBeenCalledTimes(1);
+
+    const slow = deferred();
+    const waiting = cache.acquire('ws', 'k2', () => slow.promise, observe);
+    cache.drop('ws');
+    slow.resolve({ provider: 'late', credential: 'fp2' });
+    await expect(waiting).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+    expect(observe.mock.calls.map((c) => c[0])).not.toContain('fp2');
+  });
+
+  it('drop affects only its own workspace', async () => {
+    const cache = createJiraProviderCache<string>();
+    const observe = vi.fn();
+    await cache.acquire('a', 'k', async () => ({ provider: 'pa', credential: 'fa' }), observe);
+    await cache.acquire('b', 'k', async () => ({ provider: 'pb', credential: 'fb' }), observe);
+    cache.drop('a');
+    const build = vi.fn(async () => ({ provider: 'x', credential: 'fx' }));
+    await expect(cache.acquire('b', 'k', build, observe)).resolves.toBe('pb');
+    expect(build).not.toHaveBeenCalled();
+  });
+});

@@ -7,9 +7,10 @@
 
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { needsJiraReconnect } from '../../../shared/jiraConnection';
+import { contextUnchanged, currentTrackerContext } from '../tracker-context/trackerCacheIsolation';
 
 export interface RefreshOutcome {
-  /** Why the read failed; null when it succeeded, or was cancelled by a newer read. */
+  /** Why the read failed; null when it succeeded, was cancelled by a newer read, or the tracker context moved. */
   error: string | null;
   /** The failed result was replaced by the last good one, so no view shows the failure itself. */
   restored: boolean;
@@ -29,7 +30,12 @@ function messageOf(e: unknown): string {
 /** Re-reads one query past its cache, keeping what was loaded if the read fails. */
 export async function refreshKeepingData(queryClient: QueryClient, queryKey: QueryKey): Promise<RefreshOutcome> {
   const before = queryClient.getQueryState(queryKey);
+  const context = currentTrackerContext(queryClient);
   await queryClient.refetchQueries({ queryKey, exact: true });
+  // The tracker context moved while reading (VERM-248): the caches were reset,
+  // and neither this read's failure nor the data from before belongs to the
+  // new context, so nothing is reported or put back.
+  if (!contextUnchanged(queryClient, context)) return { error: null, restored: false };
   const after = queryClient.getQueryState(queryKey);
   if (after?.status === 'error') return { error: messageOf(after.error), restored: false };
 

@@ -76,3 +76,19 @@ it('keys the two All tasks lists under the project board prefix, with the tracke
   expect(projectIssuesQueryKey('TEST', false, '1.0')).not.toEqual(projectIssuesQueryKey('TEST', false, '0.0'));
   expect(projectIssuesQueryKey('TEST', true, '1.0').slice(0, 3)).toEqual(['youtrack', 'issues', 'TEST']);
 });
+
+describe('refreshKeepingData across a tracker context change (VERM-248)', () => {
+  it('neither reports the failure nor puts back data read under the old context', async () => {
+    const { adoptTrackerContext } = await import('../tracker-context/trackerCacheIsolation');
+    const { TRACKER_CONTEXT_QUERY_KEY } = await import('../tracker-context/trackerContext');
+    const box: { qc?: QueryClient } = {};
+    const { qc } = await loaded({ ok: true, n: 1 }, async () => {
+      await adoptTrackerContext(box.qc as QueryClient, '1.1'); // the context moves while the read runs
+      return { ok: false, message: 'From the old connection.' };
+    });
+    box.qc = qc;
+    qc.setQueryData(TRACKER_CONTEXT_QUERY_KEY, '1.0');
+    expect(await refreshKeepingData(qc, KEY)).toEqual({ error: null, restored: false });
+    expect(qc.getQueryData(KEY)).not.toEqual({ ok: true, n: 1 });
+  });
+});

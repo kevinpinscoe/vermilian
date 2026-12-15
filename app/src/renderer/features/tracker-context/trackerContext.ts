@@ -10,6 +10,7 @@
 
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { trackerFailureOf } from '../../../shared/ticketAvailability';
+import { adoptTrackerContext } from './trackerCacheIsolation';
 
 export const TRACKER_CONTEXT_QUERY_KEY = ['tracker-context'] as const;
 
@@ -23,10 +24,14 @@ export function useTrackerContext(): string | null {
   return q.data ?? null;
 }
 
-/** Follows main's context changes; called once, by Providers. */
+/**
+ * Follows main's context changes; called once, by Providers. Every other
+ * tracker-data cache is reset before a new id is adopted (VERM-248,
+ * trackerCacheIsolation.ts).
+ */
 export function followTrackerContext(queryClient: QueryClient): void {
   window.vermilian.onTrackerContextChanged((id) => {
-    queryClient.setQueryData(TRACKER_CONTEXT_QUERY_KEY, id);
+    void adoptTrackerContext(queryClient, id);
   });
 }
 

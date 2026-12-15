@@ -1944,29 +1944,42 @@ export function registerIpc(): void {
     }
     if (doc.backend.kind !== 'jira') return fail(`"${doc.name}" is not a Jira workspace.`);
     const { siteUrl, email, cloudId, credentialRef } = doc.backend;
-    const key = JSON.stringify([siteUrl, email, cloudId, credentialRef, doc.jiraProjects ?? {}]);
-    // The context material is the key plus a fingerprint of the token the
-    // provider was built with (a hash, kept in this process only), so a
-    // provider rebuilt with a different credential moves the context on and
-    // what was read under the old one is discarded (VERM-204).
-    const observe = (credential: string) => trackerContext.observe(`jira:${workspaceId}`, [key, credential]);
+    const connection = JSON.stringify([siteUrl, email, cloudId, credentialRef, doc.jiraProjects ?? {}]);
+    // The credential is resolved before every acquire, as YouTrack's is
+    // (VERM-248, ADR-0015 D14): a token replaced behind the same reference,
+    // in Settings or outside Vermilian (a rewritten file, a changed command
+    // output, a rotated vault item), is seen on the next read. Only the token
+    // probe is cached with the provider.
+    const r = await resolveWorkspaceCredential({ workspaceId, credentialRef }, await readConfig(), credentialSourceIO);
+    let token: string;
+    if (r.ok) {
+      token = r.value;
+    } else if (IS_E2E && e2eFakeJiraTokenAllowed(r)) {
+      // e2e: resolution runs as on a real host, and a configured source
+      // that fails stops it. Only a reference with nothing configured gets
+      // the fake's token, or its rejected one to simulate a revoked token
+      // (VERMILIAN_E2E_JIRA_401, VERM-40).
+      token = process.env.VERMILIAN_E2E_JIRA_401 === '1' ? FAKE_JIRA_BAD_TOKEN : 'e2e-jira-token';
+    } else {
+      // Nothing read under the credential that used to resolve stays in use
+      // or on screen: its provider is dropped and the context moves on.
+      jiraProviders.drop(workspaceId);
+      trackerContext.observe(`jira:${workspaceId}`, [connection, 'unavailable', r.message]);
+      return classifyJiraFailure({ message: r.message, reason: 'credential' }, r.message, credentialRef);
+    }
+    // The fingerprint is a hash kept in this process only; the key and the
+    // context material carry it, never the token, and neither crosses IPC.
+    const credential = credentialMaterial(token);
+    const key = JSON.stringify([connection, credential]);
+    // The context material is the connection and the fingerprint the provider
+    // was built with, so a provider rebuilt with a different credential moves
+    // the context on and what was read under the old one is discarded
+    // (VERM-204).
+    const observe = (built: string) => trackerContext.observe(`jira:${workspaceId}`, [connection, built]);
 
     const build = async () => {
-      const r = await resolveWorkspaceCredential({ workspaceId, credentialRef }, await readConfig(), credentialSourceIO);
-      let token: string;
-      if (r.ok) {
-        token = r.value;
-      } else if (IS_E2E && e2eFakeJiraTokenAllowed(r)) {
-        // e2e: resolution runs as on a real host, and a configured source
-        // that fails stops it. Only a reference with nothing configured gets
-        // the fake's token, or its rejected one to simulate a revoked token
-        // (VERMILIAN_E2E_JIRA_401, VERM-40).
-        token = process.env.VERMILIAN_E2E_JIRA_401 === '1' ? FAKE_JIRA_BAD_TOKEN : 'e2e-jira-token';
-      } else {
-        throw { message: r.message, reason: 'credential' };
-      }
       const base = await jira.jiraApiBase({ siteUrl, email, cloudId }, token);
-      return { provider: createJiraProvider(jira, { base, email, token }, doc.jiraProjects ?? {}), credential: credentialMaterial(token) };
+      return { provider: createJiraProvider(jira, { base, email, token }, doc.jiraProjects ?? {}), credential };
     };
     try {
       // Race-safe (services/jiraProviderCache.ts): a build overtaken by a

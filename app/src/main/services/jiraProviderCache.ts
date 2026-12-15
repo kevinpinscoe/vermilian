@@ -15,6 +15,12 @@
 // different connection, it ends as SUPERSEDED, so it cannot restore its old
 // connection settings or replace the current provider.
 // A request failure drops the provider only if it is still the cached one.
+//
+// The key includes a fingerprint of the credential, resolved before every
+// acquire (VERM-248, ADR-0015 D14): a token replaced behind the same reference,
+// inside Vermilian or outside it, is a different key, so the old provider is
+// never used again and the new one moves the tracker context on. A credential
+// that no longer resolves drops the workspace's provider (drop).
 // No Electron import, so the rules run under vitest.
 
 import { SUPERSEDED } from './trackerContext';
@@ -42,6 +48,8 @@ export interface JiraProviderCache<P> {
   acquire(id: string, key: string, build: () => Promise<BuiltProvider<P>>, observe: (credential: string) => void): Promise<P>;
   /** Drops `id`'s provider after a failed request, only if it is still `provider`. */
   dropIfCurrent(id: string, provider: P): void;
+  /** Drops `id`'s provider, and makes any build in flight for it obsolete (its credential no longer resolves). */
+  drop(id: string): void;
   /** A credential changed: every provider, and every build in flight, is obsolete. */
   clear(): void;
 }
@@ -76,6 +84,9 @@ export function createJiraProviderCache<P>(): JiraProviderCache<P> {
     dropIfCurrent(id, provider) {
       const entry = entries.get(id);
       if (entry && entry.resolved === provider) entries.delete(id);
+    },
+    drop(id) {
+      entries.delete(id);
     },
     clear() {
       entries.clear();
