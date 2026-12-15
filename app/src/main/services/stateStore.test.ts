@@ -23,7 +23,8 @@ import { listPublishedBackups } from './stateBackup';
 import { INSTALLATION_FILENAME, STATE_DB_FILENAME, STATE_SCHEMA_VERSION, readOperation, statePaths, transitionOperation, verifyJournalChecksums } from './stateDb';
 import { inImmediateTransaction, pragmaInt } from './sqliteStore';
 import { StateRecoveryError, type RestoreParticipant } from './stateRecovery';
-import { JournalUnavailableError, StateStore, timerSafeguardParticipant } from './stateStore';
+import { JournalUnavailableError, RecoveryNestingError, StateStore, timerSafeguardParticipant } from './stateStore';
+import { ApplicationWriteGate, WorkspaceWriteRefusedError } from './applicationWriteGate';
 import { damageHeader, damagePage, seedOperation, tamperLock, tamperOperation, tempDataDir, truncateHalf } from './stateTestFixtures';
 
 const dirs: string[] = [];
@@ -50,8 +51,8 @@ const sha = (path: string) => createHash('sha256').update(readFileSync(path)).di
 const journal = (s: StateStore) => s.requireJournal('test');
 
 /** A store with journal rows (many pages) and a published daily backup holding them. */
-async function withBackup(dataDir: string, participants: RestoreParticipant[] = []) {
-  const s = store(dataDir, { participants });
+async function withBackup(dataDir: string, participants: RestoreParticipant[] = [], opts: Partial<ConstructorParameters<typeof StateStore>[0]> = {}) {
+  const s = store(dataDir, { participants, ...opts });
   const db = journal(s);
   const id = (s.status() as { installationId: string }).installationId;
   for (let i = 0; i < 150; i++) seedOperation(db, { id: `done-${i}`, installationId: id, status: 'completed', padding: 400 });
@@ -167,6 +168,66 @@ describe('fail closed: local Runway edits', () => {
     const { s } = await withBackup(newDir());
     expect(s.runwayEdit('ws-b')).toEqual({ ok: true });
     expect(s.runwayEdit('ws-a').ok).toBe(false);
+  });
+});
+
+// VERM-247 (ADR-0014 §5): the same rule enforced inside the application write
+// gate, for every local write path, against a real state database.
+describe('fail closed: the application write gate', () => {
+  const attempt = async (s: StateStore, workspaceId: string) => {
+    let ran = false;
+    const gate = new ApplicationWriteGate(() => s);
+    const r = await gate.run(() => { ran = true; return 'written'; }, { workspaces: [workspaceId] }).catch((e: unknown) => e);
+    return { r, ran };
+  };
+
+  it('a damaged journal without an unfinished operation on the workspace: the write goes ahead', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    s.close();
+    tamperOperation(statePaths(dataDir).db, 'done-1');
+    s.open();
+    expect(s.status()).toMatchObject({ state: 'damaged', cause: 'journal-checksums' });
+    expect(await attempt(s, 'ws-b')).toEqual({ r: 'written', ran: true });
+  });
+
+  it('a damaged journal with an unfinished operation on the workspace: refused, naming the operation; nothing runs', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    s.close();
+    tamperOperation(statePaths(dataDir).db, 'done-1');
+    s.open();
+    const { r, ran } = await attempt(s, 'ws-a');
+    expect(ran).toBe(false);
+    expect(r).toBeInstanceOf(WorkspaceWriteRefusedError);
+    expect(r).toMatchObject({ code: 'workspace-locked', operationId: 'open-op', message: expect.stringMatching(/operation open-op/) });
+  });
+
+  it('an unreadable lock table: every workspace counts as locked', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    s.close();
+    tamperLock(statePaths(dataDir).db, 'ws-a');
+    s.open();
+    const { r, ran } = await attempt(s, 'ws-b');
+    expect(ran).toBe(false);
+    expect(r).toMatchObject({ code: 'state-unavailable' });
+  });
+
+  it('a damaged file: refused for every workspace; a write that touches none still goes ahead', async () => {
+    const dataDir = newDir();
+    const { s } = await withBackup(dataDir);
+    s.close();
+    damageHeader(statePaths(dataDir).db);
+    s.open();
+    expect((await attempt(s, 'ws-b')).r).toMatchObject({ code: 'state-unavailable' });
+    expect(await new ApplicationWriteGate(() => s).run(() => 'setting saved', 'none')).toBe('setting saved');
+  });
+
+  it('a whole-database write (snapshot import) is refused while any workspace is locked', async () => {
+    const { s } = await withBackup(newDir());
+    const r = await new ApplicationWriteGate(() => s).run(() => 'imported', 'all').catch((e: unknown) => e);
+    expect(r).toMatchObject({ code: 'workspace-locked', operationId: 'open-op' });
   });
 });
 
@@ -309,6 +370,128 @@ describe('cross-computer disaster recovery', () => {
       dest.recovery.apply(p.token, { sha256: p.backup.sha256, workspaceIds: [], acknowledgeQuarantine: true }),
     ).rejects.toMatchObject({ code: 'destination-not-preserved' });
     expect(readOperation(journal(dest), 'their-open')).toBeNull(); // nothing restored
+  });
+});
+
+describe('database recovery takes the application write gate first (VERM-247)', () => {
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => { resolve = r; });
+    return { promise, resolve };
+  };
+  // One full event-loop turn: lets every queued step that can run, run. Not a timed wait.
+  const settle = () => new Promise<void>((r) => setImmediate(r));
+
+  /** A store wired to its own gate, as main/ipc.ts wires the application's. */
+  async function gated(participants: RestoreParticipant[] = []) {
+    const dataDir = newDir();
+    let current: StateStore | null = null;
+    const gate = new ApplicationWriteGate(() => current);
+    const b = await withBackup(dataDir, participants, { writeGate: gate });
+    current = b.s;
+    return { ...b, gate, dataDir };
+  }
+
+  /** Damages the live file and reopens: preserved, fail closed. */
+  function damage(s: StateStore, dataDir: string, inflict: (path: string) => void = damageHeader) {
+    s.close();
+    inflict(statePaths(dataDir).db);
+    s.open();
+    expect(s.status().state).toBe('damaged');
+  }
+
+  it('1. a write already running: recovery waits for it and never overlaps it', async () => {
+    const { s, gate, dataDir } = await gated();
+    damage(s, dataDir);
+    const hold = deferred();
+    const log: string[] = [];
+    const write = gate.run(async () => {
+      log.push('write start');
+      await hold.promise;
+      log.push('write end');
+    }, 'none');
+    const recovery = s.recovery.startNew({ acceptLossOfUnresolvedRecords: true }).then(() => log.push('recovered'));
+    await settle();
+    expect(log).toEqual(['write start']);
+    expect(s.status().state).toBe('damaged'); // nothing replaced while the write runs
+    hold.resolve();
+    await Promise.all([write, recovery]);
+    expect(log).toEqual(['write start', 'write end', 'recovered']);
+    expect(s.status().state).toBe('ready');
+  });
+
+  it('2. recovery running: a write waits until it finishes, then its lock checks run against the restored database', async () => {
+    const hold = deferred();
+    let armed = false;
+    const entered = deferred();
+    const participant: RestoreParticipant = {
+      name: 'held',
+      inspect: async () => {
+        if (armed) { entered.resolve(); await hold.promise; }
+        return {};
+      },
+    };
+    const { s, gate, dataDir } = await gated([participant]);
+    damage(s, dataDir);
+    const preview = await s.recovery.preview(s.recovery.candidates()[0].path);
+    armed = true;
+    const restore = s.recovery.apply(preview.token, { sha256: preview.backup.sha256, workspaceIds: [] });
+    await entered.promise; // the restore is inside the gate and the store's queue
+    let ran = false;
+    const write = gate.run(() => { ran = true; }, { workspaces: ['ws-a'] }).catch((e: unknown) => e);
+    await settle();
+    expect(ran).toBe(false);
+    hold.resolve();
+    await restore;
+    // Checked again after the restore: open-op (restored, applied-unverified) still locks ws-a.
+    expect(await write).toMatchObject({ code: 'workspace-locked', operationId: 'open-op' });
+    expect(ran).toBe(false);
+    await expect(gate.run(() => 'written', { workspaces: ['ws-b'] })).resolves.toBe('written');
+  });
+
+  it('3. a failed recovery releases the gate and the queue', async () => {
+    const { s, gate } = await gated();
+    await expect(s.recovery.startNew({ acceptLossOfUnresolvedRecords: true })).rejects.toThrow(/usable/);
+    await expect(s.recovery.salvage({ confirmed: true })).rejects.toMatchObject({ code: 'not-damaged' });
+    await expect(gate.run(() => 'written', { workspaces: ['ws-b'] })).resolves.toBe('written');
+    await expect(s.backupNow('daily')).resolves.toMatchObject({ kind: 'daily' });
+    expect(gate.inside()).toBe(false);
+  });
+
+  it('4. competing writes and recovery requests all settle, in order, without deadlock', async () => {
+    const { s, gate, dataDir } = await gated();
+    damage(s, dataDir, (p) => tamperOperation(p, 'done-7')); // salvageable
+    const log: string[] = [];
+    const work = [
+      gate.run(() => { log.push('w1'); }, 'none'),
+      s.recovery.salvage({ confirmed: true }).then(() => log.push('salvage'), () => log.push('salvage refused')),
+      gate.run(() => { log.push('w2'); }, { workspaces: ['ws-b'] }).catch(() => log.push('w2 refused')),
+      s.recovery.startNew({ acceptLossOfUnresolvedRecords: true }).then(() => log.push('start new'), () => log.push('start new refused')),
+      gate.exclusive(() => { log.push('w3'); }),
+    ];
+    await Promise.all(work);
+    // Salvage made the database usable, so start new is refused (revalidated in its turn).
+    expect(log).toEqual(['w1', 'salvage', 'w2', 'start new refused', 'w3']);
+    // A recovery requested from inside a write or the store's queue is refused, not nested.
+    await expect(gate.run(() => s.recovery.startNew({ acceptLossOfUnresolvedRecords: true }), 'none')).rejects.toBeInstanceOf(RecoveryNestingError);
+    await expect(s.run(() => s.recovery.salvage({ confirmed: true }))).rejects.toBeInstanceOf(RecoveryNestingError);
+    await expect(gate.run(() => 'still free', 'none')).resolves.toBe('still free');
+  });
+
+  it('5. a confirmation that went stale while waiting for the gate is refused', async () => {
+    const { s, gate, id } = await gated();
+    const preview = await s.recovery.preview(s.recovery.candidates()[0].path);
+    const hold = deferred();
+    const write = gate.exclusive(async () => {
+      await hold.promise;
+      // While the restore waited: another unfinished operation appears on this computer.
+      seedOperation(journal(s), { id: 'late-op', installationId: id, status: 'applying', workspaceId: 'ws-c', lock: true, steps: 1 });
+    });
+    const restore = s.recovery.apply(preview.token, { sha256: preview.backup.sha256, workspaceIds: [] }).catch((e: unknown) => e);
+    hold.resolve();
+    await write;
+    expect(await restore).toMatchObject({ code: 'stale-preview' });
+    expect(readOperation(journal(s), 'late-op')?.operation.status).toBe('applying'); // nothing replaced
   });
 });
 

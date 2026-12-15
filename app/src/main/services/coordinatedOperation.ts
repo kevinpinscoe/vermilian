@@ -416,6 +416,17 @@ export interface CoordinatedOperationsOptions {
    * application write gate, VERM-247). Until then `begin` refuses: an
    * operation whose locks other writes could ignore cannot be recovered
    * safely. Recovery of recorded operations is never gated.
+   *
+   * I4b integration requirements (VERM-247):
+   * - An operation and its recovery run inside the application write gate's
+   *   `exclusive` turn, taken before the state store's queue (gate first,
+   *   queue second), the same exclusion database recovery uses.
+   * - Restoring an older settings file (settings recovery, which may run
+   *   while lock information is unavailable) must not let an interrupted
+   *   operation complete or be discarded on its markers alone: the actual
+   *   preference images are revalidated before recovery completes or any
+   *   lock is released, and a conflicting image keeps the affected locks
+   *   and is reported for resolution.
    */
   writeGateEnforced?: boolean;
 }

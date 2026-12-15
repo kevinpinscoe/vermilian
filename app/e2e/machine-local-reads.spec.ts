@@ -5,7 +5,8 @@
  * fake YouTrack logs every configuration-article read (debugGetConfigArticleReads).
  *
  * Hidden states (importing, migrating, quarantined) are never listed or
- * activatable. Writes are refused until VERM-247.
+ * activatable. Since VERM-247 writes go to the local store too; deletion,
+ * a coordinated operation, is refused.
  */
 
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test';
@@ -105,17 +106,30 @@ test.describe('Machine-local workspace reads (VERM-246)', () => {
     expect(await reads(page)).toEqual([]);
   });
 
-  test('a configuration write is refused, and still reads no article', async () => {
+  test('VERM-247: board settings, dismissals and the layout save to the local store; deletion is refused; no article is read', async () => {
     let page: Page;
     ({ app, page } = await launchMachineLocal());
-    const r = await page.evaluate(
-      ({ board }) => window.vermilian.saveBoardConfig({ ...board, colors: {} }, board, 'ws-0a1b2c3d4e5f'),
-      { board: BOARD },
-    );
-    expect(r.ok).toBe(false);
-    expect(r.error).toContain('not available in this build yet');
-    expect(await page.evaluate(() => window.vermilian.getBoardConfig('0-e1', 'ws-0a1b2c3d4e5f'))).toEqual(BOARD);
+    const edited = { ...BOARD, colors: {} };
+    const r = await page.evaluate(({ board, edited }) => window.vermilian.saveBoardConfig(edited, board, 'ws-0a1b2c3d4e5f'), { board: BOARD, edited });
+    expect(r).toEqual({ ok: true });
+    await expect.poll(() => page.evaluate(() => window.vermilian.getBoardConfig('0-e1', 'ws-0a1b2c3d4e5f'))).toEqual(edited);
+
+    const entry = { workspace: A, issueId: '2-9', dismissedWeekOf: '2026-12-14' };
+    await page.evaluate((e) => window.vermilian.saveDismissal(e), entry);
+    await expect.poll(() => page.evaluate(() => window.vermilian.getDismissals())).toMatchObject({ [dismissalKey(A, '2-9')]: entry });
+
+    // A rename through the rail's layout save, kept across a restart of the read.
+    const cfg = await page.evaluate(() => window.vermilian.getWorkspaceConfig());
+    const renamed = { ...cfg!, workspaces: cfg!.workspaces.map((w) => (w.id === A ? { ...w, name: 'Local A renamed' } : w)) };
+    expect(await page.evaluate(({ renamed, cfg }) => window.vermilian.saveWorkspaceConfig(renamed, cfg), { renamed, cfg })).toEqual({ ok: true });
+    await expect.poll(async () => (await page.evaluate(() => window.vermilian.getWorkspaceConfig()))!.workspaces.find((w) => w.id === 'ws-0a1b2c3d4e5f')?.name).toBe('Local A renamed');
+
+    const del = await page.evaluate(() => window.vermilian.deleteWorkspace('workspace-default', null));
+    expect(del).toMatchObject({ ok: false, error: expect.stringMatching(/not available in this build yet/) });
+    expect(await page.evaluate(() => window.vermilian.listWorkspaceArticles())).toMatchObject({ ok: true, workspaces: expect.arrayContaining([expect.objectContaining({ workspaceId: 'workspace-default' })]) });
+
     expect(await reads(page)).toEqual([]);
+    expect(await page.evaluate(() => window.vermilian.debugGetWorkspaceArticles!())).toEqual([]);
   });
 
   test('positive control: legacy storage reads its configuration article, so the log sees reads', async () => {

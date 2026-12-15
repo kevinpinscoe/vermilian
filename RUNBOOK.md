@@ -1075,8 +1075,12 @@ corruption, while Vermilian runs; the store then turns damaged at once, whatever
 
 **Symptoms:** membership changes, coordinated imports, consequential configuration writes and
 repairs refuse to start, saying the state database is damaged and nothing was changed. Reading
-continues. **Runway edits may also be refused** (`state-unavailable`): an edit is allowed only when
-Vermilian can establish, without relying on the damaged journal, that no workspace is locked. It
+continues. **Local edits to a workspace may also be refused** (`state-unavailable`): its Runway
+rows, sections and notes, its board settings and dismissals, and its own settings (default assignee,
+sorts, host filter, OpenBao connection). Since VERM-247 the application write gate enforces this
+for every local write path. An edit is allowed only when Vermilian can establish, without relying
+on the damaged journal, that the workspace is not locked. Settings that belong to no workspace
+still save, and repairing a damaged settings file is never refused. It
 reads the lock table on its own when only journal rows are damaged and the file itself passes
 `quick_check`; otherwise, or when a lock record is unreadable or damaged, every workspace counts as
 locked. Workspace locks are never bypassed; do not try to work around a refusal.
@@ -1133,9 +1137,14 @@ writes that file (not yet built), so no computer is machine-local today. On such
 - **Hidden states are never listed or activated.** Only `ready` rows appear; `importing`,
   `migrating` and `quarantined` rows do not, and a `ready` row that no longer validates is
   reported, never used. An unreadable state database is a failed listing, never an empty one.
-- **Every configuration write is refused** ("…changing them here is not available in this build
-  yet. Nothing was saved.") until VERM-247 adds the local write paths. Per-workspace storage
-  activation, the return to legacy storage and the migration preview refuse too.
+- **Writes go to the state database too (VERM-247).** Board settings, dismissals, workspace edits
+  and new workspaces are each one transaction that increments the workspace's `revision`, merged
+  into what the store holds now (a conflicting change is refused). A layout save that changes
+  several workspaces is one transaction: all or nothing. **Deleting a workspace is refused**
+  ("…not available in this build yet. Nothing was deleted.") because it is a coordinated
+  operation (ADR-0015 D13), which comes later. No article is ever written. Per-workspace storage
+  activation, the return to legacy storage, the migration preview and the legacy Jira profile
+  save refuse.
 - **Settings ▸ Workspace storage** shows "Workspaces stored on this computer". Storage status is
   answered from this computer alone; the marker is not read.
 - **v1.9.0 and older** read the schema-2 file as damaged, which refuses every configuration write,
@@ -1144,6 +1153,45 @@ writes that file (not yet built), so no computer is machine-local today. On such
   workspaces with `VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES`. The fake YouTrack logs every
   configuration-article read (`debugGetConfigArticleReads`); `e2e/machine-local-reads.spec.ts`
   asserts the log stays empty, with a legacy-mode positive control.
+
+### The application write gate and workspace locks (VERM-247)
+
+ADR-0015 D6 and §3 step 3; ADR-0014 §5. Code: `app/src/main/services/applicationWriteGate.ts`.
+Every local write passes one in-process gate, which extends the Runway write gate (VERM-82):
+
+- **One at a time, in arrival order.** The workspace store, Runway rows, sections and notes, the
+  Runway snapshot import, Markdown Apply and `app-config.json` saves all queue in it. A write that
+  arrives while another holds it waits, typically well under a second.
+- **Lock check inside the gate, immediately before the write.** A write to a workspace that holds a
+  `workspace_lock` is refused with `workspace-locked` and a message naming the unfinished operation
+  ("…locked by unfinished operation `<id>`… Nothing was changed."). Workspace-store writes check
+  the lock again inside their own transaction.
+- **Scope.** Runway writes name their workspace. The snapshot import and Markdown Apply name none,
+  so any lock anywhere refuses them. A settings save is checked only for the workspaces whose own
+  entries it changes. Application-wide settings are not checked.
+- **Fail closed.** No state database, an unreadable or damaged lock record, or a state recovery in
+  progress means the lock cannot be established: the write is refused with `state-unavailable`.
+  A lock is never bypassed because the journal is damaged.
+- **Not gated on locks:** settings-file recovery, the start-up settings backup copy, and the
+  snapshot-import preview (they take their turn but change no workspace). The operation that owns
+  a lock writes its own workspace.
+- **What to do:** a `workspace-locked` refusal means a coordinated operation is unfinished. Resolve
+  it in the recovery dialog (Complete, Discard or Leave unresolved); do not edit the database.
+- **Database recovery holds the gate.** Restore, Salvage and Start new take the gate exclusively
+  before the state database's own queue, and hold both through replacement, reopening and
+  verification. A write requested meanwhile waits and then repeats its lock check against the
+  replaced database; a recovery requested meanwhile re-checks its confirmation and is refused as
+  stale (`stale-preview`, `not-damaged`) if what it confirmed changed.
+- **Acquisition order:** the gate first, then the state database queue, never the reverse. A
+  recovery requested from inside a write or the database queue is refused (`recovery-nested`),
+  never nested. Coordinated operations (I4b) take the gate the same way.
+- **Ownership ends with the turn.** A delayed callback left behind by a finished write (a timer,
+  an un-awaited promise) holds no gate ownership: its write queues for a new turn and repeats
+  every lock check. Awaited nested writes run inside their turn and still check their own locks.
+- **Settings repair and I4b.** Settings-file repair still takes the gate exclusively while lock
+  information is unavailable. I4b must not let a restored older settings file complete or
+  discard an interrupted operation on its markers alone: the actual preference images are
+  revalidated first, and a conflicting image keeps its locks and is reported for resolution.
 
 ## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
 

@@ -48,7 +48,9 @@ import {
   type WorkspaceSource,
   type WorkspaceValidationError,
 } from '../../shared/workspaceSchema';
-import { WORKSPACE_STATES, type WorkspaceState } from './stateDb';
+import { WORKSPACE_STATES, workspaceLockState, type WorkspaceState } from './stateDb';
+import { lockRefusal } from './applicationWriteGate';
+import { mergeWorkspaceEdit, stableStringify } from '../../shared/workspaceMerge';
 import { inImmediateTransaction } from './sqliteStore';
 import type { StateStore } from './stateStore';
 
@@ -454,6 +456,37 @@ export function listQuarantinedIn(db: DatabaseSync): QuarantinedWorkspace[] {
 // ─── The store ──────────────────────────────────────────────────────────────
 
 /** The machine-local workspace store on this computer's state database. */
+// ─── Lock check inside the write transaction (VERM-247) ─────────────────────
+
+/**
+ * Refuses (WorkspaceWriteRefusedError) a write to `id` unless the workspace is
+ * known to be unlocked, read in the same transaction as the write, so no lock
+ * taken after the gate's check can be missed. A lock held by `ownerOperationId`
+ * is that operation's own write.
+ */
+export function assertWorkspaceUnlockedIn(db: DatabaseSync, id: string, ownerOperationId?: string | null): void {
+  const state = workspaceLockState(db, id);
+  if (state.state === 'locked' && ownerOperationId && state.operationId === ownerOperationId) return;
+  const refusal = lockRefusal(state, id);
+  if (refusal) throw refusal;
+}
+
+/** One workspace edit: the document it was made from (null: none) and the result. */
+export interface LocalWorkspaceEdit {
+  base: WorkspaceDocument | null;
+  edited: WorkspaceDocument;
+}
+
+export type LocalEditResult =
+  | { ok: true; revisions: Record<string, number>; unchanged: boolean }
+  | { ok: false; error: string; code: 'refused' | 'not-found' | 'unavailable' | 'invalid' | 'conflict' };
+
+class LocalEditFailure extends Error {
+  constructor(readonly result: Extract<LocalEditResult, { ok: false }>) {
+    super(result.error);
+  }
+}
+
 export class WorkspaceStore {
   constructor(private readonly store: StateStore) {}
 
@@ -477,6 +510,14 @@ export class WorkspaceStore {
     });
   }
 
+  /** A write to `ids`, refused inside its transaction unless each is unlocked. */
+  private lockedWrite<T>(purpose: string, ids: readonly string[], owner: string | null | undefined, work: (db: DatabaseSync, at: string) => T): Promise<T> {
+    return this.write(purpose, (db, at) => {
+      for (const id of new Set(ids)) assertWorkspaceUnlockedIn(db, id, owner);
+      return work(db, at);
+    });
+  }
+
   /** Every workspace row, valid or not, by ID. */
   list(): Promise<WorkspaceRead[]> {
     return this.read('Reading workspaces', listWorkspacesIn);
@@ -487,7 +528,7 @@ export class WorkspaceStore {
   }
 
   create(doc: WorkspaceDocument, opts: CreateWorkspaceOptions = {}): Promise<number> {
-    return this.write('Creating a workspace', (db, at) => createWorkspaceIn(db, doc, at, opts));
+    return this.lockedWrite('Creating a workspace', [doc.workspaceId], opts.originOperationId, (db, at) => createWorkspaceIn(db, doc, at, opts));
   }
 
   insertDocument(raw: unknown, opts: CreateWorkspaceOptions = {}): Promise<{ id: string; revision: number }> {
@@ -495,23 +536,88 @@ export class WorkspaceStore {
   }
 
   update(source: WorkspaceSource, doc: WorkspaceDocument, opts: UpdateWorkspaceOptions): Promise<number> {
-    return this.write('Saving a workspace', (db, at) => updateWorkspaceIn(db, source, doc, at, opts));
+    return this.lockedWrite('Saving a workspace', [doc.workspaceId], opts.originOperationId, (db, at) => updateWorkspaceIn(db, source, doc, at, opts));
   }
 
   setState(id: string, state: WorkspaceState, opts: UpdateWorkspaceOptions): Promise<number> {
-    return this.write('Changing a workspace state', (db, at) => setWorkspaceStateIn(db, id, state, at, opts));
+    return this.lockedWrite('Changing a workspace state', [id], opts.originOperationId, (db, at) => setWorkspaceStateIn(db, id, state, at, opts));
   }
 
   setDismissal(id: string, issueId: string, dismissedWeekOf: string): Promise<number> {
-    return this.write('Recording a dismissal', (db, at) => setDismissalIn(db, id, issueId, dismissedWeekOf, at));
+    return this.lockedWrite('Recording a dismissal', [id], null, (db, at) => setDismissalIn(db, id, issueId, dismissedWeekOf, at));
   }
 
   removeDismissal(id: string, issueId: string): Promise<number> {
-    return this.write('Removing a dismissal', (db, at) => removeDismissalIn(db, id, issueId, at));
+    return this.lockedWrite('Removing a dismissal', [id], null, (db, at) => removeDismissalIn(db, id, issueId, at));
   }
 
   delete(id: string, opts: { expectedRevision: number }): Promise<void> {
-    return this.write('Deleting a workspace', (db) => deleteWorkspaceIn(db, id, opts));
+    return this.lockedWrite('Deleting a workspace', [id], null, (db) => deleteWorkspaceIn(db, id, opts));
+  }
+
+  /**
+   * Edits of `ids` as ONE atomic transaction (VERM-247): each workspace is
+   * lock-checked and read in it, `plan` returns the edits (or a refusal
+   * message), each edit is merged into what the store holds now
+   * (mergeWorkspaceEdit, as the article path does) and written with its
+   * revision incremented. Any failure writes nothing. Only `ready`
+   * workspaces can be edited; hidden ones are not found.
+   */
+  async editWorkspaces(
+    ids: readonly string[],
+    plan: (current: ReadonlyMap<string, WorkspaceDocument>) => LocalWorkspaceEdit[] | string,
+  ): Promise<LocalEditResult> {
+    try {
+      return await this.lockedWrite('Saving workspaces', ids, null, (db, at) => {
+        const stored = new Map<string, StoredWorkspace>();
+        for (const id of new Set(ids)) {
+          const read = getWorkspaceIn(db, id);
+          if (!read || (read.ok && read.workspace.state !== 'ready')) {
+            throw new LocalEditFailure({ ok: false, code: 'not-found', error: `Workspace ${id} is not on this computer. Nothing was saved.` });
+          }
+          if (!read.ok) {
+            throw new LocalEditFailure({ ok: false, code: 'unavailable', error: `Workspace ${id} cannot be used: ${read.invalid.errors[0]?.message ?? 'it is invalid'}. Nothing was saved.` });
+          }
+          stored.set(id, read.workspace);
+        }
+        const edits = plan(new Map([...stored].map(([id, w]) => [id, w.document])));
+        if (typeof edits === 'string') throw new LocalEditFailure({ ok: false, code: 'invalid', error: edits });
+        const revisions: Record<string, number> = {};
+        let unchanged = true;
+        for (const e of edits) {
+          const current = stored.get(e.edited.workspaceId);
+          if (!current) {
+            throw new LocalEditFailure({ ok: false, code: 'invalid', error: `The change writes to workspace ${e.edited.workspaceId}, which it did not name. Nothing was saved.` });
+          }
+          const merged = mergeWorkspaceEdit(e.base, e.edited, current.document);
+          if (!merged.ok) {
+            throw new LocalEditFailure({
+              ok: false,
+              code: 'conflict',
+              error:
+                `Workspace ${current.id} was changed meanwhile in a way that conflicts with this edit ` +
+                `(${merged.conflicts.map((c) => c.path || 'workspace').join(', ')}). Nothing was saved.`,
+            });
+          }
+          if (stableStringify(merged.document) === stableStringify(current.document)) {
+            revisions[current.id] = current.revision;
+            continue;
+          }
+          unchanged = false;
+          const revision = updateWorkspaceIn(db, current.source, merged.document, at, { expectedRevision: current.revision });
+          revisions[current.id] = revision;
+          stored.set(current.id, { ...current, document: merged.document, revision });
+        }
+        return { ok: true as const, revisions, unchanged };
+      });
+    } catch (e) {
+      if (e instanceof LocalEditFailure) return e.result;
+      if (e instanceof WorkspaceStoreError) return { ok: false, code: 'invalid', error: e.message };
+      if (e instanceof Error && e.name === 'WorkspaceWriteRefusedError') return { ok: false, code: 'refused', error: e.message };
+      // A damaged or unavailable state database: refused, nothing written (ADR-0014 §5).
+      if (e instanceof Error && e.name === 'JournalUnavailableError') return { ok: false, code: 'unavailable', error: e.message };
+      throw e;
+    }
   }
 
   quarantine(input: QuarantineInput): Promise<number> {

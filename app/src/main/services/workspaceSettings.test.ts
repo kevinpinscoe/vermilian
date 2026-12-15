@@ -10,6 +10,10 @@ import { applyWorkspaceSettings } from '../../shared/workspaceSettings';
 const st = vi.hoisted(() => ({ dir: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => st.dir } }));
 import { readConfig, writeConfig } from './config';
+import { setWriteGateLockSource } from './applicationWriteGate';
+
+// No workspace is locked here; the gate's refusals are tested in applicationWriteGate.test.ts.
+setWriteGateLockSource(() => ({ lockState: () => ({ state: 'unlocked' }) }));
 
 beforeEach(() => { st.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verm167-ws-')); });
 afterEach(() => fs.rmSync(st.dir, { recursive: true, force: true }));
@@ -59,4 +63,43 @@ it('a malformed saved host filter is dropped when the settings are read; the oth
     runwayHostFilters: { a: hostA, b: { hosts: 'host-a', noHost: false }, c: { hosts: [{ name: 'x' }], noHost: true } },
   }));
   expect((await readConfig()).runwayHostFilters).toEqual({ a: hostA });
+});
+
+// ─── Workspace settings and the write gate (VERM-247) ────────────────────────
+
+import { workspacePreferenceChanges } from './config';
+import { DEFAULT_CONFIG, type AppConfig } from '../../shared/config';
+
+describe('workspace settings pass the application write gate (VERM-247)', () => {
+  afterEach(() => setWriteGateLockSource(() => ({ lockState: () => ({ state: 'unlocked' }) })));
+
+  it('names exactly the workspaces whose own entries change; the Settings OpenBao scope is not a workspace', () => {
+    const before: AppConfig = { ...DEFAULT_CONFIG, defaultAssignees: { a: 'me', b: 'you' }, kanbanSorts: {} };
+    const after = {
+      ...before,
+      defaultAssignees: { a: 'me', c: 'them' },
+      kanbanSorts: { d: up } as AppConfig['kanbanSorts'],
+      openbaoScopes: { _settings: { address: 'https://vault.example' } } as unknown as AppConfig['openbaoScopes'],
+    };
+    expect(workspacePreferenceChanges(before, after)).toEqual(['b', 'c', 'd']);
+  });
+
+  it("a change to a locked workspace's setting is refused, naming the operation, and nothing is saved", async () => {
+    await change({ setting: 'defaultAssignees', workspaceId: 'a', value: 'me' });
+    setWriteGateLockSource(() => ({
+      lockState: (id?: string) => (id === 'b' ? { state: 'locked', operationId: 'op-import-3', reason: 'locked' } : { state: 'unlocked' }),
+    }));
+    await expect(change({ setting: 'defaultAssignees', workspaceId: 'b', value: 'you' })).rejects.toThrow(/op-import-3/);
+    expect((await readConfig()).defaultAssignees).toEqual({ a: 'me' });
+    // Another workspace, and settings that belong to no workspace, still save.
+    await change({ setting: 'defaultAssignees', workspaceId: 'c', value: 'them' });
+    await writeConfig({ osNotifications: false });
+    expect((await readConfig()).defaultAssignees).toEqual({ a: 'me', c: 'them' });
+  });
+
+  it('with no state database, a workspace setting is refused but an application setting saves', async () => {
+    setWriteGateLockSource(() => null);
+    await expect(change({ setting: 'defaultAssignees', workspaceId: 'a', value: 'me' })).rejects.toThrow(/state database is not open/);
+    await expect(writeConfig({ osNotifications: false })).resolves.toMatchObject({ osNotifications: false });
+  });
 });

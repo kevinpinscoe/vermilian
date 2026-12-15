@@ -25,7 +25,9 @@ notifications, or the timer worklog round-trip.
 | Workspace switcher — create / Manage | ✅ E2E | `workspace-nav.spec.ts` (create workspace, Manage lists + blocks delete) |
 | Folder management — add folder | ✅ E2E | `workspace-nav.spec.ts` (add folder) |
 | Rail — Desk/Runway/All tasks pinned above the scrolling tree; Unassigned collapsible, collapsed by default, per workspace (VERM-266) | ✅ E2E | `rail-unassigned.spec.ts` |
-| Machine-local computer — rail, Settings, board settings, dismissals and master-plan pointer read from the state database; no configuration-article read; hidden states never listed or activated; writes refused (VERM-246) | ✅ E2E | `machine-local-reads.spec.ts` |
+| Machine-local computer — rail, Settings, board settings, dismissals and master-plan pointer read from the state database; no configuration-article read; hidden states never listed or activated (VERM-246) | ✅ E2E | `machine-local-reads.spec.ts` |
+| Machine-local writes — board settings, dismissals and a layout rename saved to the state database, no article read or written; deletion refused (VERM-247) | ✅ E2E | `machine-local-reads.spec.ts` |
+| Application write gate — arrival order, nested writes inline, lock checked inside the turn, `workspace-locked` names the operation, unknown/unreadable lock and no state database refuse, settings with no workspace still save; store writes revisioned, atomic and lock-checked in their transaction (VERM-247) | 🧪 Unit | `applicationWriteGate.test.ts`, `stateStore.test.ts`, `workspaceStore.test.ts`, `workspaceSettings.test.ts` |
 | Folder management — rename / delete | ✅ E2E | `workspace-folders.spec.ts` |
 | Folder management — move up/down | ✅ E2E | `workspace-folders.spec.ts` |
 | Project assignment (drag between folders / across workspaces) | ✋ Manual | dnd-kit drag; `TESTING.md` |

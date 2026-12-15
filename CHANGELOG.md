@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Application write gate and workspace lock checks** (VERM-247, ADR-0015 D6, ADR-0014 §5). Every
+  local write (Runway rows, sections and notes, the snapshot import, Markdown Apply, workspace
+  settings, board settings, dismissals and the machine-local workspace store) goes through one
+  in-process gate. A write to a workspace locked by an unfinished operation is refused with a
+  message naming it, and a lock that cannot be read counts as held. On a machine-local computer,
+  workspace edits, board settings and dismissals are now saved to the state database, each as one
+  transaction with its revision incremented; deleting a workspace there is refused until coordinated
+  operations arrive. State database recovery (Restore, Salvage, Start new) takes the gate before the
+  database's own queue, so no write overlaps a database replacement, and gate ownership ends with
+  each turn, so a delayed callback from a finished write repeats its lock checks.
 - **Machine-local workspace reads** (VERM-246, ADR-0015 I3a). On a computer whose storage mode is
   machine-local, every workspace read (the rail, Settings, board settings, dismissals and the
   master-plan pointer) comes from the state database, and no configuration article is read.

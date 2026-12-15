@@ -17,7 +17,7 @@ import { listPublishedBackups } from './stateBackup';
 import { STATE_SCHEMA_VERSION, statePaths } from './stateDb';
 import { inImmediateTransaction, pragmaInt } from './sqliteStore';
 import { StateStore } from './stateStore';
-import { damagePage, tableLeafPages, tamperOperation, tempDataDir } from './stateTestFixtures';
+import { damagePage, seedOperation, tableLeafPages, tamperLock, tamperOperation, tempDataDir } from './stateTestFixtures';
 import {
   QUARANTINE_PAYLOAD_OMITTED,
   WorkspaceStore,
@@ -690,3 +690,120 @@ describe('salvage accounts for every expected workspace table', () => {
 });
 
 const WORKSPACE_TABLES_LIST = ['workspace', 'workspace_dismissal', 'quarantined_workspace'] as const;
+
+// ─── Write paths and lock checks (VERM-247) ──────────────────────────────────
+
+describe('workspace writes: atomic, revisioned, lock-checked (VERM-247)', () => {
+  const W = (id: string, name: string, projectIds: string[] = ['0-1']): WorkspaceDocument => ({
+    schema: WORKSPACE_SCHEMA_VERSION,
+    workspaceId: id,
+    name,
+    order: 0,
+    backend: { kind: 'youtrack', serverUrl: 'https://youtrack.example.com', credentialRef: 'youtrack-1' },
+    ai: { credentialRef: null },
+    folders: [{ id: 'f1', name: 'Projects', order: 0, parentId: null, projectIds }],
+    boards: {},
+    dismissals: {},
+  });
+  const lockedBy = (s: StateStore, workspaceId: string, opId: string) => {
+    const db = s.requireJournal('test');
+    seedOperation(db, { id: opId, installationId: s.installationId!, status: 'applying', workspaceId, lock: true, steps: 1 });
+  };
+  const rev = async (ws: WorkspaceStore, id: string) => {
+    const r = await ws.get(id);
+    return r?.ok ? r.workspace.revision : null;
+  };
+
+  it('a single-workspace edit is one transaction that increments the revision', async () => {
+    const { ws } = open();
+    const a = W('ws-aaaaaaaaaaaa', 'A');
+    await ws.create(a);
+    const r = await ws.editWorkspaces([a.workspaceId], (cur) => [{ base: cur.get(a.workspaceId)!, edited: { ...cur.get(a.workspaceId)!, name: 'A2' } }]);
+    expect(r).toEqual({ ok: true, revisions: { [a.workspaceId]: 2 }, unchanged: false });
+    const got = await ws.get(a.workspaceId);
+    expect(got?.ok && got.workspace.document.name).toBe('A2');
+  });
+
+  it('an edit that changes nothing writes nothing and keeps the revision', async () => {
+    const { ws } = open();
+    const a = W('ws-aaaaaaaaaaaa', 'A');
+    await ws.create(a);
+    expect(await ws.editWorkspaces([a.workspaceId], (cur) => [{ base: cur.get(a.workspaceId)!, edited: cur.get(a.workspaceId)! }])).toEqual({ ok: true, revisions: { [a.workspaceId]: 1 }, unchanged: true });
+  });
+
+  it('a dismissal set or removed increments the revision', async () => {
+    const { ws } = open();
+    const a = W('ws-aaaaaaaaaaaa', 'A');
+    await ws.create(a);
+    expect(await ws.setDismissal(a.workspaceId, '2-7', '2026-12-14')).toBe(2);
+    expect(await ws.removeDismissal(a.workspaceId, '2-7')).toBe(3);
+  });
+
+  it('a write to a locked workspace is refused inside its transaction, naming the operation; nothing changes', async () => {
+    const { s, ws } = open();
+    const a = W('ws-aaaaaaaaaaaa', 'A');
+    await ws.create(a);
+    lockedBy(s, a.workspaceId, 'op-import-1');
+    const r = await ws.editWorkspaces([a.workspaceId], (cur) => [{ base: cur.get(a.workspaceId)!, edited: { ...cur.get(a.workspaceId)!, name: 'A2' } }]);
+    expect(r).toMatchObject({ ok: false, code: 'refused', error: expect.stringMatching(/op-import-1/) });
+    await expect(ws.setDismissal(a.workspaceId, '2-7', '2026-12-14')).rejects.toMatchObject({ code: 'workspace-locked', operationId: 'op-import-1' });
+    await expect(ws.delete(a.workspaceId, { expectedRevision: 1 })).rejects.toMatchObject({ code: 'workspace-locked' });
+    expect(await rev(ws, a.workspaceId)).toBe(1);
+  });
+
+  it("the lock's own operation may write its workspace", async () => {
+    const { s, ws } = open();
+    const a = W('ws-aaaaaaaaaaaa', 'A');
+    await ws.create(a);
+    lockedBy(s, a.workspaceId, 'op-own');
+    const got = await ws.get(a.workspaceId);
+    if (!got?.ok) throw new Error('missing');
+    await expect(ws.update(got.workspace.source, { ...a, name: 'A2' }, { expectedRevision: 1, originOperationId: 'op-own' })).resolves.toBe(2);
+    await expect(ws.update(got.workspace.source, { ...a, name: 'A3' }, { expectedRevision: 2, originOperationId: 'op-other' })).rejects.toMatchObject({ code: 'workspace-locked' });
+  });
+
+  it('a damaged lock record: every workspace counts as locked', async () => {
+    const dataDir = newDir();
+    const { s, ws } = open(dataDir);
+    const a = W('ws-aaaaaaaaaaaa', 'A');
+    const b = W('ws-bbbbbbbbbbbb', 'B');
+    await ws.create(a);
+    await ws.create(b);
+    lockedBy(s, a.workspaceId, 'op-x');
+    s.close();
+    tamperLock(statePaths(dataDir).db, a.workspaceId);
+    const again = open(dataDir);
+    const r = await again.ws.editWorkspaces([b.workspaceId], (cur) => [{ base: cur.get(b.workspaceId)!, edited: { ...cur.get(b.workspaceId)!, name: 'B2' } }]);
+    expect(r.ok).toBe(false);
+  });
+
+  it('a multi-workspace edit is all or nothing: a conflict on one writes none', async () => {
+    const { ws } = open();
+    const a = W('ws-aaaaaaaaaaaa', 'A');
+    const b = W('ws-bbbbbbbbbbbb', 'B');
+    await ws.create(a);
+    await ws.create(b);
+    const staleB = b;
+    // B changed meanwhile.
+    await ws.editWorkspaces([b.workspaceId], (cur) => [{ base: cur.get(b.workspaceId)!, edited: { ...cur.get(b.workspaceId)!, name: 'B-elsewhere' } }]);
+    const r = await ws.editWorkspaces([a.workspaceId, b.workspaceId], (cur) => [
+      { base: cur.get(a.workspaceId)!, edited: { ...cur.get(a.workspaceId)!, name: 'A2' } },
+      { base: staleB, edited: { ...staleB, name: 'B-here' } },
+    ]);
+    expect(r).toMatchObject({ ok: false, code: 'conflict' });
+    expect(await rev(ws, a.workspaceId)).toBe(1);
+    expect(await rev(ws, b.workspaceId)).toBe(2);
+  });
+
+  it('an edit naming a workspace it did not lock-check is refused; hidden workspaces are not found', async () => {
+    const { ws } = open();
+    const a = W('ws-aaaaaaaaaaaa', 'A');
+    const b = W('ws-bbbbbbbbbbbb', 'B');
+    await ws.create(a);
+    await ws.create(b, { state: 'importing' });
+    expect(await ws.editWorkspaces([a.workspaceId], () => [{ base: b, edited: { ...b, name: 'x' } }])).toMatchObject({ ok: false, code: 'invalid' });
+    expect(await ws.editWorkspaces([b.workspaceId], (cur) => [{ base: cur.get(b.workspaceId)!, edited: b }])).toMatchObject({ ok: false, code: 'not-found' });
+    expect(await rev(ws, b.workspaceId)).toBe(1);
+  });
+});
+

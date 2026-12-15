@@ -550,7 +550,8 @@ export type RunwayItemsErrorCode =
   | 'nothing-to-clear' // Clear Runway: the Runway is already empty (VERM-224)
   | 'no-recovery' // Restore: no recovery copy for this workspace (VERM-224)
   | 'recovery-unreadable' // Restore: the recovery copy is missing or cannot be read (VERM-224)
-  | 'state-unavailable'; // ADR-0014 §5: the workspace cannot be shown to be unlocked, so the edit is refused (VERM-175)
+  | 'state-unavailable' // ADR-0014 §5: the workspace cannot be shown to be unlocked, so the edit is refused (VERM-175)
+  | 'workspace-locked'; // an unfinished coordinated operation holds the workspace's lock (VERM-247)
 
 export type RunwayItemsResult =
   | { ok: true; items: import('./runwayItem').RunwayItem[] }
