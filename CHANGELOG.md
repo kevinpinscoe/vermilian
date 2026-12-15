@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Rollback compatibility checks, build inventory and retirement procedure** (VERM-250, ADR-0015
+  D10, R2). New scripts, run by Kevin and tested only on fixtures (`pnpm test:rollback`, also run by
+  `pnpm test`):
+  - `vermilian-inventory.sh` (read-only) lists every Vermilian build and every launcher on a
+    computer, with each build's version, commit, checksum, DATA_BUILD, compatibility and
+    VERM-206/207 status.
+  - `retire-builds.sh` moves incompatible builds into an archive outside launcher paths, keeping
+    names, permissions and checksums; repoints `vermilian-stable` and the other launcher links;
+    archives rollback scripts with incompatible targets; and then verifies the result with the
+    inventory. It never deletes a build.
+  - `fldw-rollback.sh` and `mac-preview.sh` refuse an app-only rollback below the data's
+    `minimum_build` (or when it is unknown).
+  - They allow a data-restoring rollback only when, in order: the backup verifies and matches the
+    target; neither the current data nor the backup holds timer or worklog recovery state; and the
+    worklogs submitted since the backup have been listed from the trackers and confirmed, with no
+    unreachable tracker and no unmatched or uncertain worklog.
+  - A restore never carries over a `workspace-config.json` cache rewritten by an incompatible build:
+    it puts back the backup's verified copy and keeps the modified one as evidence.
+  - Restoring local data never reverses a submitted worklog.
 - **Minimum build for migrated data, and older-build direct-launch tests** (VERM-249, ADR-0015 D10,
   R1). `workspace-storage.json` schema 2 records `minimum_build`, and the state database (schema 4)
   records it in a `compatibility` row. A build below a recorded minimum refuses the data

@@ -1210,7 +1210,8 @@ sections below apply unchanged.
   workspace configuration. A computer that has migrated no longer reads or writes the articles.
 - **Before a computer migrates (Kevin):** retire incompatible older builds from normal launcher and
   rollback paths using the prepared procedure (the builds are moved, with their checksums, to an
-  archive directory; nothing is deleted); install the preview; confirm no timer is running and no
+  archive directory; nothing is deleted; *Rollback compatibility, build inventory and retirement
+  (VERM-250)* below); install the preview; confirm no timer is running and no
   held or uncertain worklog exists.
 - **Migrating (Kevin approves the preview):** **Workspace storage ▸ Move workspaces to this
   computer** takes a verified backup of every article and local file (the *migration source*),
@@ -1372,6 +1373,99 @@ activation or return to legacy. Vermilian v1.2.10 and older never read the
 marker and cannot be stopped by it: their writes to `_vermilian-config` are
 detected afterwards (Settings shows a warning), not prevented. Upgrade every
 machine before activating.
+
+### Rollback compatibility, build inventory and retirement (VERM-250)
+
+ADR-0015 D10 safeguards for M5 (Fedora) and M7 (macOS). Kevin runs every script below on his
+computers; agents prepare and test them only on fixtures (`pnpm test:rollback`, which `pnpm test`
+also runs). None of them runs a build, contacts a tracker or deletes anything. Every SQLite read is
+made on a private copy of the database and its `-wal`/`-journal` (never `-shm`), so a check never
+modifies what it examines.
+
+- **The data minimum** is the higher of `minimum_build` in `workspace-storage.json` (machine-local
+  mode) and the schema-4 `compatibility` row in `vermilian-state.sqlite`. Data from before
+  machine-local workspaces has none (0). A record that is missing, unreadable or invalid where the
+  format requires one is *unknown*, and every check refuses unknown, like the application.
+- **A build's DATA_BUILD** is read from the repository at the build's commit
+  (`app/src/shared/storageActivation.ts`; none means 0). The commit comes from the version tag
+  (`Vermilian-1.9.0-x64.AppImage` → `v1.9.0`), the preview name (`Vermilian-preview-<commit>`), or,
+  for a macOS app copy, the commit stamped in its `app.asar`. A build that cannot be identified is
+  refused. The clone must have its tags (`git fetch --tags`).
+
+**Inventory (read-only).** `bash app/scripts/vermilian-inventory.sh [--required-build N] [--tsv <file>]`
+lists every build (path, version, commit, SHA-256, DATA_BUILD, whether it predates VERM-206
+`cc76362` and VERM-207 `dcf881a`, compatible or not, and whether it sits in a launcher directory,
+a rollback directory or the archive) and every launcher: symlinks in `~/Applications` and
+`~/.local/bin`, desktop entries, the targets of `~/tmp/vermilian-preview-rollback*.sh`, and on macOS
+`/Applications/Vermilian*.app` and the Dock. The required build defaults to the higher of 1 (the
+minimum the migration publishes) and the current data's minimum. Exit 0: no launcher or rollback
+target resolves to an incompatible or unidentified build; exit 3: one does.
+
+**Retirement (M5 and M7 install tickets, after the recovery build is installed, its checksum
+verified and a test launch made on an isolated copy of the data).**
+
+```bash
+bash app/scripts/retire-builds.sh --recovery <compatible build> --recovery-sha256 <hex>           # plan; changes nothing
+bash app/scripts/retire-builds.sh --recovery <compatible build> --recovery-sha256 <hex> --apply   # with Vermilian quit
+```
+
+- Moves every incompatible or unidentified build out of the launcher and rollback directories into
+  the archive: `~/Applications/vermilian-historical/` (Fedora) or `~/.vermilian-historical/`
+  (macOS, hidden so Spotlight does not offer the apps). A rollback copy moves with its version
+  directory and its `checksums.txt`. Names, permissions and contents are kept; each move is
+  checked and recorded with its SHA-256 in `RETIRED-<time>.tsv` in the archive. An existing archive
+  entry is never overwritten.
+- Repoints every launcher symlink that resolves to an incompatible build (`vermilian-stable`,
+  `vermilian-preview-previous`, ...) at the recovery build, and archives rollback scripts whose
+  target is incompatible.
+- Re-runs the inventory and exits with its status. Steps it does not take are printed and keep the
+  verification failing until done: a desktop entry that names an incompatible build directly,
+  `/Applications/Vermilian.app` on macOS (needs root; the exact `mv -n` is printed), and a Dock item.
+- **Permanent deletion of historical builds is not authorized.** The procedure never deletes.
+
+**Rollback on Fedora.** `app/scripts/fldw-rollback.sh` replaces the per-install
+`~/tmp/vermilian-preview-rollback-*.sh` scripts and keeps their protections. It points
+`~/Applications/vermilian.AppImage` at the target, and refuses, changing nothing, while Vermilian
+runs or when the target's SHA-256 is not the one given.
+
+```bash
+bash app/scripts/fldw-rollback.sh --target <AppImage> --sha256 <hex> [--check]                       # app-only
+bash app/scripts/fldw-rollback.sh --worklog-template <backup-dir> > worklogs.txt                     # then complete it
+bash app/scripts/fldw-rollback.sh --target <AppImage> --sha256 <hex> --restore-data <backup-dir> --worklogs worklogs.txt [--check]
+```
+
+- **App-only rollback** (keep the data): refused when the data's minimum is unknown or above the
+  target's DATA_BUILD, and while any timer file exists (`timer-state.json`, `timer-recovery-*.json`:
+  a running timer, or a posting, uncertain, held or claimed worklog). A target from before
+  VERM-206/207 re-sends held time on its own, which this refusal prevents.
+- **Data-restoring rollback**, refused at the first failing check, in this order: (1) the backup
+  does not match its manifest or fails `integrity_check`, or its minimum is above the target's
+  DATA_BUILD or unknown; (2) the current data holds timer or worklog recovery state; (3) the backup
+  does; (4) the worklogs submitted since the backup are not listed and confirmed in the record;
+  (5) a tracker was unreachable or a worklog is unmatched or uncertain.
+- **The worklog record.** `--worklog-template` lists the backup's tracker connections (the
+  YouTrack server in its `app-config.json`, every Jira site in its cached workspace configuration)
+  with every status `TODO`. Kevin reads each tracker's worklogs since the backup (YouTrack:
+  `work author: me work date: <since> .. Today`), marks each connection `listed` or `unreachable`,
+  adds a `worklog <tracker> <issue> <date> <duration> confirmed|unmatched|uncertain` line for each,
+  and signs it with `confirmed-by <name>`. Restoring local data never removes a worklog already
+  submitted; the record is so the restored state is understood, not undone.
+- **Legacy cache protection.** An incompatible build started after migration rewrites its
+  `workspace-config.json` cache (VERM-249 finding). A data-restoring rollback never carries that
+  cache over: the restored directory holds the backup's verified copy (checked byte for byte after
+  the swap), and the replaced data, modified cache included, stays as
+  `~/.config/Vermilian.preview-<time>` as evidence. The report names the cache as excluded when it
+  differs from the backup's.
+
+**Rollback on macOS.** `app/scripts/mac-preview.sh` gains the same checks:
+`--rollback-check [--target <app>]` (app-only, before starting an older app on the current data),
+`--worklog-template <backup-dir>`, and `--restore-data <backup-dir> --worklogs <record> [--target <app>]`.
+The target is the app that will open the data, `/Applications/Vermilian.app` by default.
+
+**Tracker writes are not stopped by any of this.** The local schema and minimum-build guards
+protect local data only: an older build can still submit worklogs, comments and field updates to
+YouTrack or Jira. That is why incompatible builds are retired from normal launch paths before
+production migration.
 
 ### Before activating (live activation needs Kevin's explicit approval)
 
