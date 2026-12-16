@@ -325,4 +325,56 @@ describe('Jira provider cache: supersession across credential resolution (VERM-2
     expect(cache.joinCurrent(during, conn, vi.fn())).toBeNull();
     await expect(cache.acquire(during, keyOf('fp-old'), built('old', 'fp-old'), vi.fn(), conn)).rejects.toMatchObject({ reason: SUPERSEDED.reason });
   });
+
+  // Expired (a Settings change or a workspace switch) and overtaken (a newer
+  // resolution of the same workspace) are different (VERM-248 final review):
+  // only an overtaken resolution may join; an expired one stays superseded
+  // even when the provider installed since has exactly its own key.
+  for (const [what, expire] of [
+    ['a credential changed in Settings (clear)', (c: ReturnType<typeof createJiraProviderCache<string>>, g: { n: number }) => { void g; c.clear(); }],
+    ['the active workspace was written (generation)', (c: ReturnType<typeof createJiraProviderCache<string>>, g: { n: number }) => { void c; g.n += 1; }],
+  ] as const) {
+    it(`expired by ${what}: a newly installed provider with the identical key is not joined`, async () => {
+      const g = { n: 0 };
+      const cache = createJiraProviderCache<string>({ generation: () => g.n });
+      const observe = vi.fn();
+      const during = cache.begin('ws');
+      expire(cache, g);
+      await cache.acquire(cache.begin('ws'), keyOf('fp'), built('installed', 'fp'), observe);
+      const build = vi.fn(built('own', 'fp'));
+      await expect(cache.acquire(during, keyOf('fp'), build, observe, conn)).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+      expect(build).not.toHaveBeenCalled();
+      expect(observe.mock.calls.map((c) => c[0])).toEqual(['fp']); // the expired one observed nothing
+      // its failure is expired too: nothing dropped, nothing joined
+      expect(cache.settleFailure(during)).toBe('expired');
+      expect(cache.joinCurrent(during, conn, observe)).toBeNull();
+      const probe = vi.fn(built('x', 'fp'));
+      await expect(cache.acquire('ws', keyOf('fp'), probe, vi.fn())).resolves.toBe('installed'); // still installed
+      expect(probe).not.toHaveBeenCalled();
+    });
+  }
+
+  it('overtaken and expired side by side: the overtaken ticket joins the identical key, the expired one is superseded', async () => {
+    let generation = 0;
+    const cache = createJiraProviderCache<string>({ generation: () => generation });
+    const expiredTicket = cache.begin('ws');
+    generation += 1; // a workspace switch
+    const overtakenTicket = cache.begin('ws');
+    await cache.acquire(cache.begin('ws'), keyOf('fp'), built('installed', 'fp'), vi.fn());
+    await expect(cache.acquire(overtakenTicket, keyOf('fp'), vi.fn(built('o', 'fp')), vi.fn(), conn)).resolves.toBe('installed');
+    await expect(cache.acquire(expiredTicket, keyOf('fp'), vi.fn(built('e', 'fp')), vi.fn(), conn)).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+  });
+
+  it('an expired resolution after a newer one on the identical key still moves nothing: no build, no replace, no drop', async () => {
+    const cache = createJiraProviderCache<string>();
+    const observe = vi.fn();
+    const during = cache.begin('ws');
+    cache.clear();
+    const fresh = cache.begin('ws');
+    await cache.acquire(fresh, keyOf('fp'), built('installed', 'fp'), observe);
+    await expect(cache.acquire(during, keyOf('fp'), built('own', 'fp'), observe)).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+    cache.dropIfCurrent('ws', 'own'); // its provider was never handed out, so nothing matches
+    await expect(cache.acquire('ws', keyOf('fp'), vi.fn(), vi.fn())).resolves.toBe('installed');
+    expect(observe).toHaveBeenCalledTimes(1);
+  });
 });

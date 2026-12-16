@@ -474,7 +474,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider. Credential resolution is itself protected: a resolution that finishes after a newer
   one, after a credential change in Settings or after a workspace switch can neither install,
   replace nor drop a provider, and the workspace's connection is checked again once the
-  credential resolves. Every tracker-data cache (project and issue lists, search, field values,
+  credential resolves. One expired by a credential change in Settings or a workspace switch is
+  discarded even when the provider installed since uses the very same credential. A YouTrack
+  resolution that finishes after a newer one, a Settings change or a switch is discarded too,
+  and no longer replaces the newer credential identity, which had caused one more reset and
+  re-read of the board. Every tracker-data cache (project and issue lists, search, field values,
   Jira lists and polls, Priority Desk, Daily Review, Runway tickets and import lookups, the
   shared Jira profile) is reset when the connection or credential changes, including when the
   first context is learnt at start-up, so data read under one is never shown under another. A

@@ -32,9 +32,12 @@
 // what that newer resolution installed, when it is for the same connection
 // (`compatible`), as a read started now would; with nothing compatible
 // installed, a success is superseded and a failure is reported to its own
-// caller only. One EXPIRED by a Settings change or a workspace switch only
-// joins an entry for exactly its own key: both moved the context, so the
-// renderer has already discarded the read and asks again.
+// caller only. One EXPIRED by a Settings change or a workspace switch is
+// superseded, even if the entry installed since has exactly its own key: both
+// moved the context, so the renderer has already discarded the read and asks
+// again. (A build that becomes obsolete while it is constructed, by a clear
+// after its ticket was checked, still hands its caller a same-key replacement,
+// as since VERM-204; the guard discards that read.)
 // A current failure drops the workspace's provider.
 // No Electron import, so the rules run under vitest.
 
@@ -110,14 +113,18 @@ export function createJiraProviderCache<P>(opts: { generation?: () => number } =
     async acquire(given, key, build, observe, compatible) {
       const ticket = typeof given === 'string' ? this.begin(given) : given;
       const id = ticket.id;
-      // Only a current ticket may build; an obsolete one may only join.
-      let mayBuild = !expired(ticket) && !overtaken(ticket);
+      // An expired ticket is superseded, even for an entry with exactly its
+      // own key (VERM-248 final review): the Settings change or switch that
+      // expired it moved the context, and the renderer reads again.
+      if (expired(ticket)) throw { ...SUPERSEDED };
+      // Only a current ticket may build; an overtaken one may only join.
+      let mayBuild = !overtaken(ticket);
       if (mayBuild) settled.set(id, ticket.seq);
       else {
         const current = entries.get(id)?.key;
         if (current === undefined) throw { ...SUPERSEDED };
         if (current !== key) {
-          if (expired(ticket) || !compatible?.(current)) throw { ...SUPERSEDED };
+          if (!compatible?.(current)) throw { ...SUPERSEDED };
           key = current; // overtaken: join what the newer resolution installed
         }
       }

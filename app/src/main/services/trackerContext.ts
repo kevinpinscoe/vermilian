@@ -19,10 +19,29 @@
 // changed is discarded whether it answered or failed (`superseded`), so a late
 // response or error from an earlier context never lands in the current one.
 //
+// A resolution is asynchronous, so a caller takes a ticket (begin) before it
+// starts and passes it to observe (VERM-248 final review). A resolution is
+// OBSOLETE once a newer one for the same scope has been observed (overtaken),
+// or a Settings credential change or an active-workspace write happened after
+// its ticket (expired). An obsolete observation is never recorded, so it can
+// never replace the newer identity the next read is compared with. If it
+// differs from that identity while nothing has moved the context since its
+// ticket, the context moves, so its read is discarded and the renderer asks
+// again; otherwise the context has already moved and nothing more happens.
+//
 // In memory only: nothing about availability or contexts is persisted.
 // No Electron import, so the rules run under vitest.
 
 import { createHash } from 'node:crypto';
+
+/** One connection resolution for one scope, taken before it starts (begin). */
+export interface ObservationTicket {
+  readonly scope: string;
+  readonly seq: number;
+  readonly generation: number;
+  readonly invalidations: number;
+  readonly id: string;
+}
 
 /** What a read is refused or discarded with when its context is out of date. */
 export const SUPERSEDED = { reason: 'superseded', message: 'The tracker connection changed while reading; reading again.' } as const;
@@ -30,8 +49,14 @@ export const SUPERSEDED = { reason: 'superseded', message: 'The tracker connecti
 export interface TrackerContext {
   /** The current opaque context id. */
   current(): string;
-  /** Records the connection a read resolved for `scope`; a change moves the id on. */
-  observe(scope: string, material: readonly unknown[]): void;
+  /** Takes a ticket for one connection resolution of `scope`, before it starts. */
+  begin(scope: string): ObservationTicket;
+  /**
+   * Records the connection a read resolved for `scope`; a change moves the id
+   * on. With the resolution's ticket, an obsolete resolution is never
+   * recorded (see the header).
+   */
+  observe(scope: string, material: readonly unknown[], ticket?: ObservationTicket): void;
   /** Moves the id on unconditionally: a credential was changed in Settings. */
   invalidate(): void;
   /**
@@ -57,7 +82,10 @@ export function createTrackerContext(opts: {
   onChange?: (id: string) => void;
 }): TrackerContext {
   const seen = new Map<string, string>();
+  const issued = new Map<string, number>(); // the last ticket given per scope
+  const newest = new Map<string, number>(); // the newest ticket observed per scope
   let epoch = 0;
+  let invalidations = 0;
   let generation = opts.generation();
   let last = `${generation}.${epoch}`;
 
@@ -80,10 +108,29 @@ export function createTrackerContext(opts: {
 
   return {
     current,
-    observe(scope, material) {
-      current();
+    begin(scope) {
+      const now = current();
+      const seq = (issued.get(scope) ?? 0) + 1;
+      issued.set(scope, seq);
+      return { scope, seq, generation, invalidations, id: now };
+    },
+    observe(scope, material, ticket) {
+      const now = current();
       const fp = fingerprintOf(material);
       const before = seen.get(scope);
+      if (ticket) {
+        const expired = ticket.generation !== generation || ticket.invalidations !== invalidations;
+        const overtaken = ticket.seq < (newest.get(scope) ?? 0);
+        if (expired || overtaken) {
+          // Never recorded. Discarded by a context move if none happened since.
+          if (ticket.id === now && before !== undefined && before !== fp) {
+            epoch += 1;
+            publish();
+          }
+          return;
+        }
+        newest.set(scope, ticket.seq);
+      }
       seen.set(scope, fp);
       if (before !== undefined && before !== fp) {
         epoch += 1;
@@ -95,6 +142,7 @@ export function createTrackerContext(opts: {
       // Every scope starts afresh: the next connection seen is the new one,
       // not a second change (so the context moves once per Settings change).
       seen.clear();
+      invalidations += 1;
       epoch += 1;
       publish();
     },

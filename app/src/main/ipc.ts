@@ -425,9 +425,12 @@ let activeWorkspaceTrackerConnection: (cfg: AppConfig) => Promise<TrackerConnect
 });
 async function trackerConnection(cfg: AppConfig): Promise<TrackerConnection> {
   if (isDocumentStorage(workspaceStorageMode())) return activeWorkspaceTrackerConnection(cfg);
+  // The ticket is taken before resolution (VERM-248 final review), so an
+  // obsolete resolution never replaces the identity a newer one recorded.
+  const ticket = trackerContext.begin('youtrack:legacy');
   const token = await loadYtToken(cfg);
   const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.' };
-  trackerContext.observe('youtrack:legacy', ['legacy', ...connectionMaterial(yt)]);
+  trackerContext.observe('youtrack:legacy', ['legacy', ...connectionMaterial(yt)], ticket);
   return yt;
 }
 
@@ -715,9 +718,10 @@ export function registerIpc(): void {
   // own YouTrack connection, resolved with no fallback (VERM-53).
   activeWorkspaceTrackerConnection = async (cfg) => {
     const workspaceId = (await activeWorkspaceContext()).workspaceId;
+    const ticket = trackerContext.begin(`youtrack:${workspaceId}`); // before resolution (VERM-248 final review)
     const yt = await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E);
     // Scoped by workspace: a switch is a new generation, not a changed connection.
-    trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)]);
+    trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)], ticket);
     return yt;
   };
 
@@ -3167,11 +3171,12 @@ export function registerIpc(): void {
       return { ok: true, reader: jiraRunwayReader(r.provider, workspaceAdmission(r.provider, r.doc)) };
     }
     const cfg = await readConfig();
-    const yt =
-      isDocumentStorage(workspaceStorageMode())
-        ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
-        : await trackerConnection(cfg);
-    if (isDocumentStorage(workspaceStorageMode())) trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)]);
+    const perWorkspace = isDocumentStorage(workspaceStorageMode());
+    const ticket = trackerContext.begin(`youtrack:${workspaceId}`); // before resolution (VERM-248 final review)
+    const yt = perWorkspace
+      ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
+      : await trackerConnection(cfg);
+    if (perWorkspace) trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)], ticket);
     if (!yt.ok) return { ok: false, code: 'credential', error: yt.error };
     return { ok: true, reader: youtrackRunwayReader(youtrackTracker(yt.url, yt.token)), serverKey: youtrackServerKey(yt.url) };
   }
