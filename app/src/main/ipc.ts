@@ -1964,6 +1964,10 @@ export function registerIpc(): void {
     if (!still || still.backend.kind !== 'jira' || jiraConnectionOf(still) !== connection) {
       return classifyJiraFailure({ ...SUPERSEDED }, SUPERSEDED.message, credentialRef);
     }
+    // A provider another (newer) resolution installed is usable here only for
+    // this same connection; joining it observes that provider's own credential.
+    const sameConnection = (key: string) => (JSON.parse(key) as unknown[])[0] === connection;
+    const observe = (built: string) => trackerContext.observe(`jira:${workspaceId}`, [connection, built]);
     let token: string;
     if (r.ok) {
       token = r.value;
@@ -1976,10 +1980,24 @@ export function registerIpc(): void {
     } else {
       // Nothing read under the credential that used to resolve stays in use
       // or on screen: its provider is dropped and the context moves on. An
-      // obsolete failure (a newer resolution has settled) changes nothing.
-      if (!jiraProviders.settleFailure(ticket)) return classifyJiraFailure({ ...SUPERSEDED }, SUPERSEDED.message, credentialRef);
+      // obsolete failure drops nothing and moves nothing: overtaken by a newer
+      // resolution, it uses that one's provider if there is one for this
+      // connection, or reports its failure to its own caller only; expired by
+      // a Settings change or a switch, it is superseded (the renderer asks again).
+      const failure = classifyJiraFailure({ message: r.message, reason: 'credential' }, r.message, credentialRef);
+      const settled = jiraProviders.settleFailure(ticket);
+      if (settled === 'expired') return classifyJiraFailure({ ...SUPERSEDED }, SUPERSEDED.message, credentialRef);
+      if (settled === 'overtaken') {
+        const joined = jiraProviders.joinCurrent(ticket, sameConnection, observe);
+        if (!joined) return failure;
+        try {
+          return { ok: true, provider: await joined, doc };
+        } catch (e) {
+          return classifyJiraFailure(e, 'Jira could not be reached.', credentialRef);
+        }
+      }
       trackerContext.observe(`jira:${workspaceId}`, [connection, 'unavailable', r.message]);
-      return classifyJiraFailure({ message: r.message, reason: 'credential' }, r.message, credentialRef);
+      return failure;
     }
     // The fingerprint is a hash kept in this process only; the key and the
     // context material carry it, never the token, and neither crosses IPC.
@@ -1988,9 +2006,7 @@ export function registerIpc(): void {
     // The context material is the connection and the fingerprint the provider
     // was built with, so a provider rebuilt with a different credential moves
     // the context on and what was read under the old one is discarded
-    // (VERM-204).
-    const observe = (built: string) => trackerContext.observe(`jira:${workspaceId}`, [connection, built]);
-
+    // (VERM-204; observe, above).
     const build = async () => {
       const base = await jira.jiraApiBase({ siteUrl, email, cloudId }, token);
       return { provider: createJiraProvider(jira, { base, email, token }, doc.jiraProjects ?? {}), credential };
@@ -1998,7 +2014,7 @@ export function registerIpc(): void {
     try {
       // Race-safe (services/jiraProviderCache.ts): a build overtaken by a
       // credential change is never used, observed or re-cached (VERM-204).
-      return { ok: true, provider: await jiraProviders.acquire(ticket, key, build, observe), doc };
+      return { ok: true, provider: await jiraProviders.acquire(ticket, key, build, observe, sameConnection), doc };
     } catch (e) {
       return classifyJiraFailure(e, 'Jira could not be reached.', credentialRef);
     }

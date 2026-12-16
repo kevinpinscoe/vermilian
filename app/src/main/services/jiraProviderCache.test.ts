@@ -150,14 +150,14 @@ describe('Jira provider cache: credential identity in the key (VERM-248, ADR-001
     const cache = createJiraProviderCache<string>();
     const observe = vi.fn();
     await cache.acquire('ws', 'k', async () => ({ provider: 'p1', credential: 'fp' }), observe);
-    expect(cache.settleFailure(cache.begin('ws'))).toBe(true);
+    expect(cache.settleFailure(cache.begin('ws'))).toBe('current');
     const build = vi.fn(async () => ({ provider: 'p2', credential: 'fp' }));
     await expect(cache.acquire('ws', 'k', build, observe)).resolves.toBe('p2');
     expect(build).toHaveBeenCalledTimes(1);
 
     const slow = deferred();
     const waiting = cache.acquire('ws', 'k2', () => slow.promise, observe);
-    expect(cache.settleFailure(cache.begin('ws'))).toBe(true);
+    expect(cache.settleFailure(cache.begin('ws'))).toBe('current');
     slow.resolve({ provider: 'late', credential: 'fp2' });
     await expect(waiting).rejects.toMatchObject({ reason: SUPERSEDED.reason });
     expect(observe.mock.calls.map((c) => c[0])).not.toContain('fp2');
@@ -168,7 +168,7 @@ describe('Jira provider cache: credential identity in the key (VERM-248, ADR-001
     const observe = vi.fn();
     await cache.acquire('a', 'k', async () => ({ provider: 'pa', credential: 'fa' }), observe);
     await cache.acquire('b', 'k', async () => ({ provider: 'pb', credential: 'fb' }), observe);
-    expect(cache.settleFailure(cache.begin('a'))).toBe(true);
+    expect(cache.settleFailure(cache.begin('a'))).toBe('current');
     const build = vi.fn(async () => ({ provider: 'x', credential: 'fx' }));
     await expect(cache.acquire('b', 'k', build, observe)).resolves.toBe('pb');
     expect(build).not.toHaveBeenCalled();
@@ -212,7 +212,7 @@ describe('Jira provider cache: supersession across credential resolution (VERM-2
     const older = cache.begin('ws'); // its credential source will fail
     const newer = cache.begin('ws');
     await cache.acquire(newer, keyOf('fp'), built('valid', 'fp'), vi.fn());
-    expect(cache.settleFailure(older)).toBe(false); // obsolete: the caller records nothing
+    expect(cache.settleFailure(older)).toBe('overtaken'); // obsolete: the caller records nothing
     const probe = vi.fn(built('x', 'fp'));
     await expect(cache.acquire('ws', keyOf('fp'), probe, vi.fn())).resolves.toBe('valid');
     expect(probe).not.toHaveBeenCalled();
@@ -222,7 +222,7 @@ describe('Jira provider cache: supersession across credential resolution (VERM-2
     const cache = createJiraProviderCache<string>();
     const older = cache.begin('ws');
     const newer = cache.begin('ws');
-    expect(cache.settleFailure(newer)).toBe(true);
+    expect(cache.settleFailure(newer)).toBe('current');
     const oldBuild = vi.fn(built('old', 'fp-old'));
     await expect(cache.acquire(older, keyOf('fp-old'), oldBuild, vi.fn())).rejects.toMatchObject({ reason: SUPERSEDED.reason });
     expect(oldBuild).not.toHaveBeenCalled();
@@ -247,10 +247,10 @@ describe('Jira provider cache: supersession across credential resolution (VERM-2
     const oldBuild = vi.fn(built('old', 'fp-old'));
     await expect(cache.acquire(during, keyOf('fp-old'), oldBuild, vi.fn())).rejects.toMatchObject({ reason: SUPERSEDED.reason });
     expect(oldBuild).not.toHaveBeenCalled();
-    expect(cache.settleFailure(cache.begin('ws'))).toBe(true);
+    expect(cache.settleFailure(cache.begin('ws'))).toBe('current');
     const failedDuring = cache.begin('ws');
     cache.clear();
-    expect(cache.settleFailure(failedDuring)).toBe(false);
+    expect(cache.settleFailure(failedDuring)).toBe('expired');
   });
 
   it('4/5. an active-workspace write during resolution makes it obsolete: it cannot build, install or drop', async () => {
@@ -264,7 +264,7 @@ describe('Jira provider cache: supersession across credential resolution (VERM-2
     expect(build).not.toHaveBeenCalled();
     const failing = cache.begin('ws');
     generation += 1;
-    expect(cache.settleFailure(failing)).toBe(false);
+    expect(cache.settleFailure(failing)).toBe('expired');
     await expect(cache.acquire('ws', keyOf('fp'), vi.fn(), vi.fn())).resolves.toBe('current');
   });
 
@@ -272,7 +272,57 @@ describe('Jira provider cache: supersession across credential resolution (VERM-2
     const cache = createJiraProviderCache<string>();
     const a = cache.begin('a');
     await cache.acquire(cache.begin('b'), keyOf('fb'), built('pb', 'fb'), vi.fn());
-    expect(cache.settleFailure(cache.begin('b'))).toBe(true);
+    expect(cache.settleFailure(cache.begin('b'))).toBe('current');
     await expect(cache.acquire(a, keyOf('fa'), built('pa', 'fa'), vi.fn())).resolves.toBe('pa');
+  });
+
+  // Concurrent reads of one workspace (a board starts several at once) settle
+  // in any order; an overtaken one must still get an answer, not hang as superseded.
+  const conn = (k: string) => (JSON.parse(k) as unknown[])[0] === 'conn';
+
+  it('an overtaken failure joins the newer provider for the same connection; nothing is dropped or rebuilt', async () => {
+    const cache = createJiraProviderCache<string>();
+    const observe = vi.fn();
+    const older = cache.begin('ws');
+    await cache.acquire(cache.begin('ws'), keyOf('fp'), built('valid', 'fp'), observe);
+    expect(cache.settleFailure(older)).toBe('overtaken');
+    await expect(cache.joinCurrent(older, conn, observe)).resolves.toBe('valid');
+    expect(observe.mock.calls.map((c) => c[0])).toEqual(['fp', 'fp']);
+  });
+
+  it('an overtaken failure with no compatible provider installed gets null (its caller reports its own failure)', () => {
+    const cache = createJiraProviderCache<string>();
+    const older = cache.begin('ws');
+    expect(cache.settleFailure(cache.begin('ws'))).toBe('current');
+    expect(cache.settleFailure(older)).toBe('overtaken');
+    expect(cache.joinCurrent(older, conn, vi.fn())).toBeNull();
+  });
+
+  it('an overtaken resolution never joins a provider for another connection', async () => {
+    const cache = createJiraProviderCache<string>();
+    const older = cache.begin('ws');
+    await cache.acquire(cache.begin('ws'), JSON.stringify(['other-site', 'fp']), built('other', 'fp'), vi.fn());
+    expect(cache.joinCurrent(older, conn, vi.fn())).toBeNull();
+    await expect(cache.acquire(older, keyOf('fp-old'), built('old', 'fp-old'), vi.fn(), conn)).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+  });
+
+  it('an overtaken success with the old credential joins the newer provider (never its own)', async () => {
+    const cache = createJiraProviderCache<string>();
+    const observe = vi.fn();
+    const older = cache.begin('ws');
+    await cache.acquire(cache.begin('ws'), keyOf('fp-new'), built('new', 'fp-new'), observe);
+    const oldBuild = vi.fn(built('old', 'fp-old'));
+    await expect(cache.acquire(older, keyOf('fp-old'), oldBuild, observe, conn)).resolves.toBe('new');
+    expect(oldBuild).not.toHaveBeenCalled();
+    expect(observe.mock.calls.map((c) => c[0])).not.toContain('fp-old');
+  });
+
+  it('an expired resolution never joins a provider for another key', async () => {
+    const cache = createJiraProviderCache<string>();
+    const during = cache.begin('ws');
+    cache.clear();
+    await cache.acquire(cache.begin('ws'), keyOf('fp-new'), built('new', 'fp-new'), vi.fn());
+    expect(cache.joinCurrent(during, conn, vi.fn())).toBeNull();
+    await expect(cache.acquire(during, keyOf('fp-old'), built('old', 'fp-old'), vi.fn(), conn)).rejects.toMatchObject({ reason: SUPERSEDED.reason });
   });
 });

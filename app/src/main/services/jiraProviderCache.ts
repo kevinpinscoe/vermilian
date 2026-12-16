@@ -27,11 +27,15 @@
 //   - a newer ticket for the same workspace has settled (resolved, either way);
 //   - a credential changed in Settings (clear) after it was taken; or
 //   - the active workspace was written after it was taken (generation).
-// An obsolete successful resolution never builds, replaces or observes; it may
-// only join the current entry when that is for exactly its own key (the same
-// connection and credential, so nothing it could install differs). An obsolete
-// failed resolution never drops anything or moves the context (settleFailure
-// returns false). A current failure drops the workspace's provider.
+// An obsolete resolution never builds, replaces, drops or moves the context.
+// One OVERTAKEN by a newer resolution (concurrent reads of one workspace) uses
+// what that newer resolution installed, when it is for the same connection
+// (`compatible`), as a read started now would; with nothing compatible
+// installed, a success is superseded and a failure is reported to its own
+// caller only. One EXPIRED by a Settings change or a workspace switch only
+// joins an entry for exactly its own key: both moved the context, so the
+// renderer has already discarded the read and asks again.
+// A current failure drops the workspace's provider.
 // No Electron import, so the rules run under vitest.
 
 import { SUPERSEDED } from './trackerContext';
@@ -66,14 +70,20 @@ export interface JiraProviderCache<P> {
    * the build's failure only when that build is still current, and SUPERSEDED
    * when the ticket or its build became obsolete with no current same-key
    * entry to join. A workspace id instead of a ticket takes a fresh ticket.
+   * An overtaken ticket joins the current entry if `compatible` accepts its key.
    */
-  acquire(ticket: ResolutionTicket | string, key: string, build: () => Promise<BuiltProvider<P>>, observe: (credential: string) => void): Promise<P>;
+  acquire(
+    ticket: ResolutionTicket | string, key: string, build: () => Promise<BuiltProvider<P>>,
+    observe: (credential: string) => void, compatible?: (key: string) => boolean,
+  ): Promise<P>;
   /**
-   * The ticket's resolution failed. If the ticket is still current, drops the
-   * workspace's provider and returns true (the caller then records the
-   * failure); if it is obsolete, changes nothing and returns false.
+   * The ticket's resolution failed. 'current': the workspace's provider is
+   * dropped (the caller then records the failure). 'overtaken' or 'expired':
+   * nothing is changed (see joinCurrent).
    */
-  settleFailure(ticket: ResolutionTicket): boolean;
+  settleFailure(ticket: ResolutionTicket): 'current' | 'overtaken' | 'expired';
+  /** For an overtaken ticket: the current provider if `compatible` accepts it; otherwise null. */
+  joinCurrent(ticket: ResolutionTicket, compatible: (key: string) => boolean, observe: (credential: string) => void): Promise<P> | null;
   /** Drops `id`'s provider after a failed request, only if it is still `provider`. */
   dropIfCurrent(id: string, provider: P): void;
   /** A credential changed: every provider, every build and every ticket in flight is obsolete. */
@@ -97,14 +107,20 @@ export function createJiraProviderCache<P>(opts: { generation?: () => number } =
       issued.set(id, seq);
       return { id, seq, epoch, generation: generation() };
     },
-    async acquire(given, key, build, observe) {
+    async acquire(given, key, build, observe, compatible) {
       const ticket = typeof given === 'string' ? this.begin(given) : given;
       const id = ticket.id;
-      // Only a current ticket may build; an obsolete one may only join an
-      // entry for exactly its own key.
+      // Only a current ticket may build; an obsolete one may only join.
       let mayBuild = !expired(ticket) && !overtaken(ticket);
       if (mayBuild) settled.set(id, ticket.seq);
-      else if (entries.get(id)?.key !== key) throw { ...SUPERSEDED };
+      else {
+        const current = entries.get(id)?.key;
+        if (current === undefined) throw { ...SUPERSEDED };
+        if (current !== key) {
+          if (expired(ticket) || !compatible?.(current)) throw { ...SUPERSEDED };
+          key = current; // overtaken: join what the newer resolution installed
+        }
+      }
       for (;;) {
         let entry = entries.get(id);
         if (!entry || entry.key !== key) {
@@ -128,10 +144,16 @@ export function createJiraProviderCache<P>(opts: { generation?: () => number } =
       }
     },
     settleFailure(ticket) {
-      if (expired(ticket) || overtaken(ticket)) return false;
+      if (expired(ticket)) return 'expired';
+      if (overtaken(ticket)) return 'overtaken';
       settled.set(ticket.id, ticket.seq);
       entries.delete(ticket.id);
-      return true;
+      return 'current';
+    },
+    joinCurrent(ticket, compatible, observe) {
+      const current = entries.get(ticket.id)?.key;
+      if (expired(ticket) || !overtaken(ticket) || current === undefined || !compatible(current)) return null;
+      return this.acquire(ticket, current, () => Promise.reject({ ...SUPERSEDED }), observe, compatible);
     },
     dropIfCurrent(id, provider) {
       const entry = entries.get(id);
