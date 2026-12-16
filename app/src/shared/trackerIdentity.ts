@@ -116,34 +116,64 @@ export function credentialRefBindings(docs: readonly WorkspaceDocument[]): Map<s
   return out;
 }
 
+/**
+ * Whether an imported credential reference may be used for a tracker. This is
+ * credential IDENTITY only (which tracker the reference is bound to): it says
+ * nothing about availability (whether a source resolves on this computer) or
+ * authentication (whether the tracker accepts it), which are checked when the
+ * connection is opened. A locally configured source for the reference never
+ * counts as a binding.
+ */
 export type CredentialRefCheck =
-  /** Bound here to the same tracker, or not yet bound here at all. */
-  | { ok: true; ref: string; boundHere: boolean }
-  /** Bound here to a different tracker: reported, and not used. */
-  | { ok: false; code: 'mismatch'; ref: string; expected: TrackerIdentity; boundTo: TrackerIdentity[]; message: string };
+  /** Bound here exclusively to the same tracker, or explicitly bound to it by the user. */
+  | { ok: true; ref: string; binding: 'existing' | 'explicit' }
+  /** Bound here to a different tracker only: refused, and not used. */
+  | { ok: false; code: 'mismatch'; ref: string; expected: TrackerIdentity; boundTo: TrackerIdentity[]; message: string }
+  /** Bound here to the same tracker AND to another: which one it means is unknown, so it is not used. */
+  | { ok: false; code: 'ambiguous'; ref: string; expected: TrackerIdentity; boundTo: TrackerIdentity[]; message: string }
+  /** Not bound to any tracker here: unresolved until the user binds it to the intended tracker. */
+  | { ok: false; code: 'unbound'; ref: string; expected: TrackerIdentity; boundTo: []; message: string };
 
 /**
  * Whether an imported credential reference may be used for `tracker`, the
- * tracker it was recorded with. A same-named reference already bound on this
- * computer to another server is a mismatch: it would send this computer's
- * credential for that server to the imported one.
+ * tracker it was recorded with (VERM-248, fail closed). Only a reference bound
+ * on this computer exclusively to that tracker resolves on its own, so a
+ * credential is reused across workspaces of the same verified tracker. A
+ * reference also bound to another tracker is ambiguous; one bound only to
+ * others is a mismatch; one bound to nothing is unbound until `explicit`, the
+ * user's own binding of it to this tracker, is given. An explicit binding
+ * never overrides a mismatch or an ambiguity. Nothing here falls back to
+ * another reference, workspace or the Settings connection.
  */
 export function checkImportedCredentialRef(
   ref: string,
   tracker: TrackerIdentity,
   bindings: ReadonlyMap<string, readonly TrackerIdentity[]>,
+  explicit?: TrackerIdentity,
 ): CredentialRefCheck {
-  const bound = bindings.get(ref) ?? [];
-  if (bound.length === 0) return { ok: true, ref, boundHere: false };
-  if (bound.some((t) => sameTracker(t, tracker))) return { ok: true, ref, boundHere: true };
+  const bound = [...(bindings.get(ref) ?? [])];
+  const same = bound.filter((t) => sameTracker(t, tracker));
+  const others = bound.filter((t) => !sameTracker(t, tracker));
+  if (bound.length === 0) {
+    if (explicit && sameTracker(explicit, tracker)) return { ok: true, ref, binding: 'explicit' };
+    return {
+      ok: false, code: 'unbound', ref, expected: tracker, boundTo: [],
+      message: `The credential reference "${ref}" is not bound to any tracker on this computer. ` +
+        `Bind it to ${tracker.server} before it is used for the imported workspace.`,
+    };
+  }
+  if (others.length === 0) return { ok: true, ref, binding: 'existing' };
+  const servers = others.map((t) => t.server).join(', ');
+  if (same.length > 0) {
+    return {
+      ok: false, code: 'ambiguous', ref, expected: tracker, boundTo: bound,
+      message: `The credential reference "${ref}" is used on this computer for ${tracker.server} and also for ${servers}. ` +
+        `It is not used for the imported workspace; choose a reference bound only to ${tracker.server}.`,
+    };
+  }
   return {
-    ok: false,
-    code: 'mismatch',
-    ref,
-    expected: tracker,
-    boundTo: [...bound],
-    message:
-      `The credential reference "${ref}" is used on this computer for ${bound.map((t) => t.server).join(', ')}, ` +
+    ok: false, code: 'mismatch', ref, expected: tracker, boundTo: bound,
+    message: `The credential reference "${ref}" is used on this computer for ${servers}, ` +
       `not ${tracker.server}. It is not used for the imported workspace; choose or create a reference for ${tracker.server}.`,
   };
 }

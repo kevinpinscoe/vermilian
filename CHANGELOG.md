@@ -471,17 +471,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolved before every Jira read and its fingerprint (a hash kept in the main process) is part
   of the cached provider's key, so the old token is never used again, and what was read under
   it, including a late answer, is discarded. A credential that stops resolving drops the
-  provider. Every tracker-data cache in the window (project lists, issue lists, search, field
-  values, Jira lists) is reset when the connection or credential changes, so data read under
-  one is never shown under another; rollbacks after a failed save never put it back. A
+  provider. Credential resolution is itself protected: a resolution that finishes after a newer
+  one, after a credential change in Settings or after a workspace switch can neither install,
+  replace nor drop a provider, and the workspace's connection is checked again once the
+  credential resolves. Every tracker-data cache (project and issue lists, search, field values,
+  Jira lists and polls, Priority Desk, Daily Review, Runway tickets and import lookups, the
+  shared Jira profile) is reset when the connection or credential changes, including when the
+  first context is learnt at start-up, so data read under one is never shown under another. A
+  late Jira poll or read is checked against the context it was asked under before it touches
+  the board, and rollbacks after a failed save never put old data back. A
   workspace switch now also supersedes a tracker read that began while the switch was being
   written, which could otherwise resolve the previous workspace's connection under the new
   workspace. A new Jira token saved from the reconnect state, or a new source set in Settings,
   reconnects the board without **Try again**. New
   shared rules (`trackerIdentity`) for the coming import: memberships match by tracker kind,
-  server and internal ID, a short-name match is only a suggestion needing confirmation, an
-  imported credential reference bound here to another server is a typed mismatch, and exports
-  are screened for secrets and credential-source configuration.
+  server and internal ID, and a short-name match is only a suggestion needing confirmation. An
+  imported credential reference resolves only when it is bound here exclusively to the same
+  tracker. One also bound to another tracker is ambiguous, one bound only to another is a
+  mismatch, and one bound to none stays unresolved until it is bound explicitly, even when a
+  credential source for it is configured. Exports are screened for secrets and
+  credential-source configuration.
 - **tar raised to 7.5.24 in the build toolchain** (VERM-193), fixing Dependabot alert 117
   (GHSA-ph3c-p786-j4rp). tar is reached only through node-gyp in the Electron Forge toolchain and is
   not part of the packaged app. tar's remaining alerts are fixed only in tar 8, which node-gyp

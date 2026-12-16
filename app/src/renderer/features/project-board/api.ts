@@ -10,7 +10,7 @@ interface PatchRollback { prevBase?: BoardIssue[]; prevAll?: BoardIssue[]; conte
 // Puts the lists back as they were before the optimistic edit, only while the
 // tracker context is the one they were read under (VERM-248): after a
 // connection or credential change they were reset, and are never restored.
-function rollBack(qc: ReturnType<typeof useQueryClient>, projectShortName: string, ctx: PatchRollback | undefined): void {
+export function rollBack(qc: ReturnType<typeof useQueryClient>, projectShortName: string, ctx: PatchRollback | undefined): void {
   if (!ctx || !contextUnchanged(qc, ctx.context)) return;
   const baseKey = ['youtrack', 'issues', projectShortName];
   if (ctx.prevBase) qc.setQueryData(baseKey, ctx.prevBase);

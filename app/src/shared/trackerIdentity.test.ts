@@ -95,22 +95,46 @@ describe('imported credential references (VERM-248, ADR-0015 D14)', () => {
     expect(bindings.has('anthropic')).toBe(false);
   });
 
-  it('a reference bound here to the recorded tracker may be used', () => {
-    expect(checkImportedCredentialRef('youtrack', YT_A, bindings)).toEqual({ ok: true, ref: 'youtrack', boundHere: true });
+  it('a reference bound here exclusively to the recorded tracker may be used (same-tracker reuse)', () => {
+    expect(checkImportedCredentialRef('youtrack', YT_A, bindings)).toEqual({ ok: true, ref: 'youtrack', binding: 'existing' });
+    // the same tracker written differently is the same verified identity
+    const written = trackerIdentityOf({ kind: 'youtrack', serverUrl: 'https://YouTrack.A.example/', credentialRef: 'youtrack' });
+    expect(written && checkImportedCredentialRef('youtrack', written, bindings)).toMatchObject({ ok: true });
   });
 
-  it('a reference not bound here may be used, and is not yet bound', () => {
-    expect(checkImportedCredentialRef('youtrack-b', YT_B, bindings)).toEqual({ ok: true, ref: 'youtrack-b', boundHere: false });
+  it('a reference not bound here is unresolved, even with a source configured locally, until explicitly bound', () => {
+    // A configured source (a command, file or vault scope for "youtrack-b")
+    // is availability, not identity: it is not an input here and binds nothing.
+    const r = checkImportedCredentialRef('youtrack-b', YT_B, bindings);
+    expect(r).toMatchObject({ ok: false, code: 'unbound', ref: 'youtrack-b', expected: YT_B, boundTo: [] });
+    expect(checkImportedCredentialRef('youtrack-b', YT_B, bindings, YT_B)).toEqual({ ok: true, ref: 'youtrack-b', binding: 'explicit' });
+    // an explicit binding to another tracker binds nothing for this one
+    expect(checkImportedCredentialRef('youtrack-b', YT_B, bindings, YT_A)).toMatchObject({ ok: false, code: 'unbound' });
   });
 
   it('a same-named reference bound here to a different server is a typed mismatch and is not used', () => {
     const r = checkImportedCredentialRef('youtrack', YT_B, bindings);
     expect(r).toMatchObject({ ok: false, code: 'mismatch', ref: 'youtrack', expected: YT_B, boundTo: [YT_A] });
     expect(!r.ok && r.message).toContain('https://youtrack.b.example');
+    // an explicit binding never overrides a mismatch
+    expect(checkImportedCredentialRef('youtrack', YT_B, bindings, YT_B)).toMatchObject({ ok: false, code: 'mismatch' });
   });
 
   it('a same-named reference bound to another tracker kind on the same host is a mismatch', () => {
     expect(checkImportedCredentialRef('jira', { kind: 'youtrack', server: JIRA_A.server }, bindings)).toMatchObject({ ok: false, code: 'mismatch' });
+  });
+
+  it('a reference with both a matching and a conflicting binding is ambiguous and is not used', () => {
+    const conflicting = credentialRefBindings([
+      ...local,
+      doc('w5', { kind: 'youtrack', serverUrl: 'https://youtrack.b.example', credentialRef: 'youtrack' }),
+    ]);
+    expect(conflicting.get('youtrack')).toEqual([YT_A, YT_B]);
+    for (const target of [YT_A, YT_B]) {
+      const r = checkImportedCredentialRef('youtrack', target, conflicting);
+      expect(r).toMatchObject({ ok: false, code: 'ambiguous', ref: 'youtrack', expected: target, boundTo: [YT_A, YT_B] });
+      expect(checkImportedCredentialRef('youtrack', target, conflicting, target)).toMatchObject({ ok: false, code: 'ambiguous' });
+    }
   });
 });
 

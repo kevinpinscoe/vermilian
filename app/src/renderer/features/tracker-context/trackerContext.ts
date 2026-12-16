@@ -16,22 +16,32 @@ export const TRACKER_CONTEXT_QUERY_KEY = ['tracker-context'] as const;
 
 /** The current tracker context id; null until it is known (affected reads wait). */
 export function useTrackerContext(): string | null {
-  const q = useQuery({
+  // Never fetched here: followTrackerContext adopts every id, the first one
+  // included, so a late answer can never overwrite a newer id unreset.
+  const q = useQuery<string>({
     queryKey: TRACKER_CONTEXT_QUERY_KEY,
     queryFn: () => window.vermilian.getTrackerContext(),
+    enabled: false,
     staleTime: Infinity,
   });
   return q.data ?? null;
 }
 
 /**
- * Follows main's context changes; called once, by Providers. Every other
+ * Adopts main's first context id and follows its changes; called once, by Providers. Every other
  * tracker-data cache is reset before a new id is adopted (VERM-248,
  * trackerCacheIsolation.ts).
  */
 export function followTrackerContext(queryClient: QueryClient): void {
+  // The first id is asked for once; an id pushed meanwhile is newer, and the
+  // answer is then dropped (VERM-248 review).
+  let pushed = false;
   window.vermilian.onTrackerContextChanged((id) => {
+    pushed = true;
     void adoptTrackerContext(queryClient, id);
+  });
+  void window.vermilian.getTrackerContext().then((id) => {
+    if (!pushed) void adoptTrackerContext(queryClient, id);
   });
 }
 

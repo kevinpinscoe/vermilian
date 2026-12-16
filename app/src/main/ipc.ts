@@ -3,7 +3,7 @@ import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
 import { classifyTicketReadError, trackerIpcError } from '../shared/ticketAvailability';
 import { createJiraProviderCache } from './services/jiraProviderCache';
-import { createTrackerContext, credentialMaterial } from './services/trackerContext';
+import { createTrackerContext, credentialMaterial, SUPERSEDED } from './services/trackerContext';
 import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
@@ -1903,15 +1903,16 @@ export function registerIpc(): void {
   // probed once rather than on every board refresh, and dropped on any
   // failure so a revoked token or changed source is picked up on the next
   // call. The token never leaves the main process.
-  const jiraProviders = createJiraProviderCache<JiraProvider>();
+  // Tickets lapse when the active workspace is written (VERM-248 review).
+  const jiraProviders = createJiraProviderCache<JiraProvider>({ generation: activeWorkspaceGeneration });
 
   // A credential changed in Settings (VERM-204): every cached Jira provider is
   // dropped, so the next read resolves the credential again, and the tracker
   // context moves on, so reads in flight under the old credential are
   // discarded and the renderer stops showing what was cached under it. Called
   // after the write, whether or not it succeeded. A credential replaced outside
-  // Vermilian (a rewritten file, a rotated vault item) is not seen until a
-  // request fails or Vermilian restarts (VERM-138).
+  // Vermilian (a rewritten file, a rotated vault item) is seen on the next read,
+  // because every read resolves it again (VERM-248, workspaceJiraProvider).
   function credentialsChanged(): void {
     jiraProviders.clear();
     trackerContext.invalidate();
@@ -1944,13 +1945,25 @@ export function registerIpc(): void {
     }
     if (doc.backend.kind !== 'jira') return fail(`"${doc.name}" is not a Jira workspace.`);
     const { siteUrl, email, cloudId, credentialRef } = doc.backend;
-    const connection = JSON.stringify([siteUrl, email, cloudId, credentialRef, doc.jiraProjects ?? {}]);
+    const connection = jiraConnectionOf(doc);
     // The credential is resolved before every acquire, as YouTrack's is
     // (VERM-248, ADR-0015 D14): a token replaced behind the same reference,
     // in Settings or outside Vermilian (a rewritten file, a changed command
     // output, a rotated vault item), is seen on the next read. Only the token
     // probe is cached with the provider.
+    // The ticket is taken before resolution starts (VERM-248 review), so a
+    // resolution overtaken by a newer one, a Settings credential change or an
+    // active-workspace write can neither install, replace nor drop a provider.
+    const ticket = jiraProviders.begin(workspaceId);
     const r = await resolveWorkspaceCredential({ workspaceId, credentialRef }, await readConfig(), credentialSourceIO);
+    // Revalidated after resolution, before any use: the workspace must still
+    // exist with the same tracker, account, credential reference and project
+    // settings, or what was resolved belongs to an obsolete connection.
+    const now = await workspaceEntry(workspaceId);
+    const still = now.ok && now.entry.status === 'ok' ? now.entry.document : null;
+    if (!still || still.backend.kind !== 'jira' || jiraConnectionOf(still) !== connection) {
+      return classifyJiraFailure({ ...SUPERSEDED }, SUPERSEDED.message, credentialRef);
+    }
     let token: string;
     if (r.ok) {
       token = r.value;
@@ -1962,8 +1975,9 @@ export function registerIpc(): void {
       token = process.env.VERMILIAN_E2E_JIRA_401 === '1' ? FAKE_JIRA_BAD_TOKEN : 'e2e-jira-token';
     } else {
       // Nothing read under the credential that used to resolve stays in use
-      // or on screen: its provider is dropped and the context moves on.
-      jiraProviders.drop(workspaceId);
+      // or on screen: its provider is dropped and the context moves on. An
+      // obsolete failure (a newer resolution has settled) changes nothing.
+      if (!jiraProviders.settleFailure(ticket)) return classifyJiraFailure({ ...SUPERSEDED }, SUPERSEDED.message, credentialRef);
       trackerContext.observe(`jira:${workspaceId}`, [connection, 'unavailable', r.message]);
       return classifyJiraFailure({ message: r.message, reason: 'credential' }, r.message, credentialRef);
     }
@@ -1984,10 +1998,18 @@ export function registerIpc(): void {
     try {
       // Race-safe (services/jiraProviderCache.ts): a build overtaken by a
       // credential change is never used, observed or re-cached (VERM-204).
-      return { ok: true, provider: await jiraProviders.acquire(workspaceId, key, build, observe), doc };
+      return { ok: true, provider: await jiraProviders.acquire(ticket, key, build, observe), doc };
     } catch (e) {
       return classifyJiraFailure(e, 'Jira could not be reached.', credentialRef);
     }
+  }
+
+  // Everything about a Jira workspace's connection but the credential value:
+  // site, account, cloud, credential reference and per-project settings.
+  function jiraConnectionOf(doc: WorkspaceDocument): string {
+    if (doc.backend.kind !== 'jira') return '';
+    const { siteUrl, email, cloudId, credentialRef } = doc.backend;
+    return JSON.stringify([siteUrl, email, cloudId, credentialRef, doc.jiraProjects ?? {}]);
   }
 
   function classifyJiraFailure(e: unknown, fallback: string, credentialRef: string | null): WorkspaceJiraFailure {

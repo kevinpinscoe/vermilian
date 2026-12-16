@@ -22,20 +22,52 @@
 // Pure apart from the QueryClient it is given, so it runs under vitest.
 
 import type { QueryClient, QueryKey } from '@tanstack/react-query';
+import { classifyTicketReadError, TrackerReadError } from '../../../shared/ticketAvailability';
 
 /** Where the current context id is kept (TRACKER_CONTEXT_QUERY_KEY in trackerContext.ts). */
 const CONTEXT_KEY = ['tracker-context'] as const;
 
 /**
- * Whether a query holds data read from a tracker: anything under 'youtrack'
- * or 'jira', a per-workspace Jira read ('workspace', 'jira-…'), and the Runway
- * tickets. Local data — configuration, workspace documents, board settings,
- * Runway rows, credential status — is not tracker data and is left alone.
+ * Every query-key root the renderer uses, classified (VERM-248 review). A
+ * root that is in neither list fails the source scan in
+ * trackerCacheIsolation.test.ts, so a new cache must be accounted for here.
+ *
+ * Tracker data: anything read from a tracker, or derived from such a read.
+ */
+export const TRACKER_DATA_ROOTS = [
+  'youtrack', // issues, projects, field values, master plan, Daily Review, priority orders, ticket detail
+  'jira', // the legacy Jira board
+  'runway-tickets', // Runway tickets read from their trackers
+  'runway-import-identity', // which tracker items a Runway import names
+  'jira-profile', // the shared Jira profile, read from YouTrack
+] as const;
+
+/** Under 'workspace': per-workspace Jira reads are tracker data ('jira-…'); these are local. */
+export const LOCAL_WORKSPACE_SUBKEYS = ['active', 'config', 'storage-status', 'unsaved-default'] as const;
+
+/** Local data: configuration, workspace documents, board settings, Runway rows, credential status. */
+export const LOCAL_DATA_ROOTS = [
+  'tracker-context', 'config', 'cred-status', 'settings-damage', 'openbao-state', 'board-config',
+  'credential-ref-status', 'credential-ref-save-error', 'runway-items', 'runway-clear-recovery',
+  'priorityDesk', 'save-workspace-config', 'saveConfig',
+] as const;
+
+/**
+ * Whether a query holds data read from a tracker: a TRACKER_DATA_ROOTS root,
+ * or a per-workspace Jira read ('workspace', 'jira-…'). Local data is left alone.
  */
 export function isTrackerDataKey(key: QueryKey): boolean {
   const [root, sub] = key;
-  if (root === 'youtrack' || root === 'jira' || root === 'runway-tickets') return true;
+  if ((TRACKER_DATA_ROOTS as readonly unknown[]).includes(root)) return true;
   return root === 'workspace' && typeof sub === 'string' && sub.startsWith('jira-');
+}
+
+/**
+ * The error a renderer-side read ends with when the context moved while it
+ * ran: shown as loading, never as an error, and never stored as data.
+ */
+export function supersededRead(): TrackerReadError {
+  return new TrackerReadError(classifyTicketReadError({ reason: 'superseded', message: 'The tracker connection changed while reading; reading again.' }));
 }
 
 /** The context id the renderer currently holds, or null before it is known. */
@@ -51,12 +83,13 @@ export function contextUnchanged(queryClient: QueryClient, since: string | null)
 /**
  * Adopts a new context id. When it differs from the one held, every
  * tracker-data query is reset first (dropping its data and cancelling a read in
- * flight), then the id is published. The first id seen resets nothing.
+ * flight), then the id is published. The first id resets too: anything read
+ * before the renderer knew its context was read under an unidentified one.
  */
 export function adoptTrackerContext(queryClient: QueryClient, id: string): Promise<void> {
   const held = currentTrackerContext(queryClient);
   if (held === id) return Promise.resolve();
-  const reset = held === null ? Promise.resolve() : queryClient.resetQueries({ predicate: (q) => isTrackerDataKey(q.queryKey) });
+  const reset = queryClient.resetQueries({ predicate: (q) => isTrackerDataKey(q.queryKey) });
   queryClient.setQueryData(CONTEXT_KEY, id);
   return reset;
 }

@@ -146,31 +146,133 @@ describe('Jira provider cache: credential identity in the key (VERM-248, ADR-001
     expect(observe.mock.calls.map((c) => c[0])).toEqual(['fp-old', 'fp-new']);
   });
 
-  it('drop removes the provider, and a build in flight when it happened is superseded, never cached', async () => {
+  it('a current failed resolution drops the provider, and a build in flight when it happened is superseded, never cached', async () => {
     const cache = createJiraProviderCache<string>();
     const observe = vi.fn();
     await cache.acquire('ws', 'k', async () => ({ provider: 'p1', credential: 'fp' }), observe);
-    cache.drop('ws');
+    expect(cache.settleFailure(cache.begin('ws'))).toBe(true);
     const build = vi.fn(async () => ({ provider: 'p2', credential: 'fp' }));
     await expect(cache.acquire('ws', 'k', build, observe)).resolves.toBe('p2');
     expect(build).toHaveBeenCalledTimes(1);
 
     const slow = deferred();
     const waiting = cache.acquire('ws', 'k2', () => slow.promise, observe);
-    cache.drop('ws');
+    expect(cache.settleFailure(cache.begin('ws'))).toBe(true);
     slow.resolve({ provider: 'late', credential: 'fp2' });
     await expect(waiting).rejects.toMatchObject({ reason: SUPERSEDED.reason });
     expect(observe.mock.calls.map((c) => c[0])).not.toContain('fp2');
   });
 
-  it('drop affects only its own workspace', async () => {
+  it('a failed resolution affects only its own workspace', async () => {
     const cache = createJiraProviderCache<string>();
     const observe = vi.fn();
     await cache.acquire('a', 'k', async () => ({ provider: 'pa', credential: 'fa' }), observe);
     await cache.acquire('b', 'k', async () => ({ provider: 'pb', credential: 'fb' }), observe);
-    cache.drop('a');
+    expect(cache.settleFailure(cache.begin('a'))).toBe(true);
     const build = vi.fn(async () => ({ provider: 'x', credential: 'fx' }));
     await expect(cache.acquire('b', 'k', build, observe)).resolves.toBe('pb');
     expect(build).not.toHaveBeenCalled();
+  });
+});
+
+// PR 337 review: the protection starts before credential resolution, which is
+// asynchronous. Each case orders the resolutions by hand (begin = resolution
+// starts; acquire/settleFailure = it completes), with no timers.
+describe('Jira provider cache: supersession across credential resolution (VERM-248 review)', () => {
+  const keyOf = (fp: string) => JSON.stringify(['conn', fp]);
+  const built = (provider: string, credential: string) => async () => ({ provider, credential });
+
+  it('1. an older resolution completing after a newer successful one never replaces, rebuilds or observes', async () => {
+    const cache = createJiraProviderCache<string>();
+    const observe = vi.fn();
+    const older = cache.begin('ws'); // resolves the old token, slowly
+    const newer = cache.begin('ws'); // resolves the rotated token
+    await expect(cache.acquire(newer, keyOf('fp-new'), built('new', 'fp-new'), observe)).resolves.toBe('new');
+    const oldBuild = vi.fn(built('old', 'fp-old'));
+    await expect(cache.acquire(older, keyOf('fp-old'), oldBuild, observe)).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+    expect(oldBuild).not.toHaveBeenCalled();
+    expect(observe.mock.calls.map((c) => c[0])).toEqual(['fp-new']);
+    const probe = vi.fn(built('x', 'fp-new'));
+    await expect(cache.acquire('ws', keyOf('fp-new'), probe, observe)).resolves.toBe('new'); // still cached
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('1b. an older resolution of the very same credential joins the newer provider (no extra build, nothing replaced)', async () => {
+    const cache = createJiraProviderCache<string>();
+    const older = cache.begin('ws');
+    const newer = cache.begin('ws');
+    await cache.acquire(newer, keyOf('fp'), built('p', 'fp'), vi.fn());
+    const again = vi.fn(built('p2', 'fp'));
+    await expect(cache.acquire(older, keyOf('fp'), again, vi.fn())).resolves.toBe('p');
+    expect(again).not.toHaveBeenCalled();
+  });
+
+  it('2. an older failed resolution completing after a newer valid provider is installed drops nothing', async () => {
+    const cache = createJiraProviderCache<string>();
+    const older = cache.begin('ws'); // its credential source will fail
+    const newer = cache.begin('ws');
+    await cache.acquire(newer, keyOf('fp'), built('valid', 'fp'), vi.fn());
+    expect(cache.settleFailure(older)).toBe(false); // obsolete: the caller records nothing
+    const probe = vi.fn(built('x', 'fp'));
+    await expect(cache.acquire('ws', keyOf('fp'), probe, vi.fn())).resolves.toBe('valid');
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('2b. a newer failure after an older resolution began makes the older one obsolete', async () => {
+    const cache = createJiraProviderCache<string>();
+    const older = cache.begin('ws');
+    const newer = cache.begin('ws');
+    expect(cache.settleFailure(newer)).toBe(true);
+    const oldBuild = vi.fn(built('old', 'fp-old'));
+    await expect(cache.acquire(older, keyOf('fp-old'), oldBuild, vi.fn())).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+    expect(oldBuild).not.toHaveBeenCalled();
+  });
+
+  it('3. a rotation while provider construction is in flight: the old build is never used, observed or cached', async () => {
+    const cache = createJiraProviderCache<string>();
+    const observe = vi.fn();
+    const slow = deferred();
+    const first = cache.acquire(cache.begin('ws'), keyOf('fp-old'), () => slow.promise, observe);
+    // the token is rotated at its source; the next read resolves the new one
+    await expect(cache.acquire(cache.begin('ws'), keyOf('fp-new'), built('new', 'fp-new'), observe)).resolves.toBe('new');
+    slow.resolve({ provider: 'old', credential: 'fp-old' });
+    await expect(first).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+    expect(observe.mock.calls.map((c) => c[0])).toEqual(['fp-new']);
+  });
+
+  it('a credential changed in Settings during resolution makes it obsolete (clear)', async () => {
+    const cache = createJiraProviderCache<string>();
+    const during = cache.begin('ws');
+    cache.clear();
+    const oldBuild = vi.fn(built('old', 'fp-old'));
+    await expect(cache.acquire(during, keyOf('fp-old'), oldBuild, vi.fn())).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+    expect(oldBuild).not.toHaveBeenCalled();
+    expect(cache.settleFailure(cache.begin('ws'))).toBe(true);
+    const failedDuring = cache.begin('ws');
+    cache.clear();
+    expect(cache.settleFailure(failedDuring)).toBe(false);
+  });
+
+  it('4/5. an active-workspace write during resolution makes it obsolete: it cannot build, install or drop', async () => {
+    let generation = 0;
+    const cache = createJiraProviderCache<string>({ generation: () => generation });
+    await cache.acquire(cache.begin('ws'), keyOf('fp'), built('current', 'fp'), vi.fn());
+    const during = cache.begin('ws');
+    generation += 1; // writeStoredActiveWorkspaceId moved the generation
+    const build = vi.fn(built('other', 'fp-other'));
+    await expect(cache.acquire(during, keyOf('fp-other'), build, vi.fn())).rejects.toMatchObject({ reason: SUPERSEDED.reason });
+    expect(build).not.toHaveBeenCalled();
+    const failing = cache.begin('ws');
+    generation += 1;
+    expect(cache.settleFailure(failing)).toBe(false);
+    await expect(cache.acquire('ws', keyOf('fp'), vi.fn(), vi.fn())).resolves.toBe('current');
+  });
+
+  it('tickets are per workspace: another workspace\'s newer resolution supersedes nothing here', async () => {
+    const cache = createJiraProviderCache<string>();
+    const a = cache.begin('a');
+    await cache.acquire(cache.begin('b'), keyOf('fb'), built('pb', 'fb'), vi.fn());
+    expect(cache.settleFailure(cache.begin('b'))).toBe(true);
+    await expect(cache.acquire(a, keyOf('fa'), built('pa', 'fa'), vi.fn())).resolves.toBe('pa');
   });
 });
