@@ -25,6 +25,30 @@ export function membershipSaveRefusal(listState: ProjectListState, unavailable: 
   return 'Membership cannot be saved while the project list is being read. Your ticks are kept; try again in a moment.';
 }
 
+/** The parts of a React Query state the project list's readiness depends on. */
+export interface ProjectListQueryState {
+  status: 'pending' | 'error' | 'success';
+  fetchStatus: 'fetching' | 'paused' | 'idle';
+}
+
+/**
+ * Whether the project list is known (VERM-233 review). Only a settled,
+ * successful read is: a cached success being read again is not, because the
+ * new answer may differ or fail. `failed` says whether an error is a failure
+ * worth naming (a superseded read is not, and is read again).
+ */
+export function projectListStateOf(q: ProjectListQueryState | undefined, failed: boolean): ProjectListState {
+  if (!q || q.fetchStatus !== 'idle') return 'loading';
+  if (q.status === 'error') return failed ? 'unavailable' : 'loading';
+  return q.status === 'success' ? 'ready' : 'loading';
+}
+
+/** The less known of two readings of the list: unavailable, then loading, then ready. */
+export function leastKnown(a: ProjectListState, b: ProjectListState): ProjectListState {
+  if (a === 'unavailable' || b === 'unavailable') return 'unavailable';
+  return a === 'loading' || b === 'loading' ? 'loading' : 'ready';
+}
+
 interface AddProjectsModalProps {
   config: VermilianConfig;
   workspaceId: string;
@@ -130,7 +154,12 @@ export function AddProjectsModal({
     // not only by the button: a layout built from a list that is failing or
     // being read again would drop staged projects (VERM-233 review). Nothing is
     // written; the dialog and every tick stay.
-    const refusal = membershipSaveRefusal(listState, unavailable);
+    // Read again here, from the query itself, not only from the last render:
+    // a read that started since (the dialog's own refetch, a window focus, a
+    // retry) makes the list unknown until it settles.
+    const live = queryClient.getQueryState(PROJECTS_QUERY_KEY);
+    const now = leastKnown(listState, projectListStateOf(live, true));
+    const refusal = membershipSaveRefusal(now, unavailable);
     if (refusal) {
       setSaveError(refusal);
       return false;

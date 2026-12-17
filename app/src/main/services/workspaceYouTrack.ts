@@ -37,10 +37,24 @@ export async function resolveWorkspaceYouTrackConnection(
   cfg: AppConfig,
   io: CredentialSourceIO,
   e2e: boolean,
+  /**
+   * Why the workspace's reference may not be used for its server
+   * (checkTrackerCredentialBinding), or null when it may. A refused binding
+   * resolves nothing, so no credential is read or sent (VERM-233 review).
+   */
+  bindingRefusal: string | null = null,
 ): Promise<WorkspaceYouTrackConnection> {
   if (!doc) return { ok: false, error: NO_WORKSPACE_MESSAGE, code: 'no-workspace' };
   if (doc.backend.kind !== 'youtrack') return { ok: false, error: JIRA_NO_YOUTRACK_MESSAGE, code: 'not-youtrack' };
   const { serverUrl, credentialRef } = doc.backend;
+  if (bindingRefusal !== null) {
+    return {
+      ok: false,
+      error: `YouTrack is unavailable for this workspace: ${bindingRefusal}`,
+      code: 'credential',
+      credential: { kind: 'binding', credentialRef, workspaceId: doc.workspaceId },
+    };
+  }
   const r = await resolveWorkspaceCredential({ workspaceId: doc.workspaceId, credentialRef }, cfg, io);
   if (r.ok) return { ok: true, url: serverUrl, token: r.value };
   if (e2e && credentialRef !== null && e2eFakeCredentialAllowed(credentialRef, r.reason)) {

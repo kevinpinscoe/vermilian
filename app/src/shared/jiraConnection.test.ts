@@ -101,3 +101,27 @@ describe('credentialFixAdvice (VERM-233)', () => {
     expect(jiraReconnectAdvice(ready(), 'jira-1').text).toBe('Create a new Jira API token for this account and enter it here; it is stored encrypted on this host as "jira-1".');
   });
 });
+
+describe('credentialFixAdvice follows the resolver\'s selected source (VERM-233 review)', () => {
+  it('a reference read from OpenBao is repaired in OpenBao, never by a stored token that would not be used', () => {
+    for (const over of [{}, { blobPresent: true }, { commandConfigured: true }] as Partial<CredentialRefStatus>[]) {
+      const a = credentialFixAdvice(ready({ credentialRef: 'youtrack-2' as CredentialRefStatus['credentialRef'], ...over, selected: 'openbao' }), 'youtrack-2', 'YouTrack');
+      expect(a.canEnterToken).toBe(false);
+      expect(a.text).toMatch(/OpenBao/);
+      expect(a.text).toMatch(/would not be used/);
+      expect(a.text).not.toMatch(/secret\/|kv\/|https?:/); // no OpenBao location
+    }
+  });
+
+  it('a legacy reference read from OpenBao is OpenBao\'s too; otherwise it is the Settings credential', () => {
+    expect(credentialFixAdvice(ready({ credentialRef: 'youtrack-1' as CredentialRefStatus['credentialRef'], legacy: true, selected: 'openbao' }), 'youtrack-1', 'YouTrack').text).toMatch(/OpenBao/);
+    const settings = credentialFixAdvice(ready({ credentialRef: 'youtrack-1' as CredentialRefStatus['credentialRef'], legacy: true, selected: 'safeStorage', blobPresent: true }), 'youtrack-1', 'YouTrack');
+    expect(settings).toMatchObject({ canEnterToken: false });
+    expect(settings.text).toMatch(/from Settings/);
+  });
+
+  it('a token is offered only where a stored token is what resolution reads', () => {
+    expect(credentialFixAdvice(ready({ credentialRef: 'youtrack-2' as CredentialRefStatus['credentialRef'], selected: 'safeStorage', blobPresent: true }), 'youtrack-2', 'YouTrack').canEnterToken).toBe(true);
+    expect(credentialFixAdvice(ready({ credentialRef: 'youtrack-2' as CredentialRefStatus['credentialRef'], selected: null }), 'youtrack-2', 'YouTrack').canEnterToken).toBe(true);
+  });
+});

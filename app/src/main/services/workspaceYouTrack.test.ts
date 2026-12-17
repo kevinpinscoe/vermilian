@@ -118,3 +118,18 @@ describe('resolveWorkspaceYouTrackConnection', () => {
     expect((await resolveWorkspaceYouTrackConnection(doc('e2e-missing-yt'), CFG, h.fake, true)).ok).toBe(false);
   });
 });
+
+describe('a refused credential binding (VERM-233 review)', () => {
+  it('resolves nothing: no source is run or read, and the failure is typed', async () => {
+    const h = io();
+    const r = await resolveWorkspaceYouTrackConnection(doc('youtrack-home'), CFG, h.fake, false, 'The credential reference "youtrack-home" is bound on this computer to YouTrack https://other.example.com.');
+    expect(r).toMatchObject({ ok: false, code: 'credential', credential: { kind: 'binding', credentialRef: 'youtrack-home', workspaceId: 'ws-a1b2c3d4e5f6' } });
+    expect(h.calls).toEqual([]);
+  });
+
+  it('is refused even under e2e, where a missing source would otherwise get the fake token', async () => {
+    const h = io();
+    const r = await resolveWorkspaceYouTrackConnection(doc('e2e-missing-x'), CFG, h.fake, true, 'refused');
+    expect(r.ok).toBe(false);
+  });
+});

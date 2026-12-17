@@ -751,6 +751,39 @@ describe('workspace writes: atomic, revisioned, lock-checked (VERM-247)', () => 
     expect(await rev(ws, a.workspaceId)).toBe(1);
   });
 
+  it('a tracker credential reference edit, as the editor sends it (VERM-233 review): merged, revisioned, only its workspace, lock-checked', async () => {
+    const { s, ws } = open();
+    const a = W('ws-aaaaaaaaaaaa', 'A', ['0-1', '0-2']);
+    const b = W('ws-bbbbbbbbbbbb', 'B');
+    await ws.create(a);
+    await ws.create(b);
+    // The editor's base, read before a concurrent rename elsewhere.
+    const base = a;
+    await ws.editWorkspaces([a.workspaceId], (cur) => [{ base: cur.get(a.workspaceId)!, edited: { ...cur.get(a.workspaceId)!, name: 'A renamed' } }]);
+    const edited: WorkspaceDocument = { ...base, backend: { ...base.backend, credentialRef: 'youtrack-2' } };
+    // The IPC handler's own plan: the renderer's base and edit, merged into what is stored now.
+    expect(await ws.editWorkspaces([a.workspaceId], () => [{ base, edited }])).toEqual({ ok: true, revisions: { [a.workspaceId]: 3 }, unchanged: false });
+    const got = await ws.get(a.workspaceId);
+    expect(got?.ok && got.workspace.document).toEqual({ ...a, name: 'A renamed', backend: { ...a.backend, credentialRef: 'youtrack-2' } });
+    expect(await rev(ws, b.workspaceId)).toBe(1);
+    const other = await ws.get(b.workspaceId);
+    expect(other?.ok && other.workspace.document).toEqual(b);
+
+    // A concurrent change of the same reference conflicts; nothing is written.
+    const stale: WorkspaceDocument = { ...base, backend: { ...base.backend, credentialRef: 'youtrack-1' } };
+    const r = await ws.editWorkspaces([a.workspaceId], () => [{ base: stale, edited: { ...stale, backend: { ...stale.backend, credentialRef: 'youtrack-3' } } }]);
+    expect(r).toMatchObject({ ok: false, code: 'conflict' });
+    expect(await rev(ws, a.workspaceId)).toBe(3);
+
+    // A locked workspace refuses it inside the transaction.
+    lockedBy(s, a.workspaceId, 'op-import-2');
+    const current = (await ws.get(a.workspaceId))!;
+    if (!current.ok) throw new Error('missing');
+    const locked = await ws.editWorkspaces([a.workspaceId], () => [{ base: current.workspace.document, edited: { ...current.workspace.document, backend: { ...current.workspace.document.backend, credentialRef: 'youtrack-4' } } }]);
+    expect(locked).toMatchObject({ ok: false, code: 'refused', error: expect.stringMatching(/op-import-2/) });
+    expect(await rev(ws, a.workspaceId)).toBe(3);
+  });
+
   it("the lock's own operation may write its workspace", async () => {
     const { s, ws } = open();
     const a = W('ws-aaaaaaaaaaaa', 'A');

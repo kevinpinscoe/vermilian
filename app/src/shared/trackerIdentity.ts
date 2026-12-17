@@ -178,6 +178,102 @@ export function checkImportedCredentialRef(
   };
 }
 
+// ─── A workspace's own tracker credential (VERM-233) ─────────────────────────
+
+/** What a workspace's tracker credential binding is checked against. */
+export interface TrackerBindingContext {
+  /** The workspaces on this computer. The one being checked is skipped wherever it appears. */
+  workspaces: readonly WorkspaceDocument[];
+  /** The Settings YouTrack server: the tracker the legacy YouTrack reference (youtrack-1) belongs to. */
+  settingsYouTrackUrl: string | null;
+  /**
+   * The workspace's backend before an edit. Its tracker is still a binding of
+   * its reference: moving a workspace to another server while keeping the
+   * reference would send that server the previous server's credential.
+   */
+  previous?: WorkspaceBackend | null;
+}
+
+export type TrackerBindingCheck =
+  /** No reference (nothing is sent), a reference bound only to this tracker, or a deliberate new binding. */
+  | { ok: true; ref: string | null; tracker: TrackerIdentity | null; binding: 'none' | 'existing' | 'explicit' }
+  | {
+      ok: false;
+      /**
+       * no-tracker: the workspace's server or site is not a usable URL.
+       * other-service: the reference is an Anthropic credential, or the legacy credential of the other tracker kind.
+       * mismatch / ambiguous: as checkImportedCredentialRef.
+       */
+      code: 'no-tracker' | 'other-service' | 'mismatch' | 'ambiguous';
+      ref: string;
+      tracker: TrackerIdentity | null;
+      message: string;
+    };
+
+const LEGACY_TRACKER_REF: Readonly<Record<string, TrackerKind>> = { 'youtrack-1': 'youtrack', 'jira-1': 'jira' };
+const LEGACY_ANTHROPIC_REF = 'anthropic-1';
+
+/** A tracker as a person reads it: its kind and normalised server. */
+export function describeTracker(t: TrackerIdentity): string {
+  return `${t.kind === 'jira' ? 'Jira' : 'YouTrack'} ${t.server}`;
+}
+
+/**
+ * Whether a workspace's tracker credential reference may be used for its own
+ * tracker (VERM-233 review, reusing the VERM-248 rules): checked in the main
+ * process when the reference or tracker is saved, and again before any
+ * connection resolves the credential. A reference bound on this computer only
+ * to the same tracker is shared deliberately; one bound to nothing is the
+ * user's explicit new binding. A reference that is an Anthropic credential,
+ * the other kind's legacy Settings credential, bound to another tracker, or to
+ * this one and another, is refused, and nothing is resolved or sent. There is
+ * no fallback to another reference or to the Settings connection.
+ */
+export function checkTrackerCredentialBinding(doc: Pick<WorkspaceDocument, 'workspaceId' | 'backend'> & { ai?: WorkspaceDocument['ai'] }, ctx: TrackerBindingContext): TrackerBindingCheck {
+  const ref = doc.backend.credentialRef;
+  const tracker = trackerIdentityOf(doc.backend);
+  if (ref === null) return { ok: true, ref: null, tracker, binding: 'none' };
+  if (tracker === null) {
+    return { ok: false, code: 'no-tracker', ref, tracker, message: `This workspace's ${doc.backend.kind === 'jira' ? 'Jira site' : 'YouTrack server'} is not a usable URL, so the credential reference "${ref}" is not used.` };
+  }
+  const refuse = (code: 'other-service' | 'mismatch' | 'ambiguous', message: string): TrackerBindingCheck => ({ ok: false, code, ref, tracker, message });
+  const others = ctx.workspaces.filter((w) => w.workspaceId !== doc.workspaceId);
+  const aiRefs = new Set([doc.ai?.credentialRef ?? null, ...others.map((w) => w.ai.credentialRef)]);
+  if (ref === LEGACY_ANTHROPIC_REF || aiRefs.has(ref)) {
+    return refuse('other-service', `The credential reference "${ref}" is an Anthropic credential on this computer, not a ${describeTracker(tracker)} credential. It is not used; choose or create a reference for ${describeTracker(tracker)}.`);
+  }
+  const legacyKind = Object.prototype.hasOwnProperty.call(LEGACY_TRACKER_REF, ref) ? LEGACY_TRACKER_REF[ref] : null;
+  if (legacyKind !== null && legacyKind !== tracker.kind) {
+    return refuse('other-service', `The credential reference "${ref}" is the ${legacyKind === 'jira' ? 'Jira' : 'YouTrack'} credential from Settings, not a ${describeTracker(tracker)} credential. It is not used; choose or create a reference for ${describeTracker(tracker)}.`);
+  }
+  const bindings = credentialRefBindings(others);
+  const settings = legacyKind === 'youtrack' && ctx.settingsYouTrackUrl ? normaliseTrackerServer(ctx.settingsYouTrackUrl) : null;
+  if (settings !== null) {
+    const list = bindings.get(ref) ?? [];
+    const id: TrackerIdentity = { kind: 'youtrack', server: settings };
+    if (!list.some((t) => sameTracker(t, id))) bindings.set(ref, [...list, id]);
+  }
+  const before = ctx.previous && ctx.previous.credentialRef === ref ? trackerIdentityOf(ctx.previous) : null;
+  if (before !== null) {
+    const list = bindings.get(ref) ?? [];
+    if (!list.some((t) => sameTracker(t, before))) bindings.set(ref, [...list, before]);
+  }
+  // Saving the reference for this workspace is the user's explicit binding of it to this tracker.
+  const c = checkImportedCredentialRef(ref, tracker, bindings, tracker);
+  if (c.ok) return { ok: true, ref, tracker, binding: c.binding };
+  if (c.code === 'unbound') return { ok: true, ref, tracker, binding: 'explicit' }; // unreachable: explicit binds an unbound reference
+  const elsewhere = c.boundTo.filter((t) => !sameTracker(t, tracker)).map(describeTracker).join(', ');
+  return c.code === 'ambiguous'
+    ? refuse('ambiguous', `The credential reference "${ref}" is used on this computer for ${describeTracker(tracker)} and also for ${elsewhere}, so which tracker it belongs to is unknown. It is not used; choose a reference bound only to ${describeTracker(tracker)}.`)
+    : refuse('mismatch', `The credential reference "${ref}" is bound on this computer to ${elsewhere}, not ${describeTracker(tracker)}. It is not used; choose or create a reference for ${describeTracker(tracker)}.`);
+}
+
+/** Whether an edit changes what a workspace's tracker credential binding depends on: the reference or the tracker. */
+export function trackerBindingChanged(base: Pick<WorkspaceDocument, 'backend'> | null, edited: Pick<WorkspaceDocument, 'backend'>): boolean {
+  if (base === null) return true;
+  return base.backend.credentialRef !== edited.backend.credentialRef || !sameTracker(trackerIdentityOf(base.backend), trackerIdentityOf(edited.backend));
+}
+
 // ─── Exports ─────────────────────────────────────────────────────────────────
 
 /** Settings that say how this computer obtains a credential: never exported (ADR-0015 D5). */

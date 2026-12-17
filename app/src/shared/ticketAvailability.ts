@@ -50,7 +50,12 @@ export type ConnectionFailureCause = 'unauthorized' | 'forbidden' | 'credential'
  * or path.
  */
 export interface CredentialFailureDetail {
-  kind: 'missing' | 'source-failed';
+  /**
+   * missing: no reference, or nothing provides it here. source-failed: its
+   * configured source failed. binding: the reference belongs on this computer
+   * to another tracker or service (VERM-233 review), so it was not resolved.
+   */
+  kind: 'missing' | 'source-failed' | 'binding';
   credentialRef: string | null;
   workspaceId: string | null;
 }
@@ -208,7 +213,7 @@ function isFailure(v: unknown): v is TicketReadFailure {
 function isCredentialDetail(v: unknown): v is CredentialFailureDetail {
   const d = v as Partial<Record<string, unknown>> | null;
   const name = (x: unknown) => x === null || typeof x === 'string';
-  return !!d && typeof d === 'object' && (d.kind === 'missing' || d.kind === 'source-failed') && name(d.credentialRef) && name(d.workspaceId);
+  return !!d && typeof d === 'object' && (d.kind === 'missing' || d.kind === 'source-failed' || d.kind === 'binding') && name(d.credentialRef) && name(d.workspaceId);
 }
 
 /** The classified failure in an error, its message, or null. */

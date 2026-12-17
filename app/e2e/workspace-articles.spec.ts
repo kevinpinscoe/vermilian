@@ -34,7 +34,9 @@ function doc(workspaceId: string, overrides: Partial<WorkspaceDocument> = {}): W
     workspaceId,
     name: `Workspace ${workspaceId}`,
     order: 0,
-    backend: { kind: 'youtrack', serverUrl: 'https://youtrack.example.com', credentialRef: 'youtrack-1' },
+    // Its own reference for this server: youtrack-1 is the Settings token, bound to the
+    // Settings server, and is refused for another one (VERM-233 review).
+    backend: { kind: 'youtrack', serverUrl: 'https://youtrack.example.com', credentialRef: 'youtrack-example' },
     ai: { credentialRef: null },
     folders: [{ id: 'folder-1', name: 'Projects', order: 0, parentId: null, projectIds: ['0-e1'] }],
     boards: { '0-e1': defaultBoardConfig('0-e1') },

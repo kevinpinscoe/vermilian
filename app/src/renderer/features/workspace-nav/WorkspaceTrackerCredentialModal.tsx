@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useUnsavedDraft } from '../quit/useUnsavedDraft';
 import { Modal, ModalContent, ModalBasicLayout, ModalHeader, Button, Loader } from '@vibe/core';
 import { isCredentialRef, type WorkspaceDocument } from '../../../shared/workspaceSchema';
+import { describeTracker, trackerIdentityOf } from '../../../shared/trackerIdentity';
 import styles from './AddProjectsModal.module.css';
 import modalLayout from '../../components/ModalLayout.module.css';
 
@@ -16,8 +17,11 @@ interface WorkspaceTrackerCredentialModalProps {
  * (VERM-233): the route for a workspace that names none, or names one that
  * nothing on this computer provides. It edits the reference only — the name
  * of a credential, whose value each machine configures in Settings — and saves
- * through the workspace's own article like the AI credential editor, leaving
- * every other setting as it is. Nothing here reads or stores a token.
+ * through the storage-aware workspace update (the workspace's article, or the
+ * state database under machine-local storage), leaving every other setting as
+ * it is. Nothing here reads or stores a token. The tracker the reference is
+ * bound to is shown; the main process refuses a reference that belongs on this
+ * computer to another tracker or to Anthropic (VERM-233 review).
  */
 export function WorkspaceTrackerCredentialModal({ workspaceId, onClose, onSaved }: WorkspaceTrackerCredentialModalProps) {
   const [base, setBase] = useState<WorkspaceDocument | null>(null);
@@ -73,6 +77,7 @@ export function WorkspaceTrackerCredentialModal({ workspaceId, onClose, onSaved 
   }
 
   const tracker = base?.backend.kind === 'jira' ? 'Jira' : 'YouTrack';
+  const identity = base ? trackerIdentityOf(base.backend) : null;
 
   return (
     <Modal id="workspace-tracker-credential-modal" show onClose={onClose} size="small">
@@ -81,7 +86,8 @@ export function WorkspaceTrackerCredentialModal({ workspaceId, onClose, onSaved 
         <ModalContent>
           <div className={styles.intro}>
             The credential reference this workspace&apos;s {tracker} connection uses. Enter the reference&apos;s name,
-            not a token — each machine sets its value in Settings. Only this workspace changes.
+            not a token — each machine sets its value in Settings. A reference may be shared with other workspaces on
+            the same tracker, never with another tracker or an AI credential. Only this workspace changes.
           </div>
 
           {loadError ? (
@@ -90,6 +96,9 @@ export function WorkspaceTrackerCredentialModal({ workspaceId, onClose, onSaved 
             <Loader size="small" />
           ) : (
             <>
+              <div data-testid="workspace-tracker-credential-tracker">
+                For: {identity ? describeTracker(identity) : `${tracker} (the server URL is not usable)`}
+              </div>
               <div data-testid="workspace-tracker-credential-current">Current: {current ?? 'None'}</div>
               <input
                 value={draft}

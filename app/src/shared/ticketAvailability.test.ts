@@ -185,6 +185,14 @@ describe('classifyTrackerListError', () => {
     expect(describeTicketReadFailure({ scope: 'connection', cause: 'forbidden', status: 403, message: 'x' })).toBe('The tracker account is not permitted to read this.');
   });
 
+  it('keeps a refused binding typed across IPC (VERM-233 review)', () => {
+    const f: TicketReadFailure = {
+      scope: 'connection', cause: 'credential', status: null, message: 'The credential reference "youtrack-b" is bound on this computer to YouTrack https://b.example, not YouTrack https://a.example.',
+      credential: { kind: 'binding', credentialRef: 'youtrack-b', workspaceId: 'ws-a' },
+    };
+    expect(trackerFailureOf(new Error(trackerIpcError(new TrackerReadError(f)).message))).toEqual(f);
+  });
+
   it('refuses a malformed credential detail rather than trusting it', () => {
     const bad = `x ⟦vermilian-tracker-failure:${JSON.stringify({ scope: 'connection', cause: 'credential', status: null, message: 'm', credential: { kind: 'leaked', credentialRef: 1 } })}⟧`;
     expect(trackerFailureOf(bad)).toBeNull();

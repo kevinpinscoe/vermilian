@@ -66,7 +66,9 @@ interface ManageWorkspacesModalProps {
   // reference (VERM-47). Legacy storage uses the Settings key for all.
   storage?: WorkspaceStorageMode;
   onEditAiCredential?: (workspaceId: string) => void;
-  // Per-workspace storage only: the reference its tracker connection uses (VERM-233).
+  // Per-workspace and machine-local storage: the reference its tracker
+  // connection uses (VERM-233). Saved through the storage-aware workspace
+  // update, so machine-local edits stay in the state database.
   onEditTrackerCredential?: (workspaceId: string) => void;
   // Per-workspace storage only: each workspace's own master plan (VERM-48).
   onEditMasterPlan?: (workspaceId: string) => void;
@@ -220,7 +222,7 @@ export function ManageWorkspacesModal({
                       <div className={styles.actions}>
                         <span className={styles.count}>{count} {count === 1 ? 'project' : 'projects'}</span>
 
-                        {storage === 'per-workspace' && onEditTrackerCredential && (
+                        {(storage === 'per-workspace' || storage === 'machine-local') && onEditTrackerCredential && (
                           <button
                             type="button"
                             data-testid="workspace-tracker-credential-btn"

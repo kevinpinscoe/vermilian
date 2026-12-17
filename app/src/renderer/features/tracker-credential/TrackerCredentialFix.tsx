@@ -20,6 +20,12 @@ interface TrackerCredentialFixProps {
    * editor, where the reference it uses is chosen. Omitted for any other failure.
    */
   bindWorkspaceId?: string | null;
+  /**
+   * The reference belongs on this computer to another tracker or service
+   * (VERM-233 review): it was not resolved, and a token is never stored for it
+   * here. Only choosing another reference is offered.
+   */
+  bindingRefused?: boolean;
 }
 
 /**
@@ -28,7 +34,7 @@ interface TrackerCredentialFixProps {
  * token on this host, and offers to store a token only when nothing outranks a
  * stored one. The same rules as Jira's reconnect state (credentialFixAdvice).
  */
-export function TrackerCredentialFix({ tracker, credentialRef, message, onRetry, onOpenSettings, bindWorkspaceId = null }: TrackerCredentialFixProps) {
+export function TrackerCredentialFix({ tracker, credentialRef, message, onRetry, onOpenSettings, bindWorkspaceId = null, bindingRefused = false }: TrackerCredentialFixProps) {
   const [binding, setBinding] = useState(false);
   const statusQuery = useQuery({
     queryKey: credentialRefStatusQueryKey(credentialRef ?? ''),
@@ -42,7 +48,9 @@ export function TrackerCredentialFix({ tracker, credentialRef, message, onRetry,
       ? { state: 'ready', status: statusQuery.data.status }
       : { state: 'error', message: statusQuery.data && !statusQuery.data.ok ? statusQuery.data.message : 'The status could not be read.' };
   const status = lookup.state === 'ready' ? lookup.status : null;
-  const advice = credentialFixAdvice(lookup, credentialRef, tracker);
+  const advice = bindingRefused
+    ? { canEnterToken: false, statusUnavailable: false, text: `"${credentialRef ?? ''}" is not used for this workspace's ${tracker} server. Choose a reference for this server; nothing was resolved or sent.` }
+    : credentialFixAdvice(lookup, credentialRef, tracker);
   const [token, setToken] = useState('');
   const [saving, setSaving] = useState(false);
   const queryClient = useQueryClient();
@@ -121,7 +129,13 @@ export function TrackerCredentialFix({ tracker, credentialRef, message, onRetry,
             {credentialRef ? 'Choose another reference…' : 'Choose a credential reference…'}
           </Button>
         )}
-        {onOpenSettings && !bindWorkspaceId && (!credentialRef || (status?.legacy && status.credentialRef === credentialRef)) && (
+        {onOpenSettings && !bindingRefused && (
+          // The reference's own source is repaired in Settings: an explicitly
+          // chosen legacy reference (its Settings credential, never as a
+          // fallback) or one read from OpenBao (VERM-233 review).
+          status?.credentialRef === credentialRef && (status?.legacy || status?.selected === 'openbao')
+          || (!credentialRef && !bindWorkspaceId)
+        ) && (
           <Button size="small" onClick={onOpenSettings} data-testid="tracker-reconnect-open-settings">Open Settings</Button>
         )}
         <Button kind="secondary" size="small" onClick={onRetry} data-testid="tracker-reconnect-retry">Try again</Button>

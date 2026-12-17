@@ -36,7 +36,8 @@ export function ProjectsFailureNotice({ failure, workspaceName = null, workspace
           message={failure.message}
           onRetry={onRetry}
           onOpenSettings={onOpenSettings}
-          bindWorkspaceId={failure.kind === 'credential-missing' ? workspaceId : null}
+          bindWorkspaceId={failure.kind === 'credential-missing' || failure.kind === 'credential-binding' ? workspaceId : null}
+          bindingRefused={failure.kind === 'credential-binding'}
         />
       ) : (
         <div className={styles.form}>

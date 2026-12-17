@@ -23,6 +23,7 @@ export const PROJECTS_QUERY_KEY = ['youtrack', 'projects'] as const;
  *
  *   credential-missing  no reference chosen, or nothing configured for it here
  *   credential-source   the reference's configured source failed
+ *   credential-binding  the reference belongs here to another tracker or service, so it was not used
  *   unauthorized        the tracker rejected the token (401)
  *   forbidden           the account may not list projects (403)
  *   unreachable         no answer: offline, DNS, TLS, refused, timed out
@@ -30,7 +31,7 @@ export const PROJECTS_QUERY_KEY = ['youtrack', 'projects'] as const;
  *   other               anything else (an untyped error, a rejected request)
  */
 export type ProjectsFailureKind =
-  | 'credential-missing' | 'credential-source' | 'unauthorized' | 'forbidden' | 'unreachable' | 'server' | 'other';
+  | 'credential-missing' | 'credential-source' | 'credential-binding' | 'unauthorized' | 'forbidden' | 'unreachable' | 'server' | 'other';
 
 export interface ProjectsFailure {
   kind: ProjectsFailureKind;
@@ -70,6 +71,13 @@ export function projectsUnavailable(error: unknown, ctx: ProjectsFailureContext 
   }
   switch (failure.cause) {
     case 'credential':
+      if (detail?.kind === 'binding') {
+        return {
+          ...base, kind: 'credential-binding', credential: true,
+          title: 'YouTrack is not available for this workspace',
+          guidance: `Choose a credential reference for this workspace's own YouTrack server. ${ref ? `The reference "${ref}"` : 'The reference'} was not resolved or sent, and no other credential is tried.`,
+        };
+      }
       if (detail?.kind === 'source-failed') {
         return {
           ...base, kind: 'credential-source', credential: true,

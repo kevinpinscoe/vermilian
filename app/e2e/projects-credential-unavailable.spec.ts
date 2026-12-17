@@ -19,6 +19,17 @@
  * reference can be bound in the workspace editor; and membership is never
  * saved while the project list is unknown, by Save or by Save and quit.
  *
+ * Final corrections (VERM-233, PR 338): (A) a reference bound on this computer
+ * to another YouTrack, to Jira or to Anthropic is refused by the main process,
+ * when it is saved and before any connection, so the credential is never read
+ * or sent; sharing a reference on the same tracker and a new binding are
+ * allowed. (B) The reference editor works under machine-local storage, through
+ * the state database only. (C) The reconnect advice follows the resolver's
+ * selected source: a reference read from OpenBao is repaired there, and no
+ * token is offered that resolution would not use. (D) A read of the list in
+ * flight over a cached one makes it unknown: Save and Save and quit are
+ * refused during it, then the staged tick saves.
+ *
  * Fake YouTrack and fictional references only; nothing leaves the machine.
  */
 
@@ -68,8 +79,9 @@ let userDataDir: string;
 // fake YouTrack labels a read made with it, never recording the value.
 const REPLACEMENT = 'e2e-replacement-token-fictional';
 
-async function start(env: Record<string, string> = {}) {
+async function start(env: Record<string, string> = {}, preseed?: (dir: string) => void) {
   userDataDir = freshUserDataDir();
+  preseed?.(userDataDir);
   app = await launchAppWithUserDataDir(userDataDir, { VERMILIAN_E2E_WORKSPACE_STORAGE: 'per-workspace', ...env });
   page = await app.firstWindow();
   await page.waitForSelector('[data-testid="topbar-settings-btn"]', { timeout: 15_000 });
@@ -437,5 +449,262 @@ test.describe('membership is never saved while the project list is unknown', () 
     await page.getByRole('button', { name: 'Cancel' }).click();
     await expect(tid(page, 'add-projects-save')).toHaveCount(0);
     expect(await members()).toEqual(['0-e1']);
+  });
+});
+
+// ─── Final corrections (VERM-233, PR 338) ────────────────────────────────────
+
+/** The fake YouTrack's own record of each tracker read, by key and token label (never the value). */
+const ticketReads = () => page.evaluate(() => window.vermilian.debugGetTicketReads!());
+
+/** Overwrites a workspace's article as another computer would (no binding check runs there). */
+async function writeElsewhere(workspaceId: string, change: (d: WorkspaceDocument) => WorkspaceDocument) {
+  const articles = await page.evaluate(() => window.vermilian.debugGetWorkspaceArticles!());
+  const article = articles.find((a) => { try { return (JSON.parse(a.content) as WorkspaceDocument).workspaceId === workspaceId; } catch { return false; } });
+  expect(article, workspaceId).toBeDefined();
+  const next = change(JSON.parse(article!.content) as WorkspaceDocument);
+  expect(await page.evaluate(([id, c]) => window.vermilian.debugWriteWorkspaceArticle!(id, c), [article!.id, JSON.stringify(next, null, 2)] as const)).toBe(true);
+}
+
+test.describe('A: a tracker credential is bound to its own tracker, checked in the main process', () => {
+  test.beforeEach(async () => {
+    await start();
+    // Another YouTrack instance, with its own reference.
+    const other = { ...yt('ws-e2epc6', 'Other server PC', 5, 'youtrack-other'), backend: { kind: 'youtrack' as const, serverUrl: 'http://other.e2e.local', credentialRef: 'youtrack-other' } };
+    expect((await page.evaluate((d) => window.vermilian.createWorkspaceArticle(d), other)).ok).toBe(true);
+  });
+  test.afterEach(async () => { await app.close(); });
+
+  test('the editor shows the intended tracker and refuses another YouTrack\'s, Jira\'s or Anthropic\'s reference before saving; a new binding saves', async () => {
+    await showWorkspace('ws-e2epc1', 'Resolving PC');
+    await tid(page, 'workspace-switcher').click();
+    await tid(page, 'manage-workspaces-btn').click();
+    await page.locator('[data-testid="workspace-row"][data-ws-name="Unbound PC"] [data-testid="workspace-tracker-credential-btn"]').click();
+    await expect(tid(page, 'workspace-tracker-credential-tracker')).toHaveText('For: YouTrack http://e2e.local');
+
+    for (const [ref, says] of [['youtrack-other', 'http://other.e2e.local'], ['jira-pc', 'Jira'], ['anthropic-e2e', 'Anthropic'], ['anthropic-1', 'Anthropic'], ['jira-1', 'Jira']] as const) {
+      await tid(page, 'workspace-tracker-credential-input').fill(ref);
+      await tid(page, 'workspace-tracker-credential-save').click();
+      await expect(tid(page, 'workspace-tracker-credential-save-error')).toContainText(says);
+      expect(await page.evaluate(() => window.vermilian.readWorkspaceArticle('ws-e2epc2'))).toMatchObject({ ok: true, entry: { document: { backend: { credentialRef: 'e2e-missing-pc' } } } });
+    }
+
+    // Deliberate new binding: a reference bound to nothing yet.
+    await tid(page, 'workspace-tracker-credential-input').fill('youtrack-pc-new');
+    await tid(page, 'workspace-tracker-credential-save').click();
+    await expect(page.locator('#workspace-tracker-credential-modal')).toHaveCount(0);
+    expect(await page.evaluate(() => window.vermilian.readWorkspaceArticle('ws-e2epc2'))).toMatchObject({ ok: true, entry: { document: { backend: { credentialRef: 'youtrack-pc-new' } } } });
+  });
+
+  test('the main process refuses a mismatched binding sent straight over IPC, for an update and a create; sharing on the same tracker is allowed', async () => {
+    const r = await page.evaluate(async () => {
+      const read = await window.vermilian.readWorkspaceArticle('ws-e2epc2');
+      if (!read.ok || read.entry.status !== 'ok') throw new Error('unreadable');
+      const base = read.entry.document;
+      const ref = (credentialRef: string) => ({ ...base, backend: { ...base.backend, credentialRef } });
+      return {
+        otherServer: await window.vermilian.updateWorkspaceArticle(base, ref('youtrack-other')),
+        jira: await window.vermilian.updateWorkspaceArticle(base, ref('jira-pc')),
+        anthropic: await window.vermilian.updateWorkspaceArticle(base, ref('anthropic-e2e')),
+        // Moving the workspace to another server keeps its reference bound to the old one.
+        moved: await window.vermilian.updateWorkspaceArticle(base, { ...base, backend: { kind: 'youtrack', serverUrl: 'http://other.e2e.local', credentialRef: base.backend.credentialRef } }),
+        created: await window.vermilian.createWorkspaceArticle({ ...base, workspaceId: 'ws-e2epc7', name: 'Created PC', backend: { ...base.backend, credentialRef: 'youtrack-other' } }),
+        shared: await window.vermilian.updateWorkspaceArticle(base, ref('youtrack-pc-good')),
+        after: await window.vermilian.readWorkspaceArticle('ws-e2epc2'),
+      };
+    });
+    for (const k of ['otherServer', 'jira', 'anthropic', 'moved', 'created'] as const) {
+      expect(r[k], k).toMatchObject({ ok: false, reason: 'invalid-edit' });
+    }
+    expect(r.shared.ok).toBe(true);
+    expect(r.after).toMatchObject({ ok: true, entry: { document: { backend: { serverUrl: 'http://e2e.local', credentialRef: 'youtrack-pc-good' } } } });
+    expect(await page.evaluate(() => window.vermilian.readWorkspaceArticle('ws-e2epc7'))).toMatchObject({ ok: false });
+  });
+
+  test('a mismatched binding stored elsewhere is refused before any credential is resolved or sent, to YouTrack or Jira', async () => {
+    // Written by "another computer": a reference bound here to another YouTrack server,
+    // an Anthropic reference, and that other server's YouTrack reference on a Jira workspace.
+    await writeElsewhere('ws-e2epc2', (d) => ({ ...d, backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: 'youtrack-other' } }));
+    await writeElsewhere('ws-e2epc3', (d) => ({ ...d, backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: 'anthropic-e2e' } }));
+    await writeElsewhere('ws-e2epc4', (d) => ({ ...d, backend: { ...(d.backend as Extract<WorkspaceDocument['backend'], { kind: 'jira' }>), credentialRef: 'youtrack-other' } }));
+
+    const before = (await ticketReads()).length;
+    for (const [id, ref, says] of [['ws-e2epc2', 'youtrack-other', 'http://other.e2e.local'], ['ws-e2epc3', 'anthropic-e2e', 'Anthropic']] as const) {
+      await activate(id);
+      const f = await projectsFailure();
+      expect(f, id).toMatchObject({ cause: 'credential', credential: { kind: 'binding', credentialRef: ref, workspaceId: id } });
+      expect(String((f as { message: string }).message)).toContain(says);
+    }
+    // Jira: the YouTrack reference is never resolved for the Jira site.
+    const jira = await page.evaluate(() => window.vermilian.workspaceLinkTypes('ws-e2epc4'));
+    expect(jira).toMatchObject({ ok: false, message: expect.stringContaining('youtrack-other') });
+    // Its owner on the other server is now refused too: the reference is bound here to other trackers as well, so it fails closed.
+    await activate('ws-e2epc6');
+    expect(await projectsFailure()).toMatchObject({ cause: 'credential', credential: { kind: 'binding', credentialRef: 'youtrack-other' }, message: expect.stringContaining('Jira https://example.atlassian.net') });
+    // No tracker read was made with any of them.
+    expect((await ticketReads()).slice(before)).toEqual([]);
+
+    // The banner names it as a binding, offers another reference, and no token entry.
+    await showWorkspace('ws-e2epc2', 'Unbound PC');
+    const banner = tid(page, 'connection-error-banner');
+    await expect(banner).toHaveAttribute('data-cause', 'credential-binding');
+    await expect(banner.locator('[data-testid="tracker-reconnect-token"]')).toHaveCount(0);
+    await expect(banner.locator('[data-testid="tracker-reconnect-bind"]')).toBeVisible();
+
+    // Positive control: a workspace whose reference is bound only to its own server still reads.
+    await activate('ws-e2epc1');
+    expect(await projectsFailure()).toBe('listed');
+  });
+});
+
+test.describe('B: the reference editor under machine-local storage', () => {
+  test.afterEach(async () => { await app.close(); });
+
+  test('Manage workspaces edits only the intended workspace in the state database, increments its revision, merges a concurrent edit, and reads or writes no configuration article', async () => {
+    userDataDir = freshUserDataDir();
+    app = await launchAppWithUserDataDir(userDataDir, {
+      VERMILIAN_E2E_WORKSPACE_STORAGE: 'machine-local',
+      VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES: JSON.stringify(SEEDS.map((document) => ({ document }))),
+    });
+    page = await app.firstWindow();
+    await page.waitForSelector('[data-testid="topbar-settings-btn"]', { timeout: 15_000 });
+    const listing = () => page.evaluate(async () => {
+      const l = await window.vermilian.listWorkspaceArticles();
+      return l.ok ? Object.fromEntries(l.workspaces.flatMap((e) => (e.status === 'ok' ? [[e.workspaceId, e.document]] : []))) : null;
+    });
+    const before = (await listing())!;
+
+    await tid(page, 'workspace-switcher').click();
+    await tid(page, 'manage-workspaces-btn').click();
+    await page.locator('[data-testid="workspace-row"][data-ws-name="Unchosen PC"] [data-testid="workspace-tracker-credential-btn"]').click();
+    await expect(tid(page, 'workspace-tracker-credential-tracker')).toHaveText('For: YouTrack http://e2e.local');
+    await tid(page, 'workspace-tracker-credential-input').fill('anthropic-e2e');
+    await tid(page, 'workspace-tracker-credential-save').click();
+    await expect(tid(page, 'workspace-tracker-credential-save-error')).toContainText('Anthropic');
+    // Sharing the reference of another workspace on the same tracker.
+    await tid(page, 'workspace-tracker-credential-input').fill('youtrack-pc-good');
+    await tid(page, 'workspace-tracker-credential-save').click();
+    await expect(page.locator('#workspace-tracker-credential-modal')).toHaveCount(0);
+
+    const after = (await listing())!;
+    const target = SEEDS.find((d) => d.workspaceId === 'ws-e2epc5')!;
+    expect(after['ws-e2epc5']).toEqual({ ...target, backend: { ...target.backend, credentialRef: 'youtrack-pc-good' } });
+    for (const id of Object.keys(before)) if (id !== 'ws-e2epc5') expect(after[id], id).toEqual(before[id]);
+
+    // Revision and concurrent-edit protection, through the same storage-aware handler.
+    const r = await page.evaluate(async () => {
+      const read = await window.vermilian.readWorkspaceArticle('ws-e2epc5');
+      if (!read.ok || read.entry.status !== 'ok') throw new Error('unreadable');
+      const base = read.entry.document;
+      const one = await window.vermilian.updateWorkspaceArticle(base, { ...base, backend: { ...base.backend, credentialRef: 'youtrack-pc-new' } });
+      const renamed = await window.vermilian.updateWorkspaceArticle(base, { ...base, name: 'Renamed elsewhere' });
+      // The editor's base predates the rename; the rename is kept.
+      const two = await window.vermilian.updateWorkspaceArticle(base, { ...base, backend: { ...base.backend, credentialRef: 'youtrack-pc-new2' } });
+      const now = await window.vermilian.readWorkspaceArticle('ws-e2epc5');
+      return { one, renamed, two, now };
+    });
+    expect(r.one.ok && r.renamed.ok).toBe(true);
+    // The stale base's reference was changed meanwhile: a conflict, nothing written.
+    expect(r.two).toMatchObject({ ok: false });
+    expect(r.one.ok && r.renamed.ok && r.renamed.updated).toBe((r.one.ok ? r.one.updated : 0) + 1);
+    expect(r.now).toMatchObject({ ok: true, entry: { document: { name: 'Renamed elsewhere', backend: { credentialRef: 'youtrack-pc-new' } } } });
+
+    expect(await page.evaluate(() => window.vermilian.debugGetConfigArticleReads!())).toEqual([]);
+  });
+});
+
+test.describe('C: the reconnect advice follows the resolver\'s selected source', () => {
+  test.afterEach(async () => { await app.close(); });
+
+  test('a reference read from OpenBao is repaired in OpenBao; a stored token, which would not be used, is never offered or used', async () => {
+    // An OpenBao binding for the workspace's reference, with no server set:
+    // resolution selects OpenBao and fails without any network.
+    await start({ VERMILIAN_E2E_SECURE_STORAGE: '1' }, (dir) => {
+      fs.writeFileSync(path.join(dir, 'app-config.json'), JSON.stringify({
+        openbaoScopes: {
+          'ws-e2epc1': {
+            url: '', namespace: '', kvMount: '', pathPrefix: 'e2e-fictional-prefix',
+            auth: { method: 'approle', approleMount: '', roleId: '', secretCommand: '', secretFile: '' },
+            credentials: { 'youtrack-pc-good': { path: 'e2e-fictional-path', field: 'token' } },
+          },
+        },
+      }));
+    });
+    // A stored token for the same reference: outranked, so never used.
+    expect(await page.evaluate((v) => window.vermilian.saveCredentialRefSecret('youtrack-pc-good', v), REPLACEMENT)).toEqual({ ok: true });
+    await showWorkspace('ws-e2epc1', 'Resolving PC');
+    expect(await page.evaluate(() => window.vermilian.getCredentialRefStatus('youtrack-pc-good'))).toMatchObject({ ok: true, status: { selected: 'openbao', blobPresent: true } });
+
+    const banner = tid(page, 'connection-error-banner');
+    await expect(banner).toHaveAttribute('data-cause', 'credential-source');
+    await expect(banner.locator('[data-testid="tracker-reconnect-advice"]')).toContainText('read from OpenBao');
+    await expect(banner.locator('[data-testid="tracker-reconnect-advice"]')).toContainText('would not be used');
+    await expect(banner.locator('[data-testid="tracker-reconnect-token"]')).toHaveCount(0);
+    await expect(banner.locator('[data-testid="tracker-reconnect-open-settings"]')).toBeVisible();
+    // No OpenBao location, command or value is shown.
+    await expect(banner).not.toContainText('e2e-fictional-path');
+    await expect(banner).not.toContainText('e2e-fictional-prefix');
+    await expect(banner).not.toContainText(REPLACEMENT);
+    expect((await ticketReads()).some((x) => x.token === 'replacement')).toBe(false);
+
+    // Settings says the same for this workspace.
+    await tid(page, 'topbar-settings-btn').click();
+    const settings = tid(page, 'settings-workspace-youtrack-unavailable');
+    await expect(settings.locator('[data-testid="tracker-reconnect-advice"]')).toContainText('read from OpenBao');
+    await expect(settings.locator('[data-testid="tracker-reconnect-token"]')).toHaveCount(0);
+  });
+});
+
+test.describe('D: membership during a project-list read in flight', () => {
+  test.afterEach(async () => { await app.close().catch(() => undefined); });
+
+  test('a read in flight over a cached list refuses Save and Save and quit, keeps the tick and the membership, then saves once it settles', async () => {
+    await start();
+    // The fake clock, so the cached list can be made stale without waiting.
+    await page.clock.install();
+    await page.reload();
+    await showWorkspace('ws-e2epc1', 'Resolving PC');
+    const members = () => page.evaluate(async () => {
+      const c = await window.vermilian.getWorkspaceConfig();
+      return c?.workspaces.find((w) => w.id === 'ws-e2epc1')?.folders.flatMap((f) => f.projectIds).sort() ?? null;
+    });
+    expect(await members()).toEqual(['0-e1']);
+    let exited = false;
+    app.on('close', () => { exited = true; });
+
+    await tid(page, 'add-projects-btn').click();
+    const tst2 = page.locator('[data-testid="add-projects-row"][data-project-key="TST2"] input');
+    await tst2.check();
+
+    // The next list read is held until released: deterministic, not timed.
+    await setFaults({ 'projects:list': 'hold' });
+    await page.clock.fastForward(2 * 60_000);
+    // React Query's focus manager listens on window (refetchOnWindowFocus).
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await expect.poll(() => page.evaluate(() => window.vermilian.debugHeldTicketReads!())).toBeGreaterThan(0);
+    // The cached list is still shown, with the tick.
+    await expect(tid(page, 'add-projects-row').first()).toBeVisible();
+    await expect(tst2).toBeChecked();
+
+    await tid(page, 'add-projects-save').click();
+    await expect(tid(page, 'add-projects-save-error')).toContainText(/being read/i);
+    expect(await members()).toEqual(['0-e1']);
+
+    void app.evaluate(({ app: a }) => { setTimeout(() => a.quit(), 0); }).catch(() => undefined);
+    await expect(tid(page, 'unsaved-quit-dialog')).toBeVisible();
+    await tid(page, 'unsaved-quit-save').click();
+    await expect(tid(page, 'unsaved-quit-error')).toBeVisible();
+    expect(exited).toBe(false);
+    await tid(page, 'unsaved-quit-cancel').click();
+    expect(await members()).toEqual(['0-e1']);
+    await expect(tst2).toBeChecked();
+
+    // The read settles: the tick saves.
+    await setFaults(null);
+    await page.evaluate(() => window.vermilian.debugReleaseTicketReads!());
+    await expect(tst2).toBeEnabled();
+    await tid(page, 'add-projects-save').click();
+    await expect(tid(page, 'add-projects-save')).toHaveCount(0);
+    expect(await members()).toEqual(['0-e1', '0-e2']);
   });
 });

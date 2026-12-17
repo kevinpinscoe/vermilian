@@ -31,7 +31,7 @@ import { WorkspaceMasterPlanModal } from './WorkspaceMasterPlanModal';
 import { WorkspacePrerequisitesModal } from './WorkspacePrerequisitesModal';
 import { MASTER_PLAN_QUERY_KEY } from '../priority-desk/masterPlanApi';
 import { ManageWorkspacesModal } from './ManageWorkspacesModal';
-import { AddProjectsModal, type ProjectListState } from './AddProjectsModal';
+import { AddProjectsModal, projectListStateOf, type ProjectListState } from './AddProjectsModal';
 import styles from './WorkspaceNav.module.css';
 import { readUnassignedExpanded, writeUnassignedExpanded } from './unassignedSection';
 
@@ -972,7 +972,8 @@ export function WorkspaceNav({
     : null;
   // Whether the project list is known (VERM-233 review): membership is saved
   // only from a list that was read, never while it is failing or being read again.
-  const projectListState: ProjectListState = projectsFailure ? 'unavailable' : projects.isSuccess ? 'ready' : 'loading';
+  // A cached list being read again is not known either.
+  const projectListState: ProjectListState = projectListStateOf(projects, projectsFailure !== null);
 
   const activeWorkspace =
     config?.workspaces.find((w) => w.id === activeWorkspaceId) ??

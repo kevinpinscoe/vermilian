@@ -984,7 +984,8 @@ export function setStandupDelayForTests(ms: number, project?: string): void {
 // Every read of a configuration article — _vermilian-config, the workspace
 // articles, the storage marker, the Jira overlay, a lookup, the migration
 // sources — is recorded, so e2e can prove a machine-local computer reads none.
-// Master-plan text is tracker data and is not counted.
+// Writes (create, update, delete) are recorded too, as `write:…` (VERM-233
+// review), so the same log proves it writes none. Master-plan text is tracker data and is not counted.
 const configArticleReads: string[] = [];
 export function configArticleReadsForTests(): string[] {
   return [...configArticleReads];
@@ -995,6 +996,7 @@ export function configArticleReadsForTests(): string[] {
 export async function createVermilianArticle(
   _url: string, _token: string, content: string,
 ): Promise<VermilianArticle | null> {
+  configArticleReads.push('write:_vermilian-config');
   article = { id: 'e2e-article', content, updated: nextUpdated() };
   return { id: article.id, content: article.content, updated: article.updated };
 }
@@ -1002,6 +1004,7 @@ export async function createVermilianArticle(
 export async function updateVermilianArticle(
   _url: string, _token: string, articleId: string, content: string,
 ): Promise<{ updated: number } | null> {
+  configArticleReads.push('write:article');
   if (wsArticles.has(articleId)) return writeWsArticle(articleId, content);
   if (articleId === 'e2e-jira-article') {
     if (!jiraArticle) return null;
@@ -1141,6 +1144,7 @@ export async function listWorkspaceArticles(_url: string, _token: string): Promi
 export async function createWorkspaceArticle(
   _url: string, _token: string, workspaceId: string, content: string,
 ): Promise<(VermilianArticle & { summary: string }) | null> {
+  configArticleReads.push('write:workspace-article');
   return { ...addWsArticle(workspaceArticleTitle(workspaceId), content) };
 }
 
@@ -1158,6 +1162,7 @@ export async function lookupVermilianArticle(_url: string, _token: string, artic
 }
 
 export async function deleteVermilianArticle(_url: string, _token: string, articleId: string): Promise<boolean> {
+  configArticleReads.push('write:delete-article');
   const deleted = wsArticles.delete(articleId);
   persistWsArticles();
   return deleted;

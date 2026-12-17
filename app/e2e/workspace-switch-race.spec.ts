@@ -19,8 +19,9 @@ const doc = (id: string, name: string, order: number): WorkspaceDocument => ({
   workspaceId: id,
   name,
   order,
-  // A different server per workspace, so workspace-backend shows the context in use.
-  backend: { kind: 'youtrack', serverUrl: `http://${id}.local`, credentialRef: 'youtrack-1' },
+  // A different server per workspace, so workspace-backend shows the context in use,
+  // each with its own reference: one credential is never bound to several servers (VERM-233 review).
+  backend: { kind: 'youtrack', serverUrl: `http://${id}.local`, credentialRef: `youtrack-${id}` },
   ai: { credentialRef: null },
   folders: [{ id: `folder-${order}`, name: 'Projects', order: 0, parentId: null, projectIds: ['0-e1'] }],
   boards: {},

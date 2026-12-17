@@ -275,6 +275,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses to save membership, including through Save and quit, while the project list cannot be
   read or is being read again; the existing membership and the unsaved ticks are both kept.
 
+  A tracker credential reference is used only for the tracker it belongs to on this computer. The
+  main process refuses, when a workspace is saved and again before any connection, a reference
+  bound here to another YouTrack server, to a Jira site, or to Anthropic, or one that is the other
+  tracker's Settings credential, so that credential is never read or sent. Sharing a reference
+  between workspaces on the same tracker, and binding a new one, are still allowed. The tracker
+  credential editor shows which tracker the reference is for, and is also available under
+  machine-local storage, where it saves to this computer's state database only. The reconnect
+  advice follows the source the reference actually reads: one read from OpenBao is repaired there,
+  and a token that would not be used is never offered. Add projects also refuses to save while a
+  fresh read of the project list is still in progress over a cached one.
+
 - **Runway: a ticket with an open prerequisite no longer reads as Blocked** (VERM-267). A ticket moved
   from BLOCKED to In Progress looked stuck, however often the Runway was refreshed, because an open
   prerequisite and a blocked status shared one word. Each Runway row now shows the ticket's own
