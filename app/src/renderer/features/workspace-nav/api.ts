@@ -15,16 +15,109 @@ export const ACTIVE_WORKSPACE_QUERY_KEY = ['workspace', 'active'] as const;
 export const PROJECTS_QUERY_KEY = ['youtrack', 'projects'] as const;
 
 /**
- * Why the project list could not be read (VERM-233), or null when it was. A
- * credential that does not resolve is a typed failure from the main process
- * (never an empty list); its message names the reference at most. Other
- * failures (a rejected token, an unreachable server) keep their summary.
+ * Why the project list could not be read (VERM-233), or null when it was (or
+ * when the read was only superseded by a newer connection, which reads again).
+ * The main process types every failure (ticketAvailability.ts); each kind is
+ * fixed differently, so each is named. A list that was read and is empty is
+ * not a failure and never reaches here.
+ *
+ *   credential-missing  no reference chosen, or nothing configured for it here
+ *   credential-source   the reference's configured source failed
+ *   unauthorized        the tracker rejected the token (401)
+ *   forbidden           the account may not list projects (403)
+ *   unreachable         no answer: offline, DNS, TLS, refused, timed out
+ *   server              the tracker's own failure (5xx)
+ *   other               anything else (an untyped error, a rejected request)
  */
-export function projectsUnavailable(error: unknown): { message: string; credential: boolean } | null {
+export type ProjectsFailureKind =
+  | 'credential-missing' | 'credential-source' | 'unauthorized' | 'forbidden' | 'unreachable' | 'server' | 'other';
+
+export interface ProjectsFailure {
+  kind: ProjectsFailureKind;
+  /** One line: what failed, for a heading. */
+  title: string;
+  /** Why, as the main process said it: names a workspace and reference at most. */
+  message: string;
+  /** What to do about it. */
+  guidance: string;
+  /** Whether the reference's token is the thing to fix (TrackerCredentialFix applies). */
+  credential: boolean;
+  /** The failing reference, when the main process named it. */
+  credentialRef: string | null;
+}
+
+export interface ProjectsFailureContext {
+  /** Legacy storage: the Settings YouTrack token is the connection's own credential. */
+  legacy?: boolean;
+  /** The active workspace's YouTrack reference, when known. */
+  credentialRef?: string | null;
+}
+
+export function projectsUnavailable(error: unknown, ctx: ProjectsFailureContext = {}): ProjectsFailure | null {
   if (!error) return null;
   const failure = trackerFailureOf(error);
-  if (failure?.scope === 'connection' && failure.cause === 'credential') return { message: failure.message, credential: true };
-  return { message: connectionErrorMessage(error), credential: false };
+  if (!failure) {
+    return { kind: 'other', title: 'Cannot load projects from YouTrack', message: connectionErrorMessage(error), guidance: 'Check the connection settings, then try again.', credential: false, credentialRef: ctx.credentialRef ?? null };
+  }
+  if (failure.scope === 'connection' && failure.cause === 'superseded') return null;
+  const detail = failure.scope === 'connection' ? failure.credential : undefined;
+  const ref = detail?.credentialRef ?? ctx.credentialRef ?? null;
+  const named = ref ? `credential reference ${ref}` : "this workspace's credential reference";
+  const legacy = ctx.legacy === true;
+  const base = { message: failure.message, credentialRef: ref };
+  if (failure.scope === 'ticket') {
+    return { ...base, kind: 'other', title: 'Cannot load projects from YouTrack', guidance: 'Try again.', credential: false };
+  }
+  switch (failure.cause) {
+    case 'credential':
+      if (detail?.kind === 'source-failed') {
+        return {
+          ...base, kind: 'credential-source', credential: true,
+          title: 'YouTrack is not available for this workspace',
+          guidance: `The source configured for ${named} on this computer failed. Repair that source; a stored token is not used while it is configured, and no other credential is tried.`,
+        };
+      }
+      return {
+        ...base, kind: 'credential-missing', credential: true,
+        title: 'YouTrack is not available for this workspace',
+        guidance: legacy
+          ? 'Enter the YouTrack URL and token in Settings.'
+          : ref
+            ? `Nothing on this computer provides ${named}. Store a token for it, or configure its source; no other credential is tried.`
+            : 'This workspace names no YouTrack credential reference. Choose the one it uses; no other credential is tried.',
+      };
+    case 'unauthorized':
+      return {
+        ...base, kind: 'unauthorized', credential: !legacy,
+        title: 'YouTrack rejected the token',
+        message: legacy ? 'YouTrack rejected the stored token. It may have been revoked, expired, or replaced — open Settings to enter a new one.' : `YouTrack rejected the token for ${named}.`,
+        guidance: legacy ? 'Open Settings to enter a new token.' : `Replace the token for ${named}. It may have been revoked, expired or replaced.`,
+      };
+    case 'forbidden':
+      return {
+        ...base, kind: 'forbidden', credential: !legacy,
+        title: 'YouTrack refused the project list',
+        message: `The YouTrack account is not permitted to list projects (HTTP 403)${legacy ? '' : ` with ${named}`}.`,
+        guidance: 'Ask a YouTrack administrator for access, or use a token for an account that has it.',
+      };
+    case 'network':
+    case 'timeout':
+      return {
+        ...base, kind: 'unreachable', credential: false,
+        title: 'YouTrack could not be reached',
+        message: failure.cause === 'timeout' ? 'YouTrack could not be reached: it did not answer in time.' : 'YouTrack could not be reached.',
+        guidance: 'Check the network and the server URL, then try again. The credential is not the problem.',
+      };
+    case 'server':
+      return {
+        ...base, kind: 'server', credential: false,
+        title: 'YouTrack is unavailable',
+        message: `YouTrack answered with a server error (HTTP ${failure.status ?? '5xx'}).`,
+        guidance: 'Try again later. The credential is not the problem.',
+      };
+    default:
+      return { ...base, kind: 'other', title: 'Cannot load projects from YouTrack', guidance: 'Check the connection settings, then try again.', credential: false };
+  }
 }
 
 export function useProjects() {

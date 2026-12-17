@@ -3,7 +3,7 @@
 // state is process-local, so each app launch (each test) starts from the same
 // deterministic fixtures and mutations never leave the process.
 
-import { delayTicketRead, hasTicketFault, injectTicketFault, checkSyntheticToken } from './fakeTicketFaults';
+import { answersEmpty, delayTicketRead, hasTicketFault, injectTicketFault, checkSyntheticToken, recordSyntheticTokenRead } from './fakeTicketFaults';
 import { mapYouTrackLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import { refFromE2eFakeYouTrackToken } from '../../shared/e2eFakeCredentials';
 import type { ArticleFetch } from '../services/masterPlan';
@@ -254,6 +254,13 @@ export async function getProjects(_url: string, _token: string): Promise<YouTrac
   if (process.env.VERMILIAN_E2E_YT_401 === '1') {
     throw { status: 401, message: 'Unauthorized' };
   }
+  // VERM-233: which kind of synthetic token listed the projects (a label, never
+  // the token), and the fault map's "projects:list" entry — an HTTP status, no
+  // answer, or "empty" for a YouTrack that genuinely has no projects.
+  recordSyntheticTokenRead('youtrack', 'projects:list', _token);
+  await delayTicketRead('projects:list');
+  injectTicketFault('projects:list');
+  if (answersEmpty('projects:list')) return [];
   return PROJECTS.map((p) => ({ ...p }));
 }
 

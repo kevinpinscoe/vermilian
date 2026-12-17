@@ -16,6 +16,7 @@
 // delivery steps.
 import { useWorkspaceAi } from '../workspace-nav/useWorkspaceAi';
 import React, { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Heading, Text, Button, AttentionBox } from '@vibe/core';
 import { Play } from '@vibe/icons';
 import type { BoardIssue, ParentEpic } from '../../../shared/workspace';
@@ -32,7 +33,7 @@ import {
   type FocusRank,
   type FocusRankHolder,
 } from '../project-board/focus';
-import { projectsUnavailable, useProjects } from '../workspace-nav/api';
+import { projectsUnavailable, useActiveWorkspace, useProjects } from '../workspace-nav/api';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useChooseNextCandidates, type Candidate } from './candidates';
 import { currentWeekMonday, useDismissIssue } from './dismissals';
@@ -75,11 +76,36 @@ export function PriorityDesk({ onSelectIssue, onStartTimer }: PriorityDeskProps)
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
   const [epicFilter, setEpicFilter] = useState<string | null>(null);
 
-  const { byRank, isLoading: nowLoading } = useWorkspaceFocusRankHolders();
+  const { byRank, isLoading: nowLoading, error: nowError, refetch: refetchNow } = useWorkspaceFocusRankHolders();
   const {
     candidates, isLoading: candidatesLoading, isError: candidatesError, epicOptions, statusOptions,
   } = useChooseNextCandidates(statusFilter, epicFilter);
   const projects = useProjects();
+  const active = useActiveWorkspace();
+  const queryClient = useQueryClient();
+
+  // Whether the workspace's tasks are known (VERM-233 review). While the
+  // project list fails or is being read, neither mode knows which tasks exist:
+  // that is a failure or a wait, never empty slots or zero candidates.
+  const projectsFailure = projects.isError
+    ? projectsUnavailable(projects.error, {
+      legacy: active.data?.storage === 'legacy',
+      credentialRef: active.data?.backend?.kind === 'youtrack' ? active.data.backend.credentialRef : null,
+    })
+    : null;
+  const projectsPending = !projects.isSuccess && !projectsFailure;
+  const deskFailure: string | null = projectsFailure
+    ? `The workspace's projects cannot be listed: ${projectsFailure.message}`
+    : nowError
+      ? `A project's tasks could not be read: ${(nowError as Error).message ?? String(nowError)}`
+      : null;
+  // Reads the list and every task read again; a restored connection that moved
+  // the tracker context reads again by itself.
+  function retry() {
+    void projects.refetch();
+    refetchNow();
+    void queryClient.invalidateQueries({ queryKey: ['youtrack', 'issues'] });
+  }
 
   function projectNameFor(shortName: string): string {
     return projects.data?.find((p) => p.shortName === shortName)?.name ?? shortName;
@@ -93,7 +119,12 @@ export function PriorityDesk({ onSelectIssue, onStartTimer }: PriorityDeskProps)
         <Heading type="h3" weight="bold" className={styles.title} data-testid="priority-desk-title">
           ★ Priority Desk
         </Heading>
-        <ModeSwitch mode={mode} onChange={setMode} candidateCount={candidates.length} />
+        <ModeSwitch
+          mode={mode}
+          onChange={setMode}
+          // Unknown is not zero (VERM-233): no count while the set cannot be read.
+          candidateCount={projectsFailure || projectsPending || candidatesError || candidatesLoading ? null : candidates.length}
+        />
       </div>
 
       <div className={styles.body}>
@@ -101,7 +132,9 @@ export function PriorityDesk({ onSelectIssue, onStartTimer }: PriorityDeskProps)
         <MasterPlanDiagnosticBanner />
 
         {mode === 'now' ? (
-          nowLoading ? (
+          deskFailure ? (
+            <DeskFailure testId="priority-desk-now-error" title="Couldn't load the Priority Desk" text={deskFailure} onRetry={retry} />
+          ) : nowLoading || projectsPending ? (
             <div className={styles.loading}>
               <Text type="text2">Loading…</Text>
             </div>
@@ -133,11 +166,12 @@ export function PriorityDesk({ onSelectIssue, onStartTimer }: PriorityDeskProps)
         ) : (
           <ChooseNext
             candidates={candidates}
-            isLoading={candidatesLoading}
-            // The project list itself could not be read (VERM-233): the
-            // candidate set is unknown, not empty.
-            isError={candidatesError || projects.isError}
-            reason={projects.isError ? (projectsUnavailable(projects.error)?.message ?? null) : null}
+            // The project list itself could not be read, or is being read
+            // (VERM-233): the candidate set is unknown, not empty.
+            isLoading={candidatesLoading || projectsPending}
+            isError={candidatesError || !!projectsFailure}
+            reason={projectsFailure ? projectsFailure.message : null}
+            onRetry={retry}
             statusFilter={statusFilter}
             onStatusFilterChange={setStatusFilter}
             statusOptions={statusOptions}
@@ -169,7 +203,7 @@ function ModeSwitch({
   // not `totalEligible`, which can exceed the seven-item cap. Kept explicit here
   // because the two numbers can differ and the badge must not read as a promise
   // of how many are eligible (review finding on VERM-6's PR, 2026-09-16).
-  candidateCount: number;
+  candidateCount: number | null;
 }) {
   return (
     <div className={styles.segmented} data-testid="priority-desk-mode-switch">
@@ -187,7 +221,7 @@ function ModeSwitch({
         className={`${styles.segmentedBtn} ${mode === 'choose-next' ? styles.segmentedBtnActive : ''}`}
         onClick={() => onChange('choose-next')}
       >
-        Choose next ({candidateCount})
+        {candidateCount === null ? 'Choose next' : `Choose next (${candidateCount})`}
       </button>
     </div>
   );
@@ -333,10 +367,22 @@ function DeskCard({
   );
 }
 
+// ─── Failure (VERM-233) ─────────────────────────────────────────────────────
+
+/** Why a Desk mode cannot show its tasks, with Try again: never empty slots or zero candidates. */
+function DeskFailure({ testId, title, text, onRetry }: { testId: string; title: string; text: string; onRetry: () => void }) {
+  return (
+    <div data-testid={testId} role="alert">
+      <AttentionBox type="negative" title={title} text={text} />
+      <Button size="small" kind="tertiary" onClick={onRetry} data-testid="priority-desk-retry">Try again</Button>
+    </div>
+  );
+}
+
 // ─── Choose next ────────────────────────────────────────────────────────────
 
 function ChooseNext({
-  candidates, isLoading, isError, reason = null, statusFilter, onStatusFilterChange,
+  candidates, isLoading, isError, reason = null, onRetry, statusFilter, onStatusFilterChange,
   epicFilter, epicOptions, onEpicFilterChange, projectNameFor, onSelectIssue, statusOptions,
 }: {
   candidates: Candidate[];
@@ -344,6 +390,8 @@ function ChooseNext({
   isError: boolean;
   /** Why it failed, when that is known (VERM-233). */
   reason?: string | null;
+  /** Reads the candidate set again (VERM-233 review). */
+  onRetry: () => void;
   statusFilter: string | null;
   onStatusFilterChange: (v: string | null) => void;
   epicFilter: string | null;
@@ -376,15 +424,14 @@ function ChooseNext({
       )}
 
       {isError ? (
-        <div data-testid="priority-desk-candidates-error">
-          <AttentionBox
-            type="negative"
-            title="Couldn't load Choose next"
-            text={reason
-              ? `The workspace's projects cannot be listed: ${reason}`
-              : 'One or more projects in this workspace failed to load. The candidate set would be incomplete, so nothing is shown until it can be loaded in full.'}
-          />
-        </div>
+        <DeskFailure
+          testId="priority-desk-candidates-error"
+          title="Couldn't load Choose next"
+          text={reason
+            ? `The workspace's projects cannot be listed: ${reason}`
+            : 'One or more projects in this workspace failed to load. The candidate set would be incomplete, so nothing is shown until it can be loaded in full.'}
+          onRetry={onRetry}
+        />
       ) : isLoading ? (
         <div className={styles.loading} data-testid="priority-desk-candidates-loading">
           <Text type="text2">Loading…</Text>

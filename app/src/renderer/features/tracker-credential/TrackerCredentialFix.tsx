@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Text } from '@vibe/core';
 import { credentialFixAdvice, type CredentialStatusLookup } from '../../../shared/jiraConnection';
 import { credentialRefSaveErrorQueryKey, credentialRefStatusQueryKey, WRITE_FAILURES } from '../jira-board/JiraReconnect';
+import { WorkspaceTrackerCredentialModal } from '../workspace-nav/WorkspaceTrackerCredentialModal';
+import { ACTIVE_WORKSPACE_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY } from '../workspace-nav/api';
 import styles from './TrackerCredentialFix.module.css';
 
 interface TrackerCredentialFixProps {
@@ -13,6 +15,11 @@ interface TrackerCredentialFixProps {
   message: string;
   onRetry: () => void;
   onOpenSettings?: () => void;
+  /**
+   * The workspace whose reference is missing (VERM-233 review): offers its
+   * editor, where the reference it uses is chosen. Omitted for any other failure.
+   */
+  bindWorkspaceId?: string | null;
 }
 
 /**
@@ -21,7 +28,8 @@ interface TrackerCredentialFixProps {
  * token on this host, and offers to store a token only when nothing outranks a
  * stored one. The same rules as Jira's reconnect state (credentialFixAdvice).
  */
-export function TrackerCredentialFix({ tracker, credentialRef, message, onRetry, onOpenSettings }: TrackerCredentialFixProps) {
+export function TrackerCredentialFix({ tracker, credentialRef, message, onRetry, onOpenSettings, bindWorkspaceId = null }: TrackerCredentialFixProps) {
+  const [binding, setBinding] = useState(false);
   const statusQuery = useQuery({
     queryKey: credentialRefStatusQueryKey(credentialRef ?? ''),
     queryFn: () => window.vermilian.getCredentialRefStatus(credentialRef ?? ''),
@@ -108,11 +116,27 @@ export function TrackerCredentialFix({ tracker, credentialRef, message, onRetry,
             Check again
           </Button>
         )}
-        {onOpenSettings && (!credentialRef || (status?.legacy && status.credentialRef === credentialRef)) && (
+        {bindWorkspaceId && (
+          <Button size="small" kind={credentialRef ? 'secondary' : 'primary'} onClick={() => setBinding(true)} data-testid="tracker-reconnect-bind">
+            {credentialRef ? 'Choose another reference…' : 'Choose a credential reference…'}
+          </Button>
+        )}
+        {onOpenSettings && !bindWorkspaceId && (!credentialRef || (status?.legacy && status.credentialRef === credentialRef)) && (
           <Button size="small" onClick={onOpenSettings} data-testid="tracker-reconnect-open-settings">Open Settings</Button>
         )}
         <Button kind="secondary" size="small" onClick={onRetry} data-testid="tracker-reconnect-retry">Try again</Button>
       </div>
+      {binding && bindWorkspaceId && (
+        <WorkspaceTrackerCredentialModal
+          workspaceId={bindWorkspaceId}
+          onClose={() => setBinding(false)}
+          onSaved={() => {
+            void queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
+            void queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
+            onRetry();
+          }}
+        />
+      )}
     </div>
   );
 }

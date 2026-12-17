@@ -66,6 +66,8 @@ interface ManageWorkspacesModalProps {
   // reference (VERM-47). Legacy storage uses the Settings key for all.
   storage?: WorkspaceStorageMode;
   onEditAiCredential?: (workspaceId: string) => void;
+  // Per-workspace storage only: the reference its tracker connection uses (VERM-233).
+  onEditTrackerCredential?: (workspaceId: string) => void;
   // Per-workspace storage only: each workspace's own master plan (VERM-48).
   onEditMasterPlan?: (workspaceId: string) => void;
   // Per-workspace storage only: each workspace's prerequisite link types (VERM-96).
@@ -76,7 +78,7 @@ interface ManageWorkspacesModalProps {
 }
 
 export function ManageWorkspacesModal({
-  config, onClose, onSave, onActiveWorkspaceChanged, storage = 'legacy', onEditAiCredential, onEditMasterPlan, onEditPrerequisites, onDeletePerWorkspace,
+  config, onClose, onSave, onActiveWorkspaceChanged, storage = 'legacy', onEditAiCredential, onEditTrackerCredential, onEditMasterPlan, onEditPrerequisites, onDeletePerWorkspace,
 }: ManageWorkspacesModalProps) {
   const sorted = config.workspaces.slice().sort((a, b) => a.order - b.order);
   const perWorkspace = storage === 'per-workspace';
@@ -217,6 +219,16 @@ export function ManageWorkspacesModal({
 
                       <div className={styles.actions}>
                         <span className={styles.count}>{count} {count === 1 ? 'project' : 'projects'}</span>
+
+                        {storage === 'per-workspace' && onEditTrackerCredential && (
+                          <button
+                            type="button"
+                            data-testid="workspace-tracker-credential-btn"
+                            className={styles.deleteBtn}
+                            title="Choose the credential reference this workspace's tracker connection uses"
+                            onClick={() => onEditTrackerCredential(ws.id)}
+                          >Tracker credential…</button>
+                        )}
 
                         {storage === 'per-workspace' && onEditAiCredential && (
                           <button

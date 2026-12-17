@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyTicketReadError,
+  classifyTrackerListError,
   describeTicketReadFailure,
   isTicketUnavailable,
   readTracker,
@@ -158,5 +159,34 @@ describe('across Electron IPC', () => {
     const f: TicketReadFailure = { scope: 'ticket', state: 'missing', status: 410, message: 'gone' };
     expect(classifyTicketReadError(new TrackerReadError(f))).toBe(f);
     expect(classifyTicketReadError(trackerIpcError(yt(404)))).toMatchObject({ state: 'missing-or-unreadable' });
+  });
+});
+
+// A list read (VERM-233 review: the project list) is about the connection, never a ticket.
+describe('classifyTrackerListError', () => {
+  const http = (status: number) => ({ status, message: `HTTP ${status}` });
+  it('types every class of failure, and a 403 is the account not being permitted', () => {
+    expect(classifyTrackerListError(http(401))).toMatchObject({ scope: 'connection', cause: 'unauthorized', status: 401 });
+    expect(classifyTrackerListError(http(403))).toMatchObject({ scope: 'connection', cause: 'forbidden', status: 403 });
+    expect(classifyTrackerListError(http(404))).toMatchObject({ scope: 'connection', cause: 'rejected', status: 404 });
+    expect(classifyTrackerListError(http(503))).toMatchObject({ scope: 'connection', cause: 'server', status: 503 });
+    expect(classifyTrackerListError(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }))).toMatchObject({ cause: 'network' });
+    expect(classifyTrackerListError(Object.assign(new Error('aborted'), { name: 'TimeoutError' }))).toMatchObject({ cause: 'timeout' });
+  });
+
+  it('keeps a credential failure and its detail across IPC, and the summary names no secret', () => {
+    const f: TicketReadFailure = {
+      scope: 'connection', cause: 'credential', status: null, message: 'The file for credential youtrack-home (workspace ws-a) could not be read.',
+      credential: { kind: 'source-failed', credentialRef: 'youtrack-home', workspaceId: 'ws-a' },
+    };
+    const crossed = new Error(trackerIpcError(new TrackerReadError(f)).message);
+    expect(trackerFailureOf(crossed)).toEqual(f);
+    expect(classifyTrackerListError(crossed)).toEqual(f);
+    expect(describeTicketReadFailure({ scope: 'connection', cause: 'forbidden', status: 403, message: 'x' })).toBe('The tracker account is not permitted to read this.');
+  });
+
+  it('refuses a malformed credential detail rather than trusting it', () => {
+    const bad = `x ⟦vermilian-tracker-failure:${JSON.stringify({ scope: 'connection', cause: 'credential', status: null, message: 'm', credential: { kind: 'leaked', credentialRef: 1 } })}⟧`;
+    expect(trackerFailureOf(bad)).toBeNull();
   });
 });

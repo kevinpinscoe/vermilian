@@ -1,29 +1,31 @@
 import React from 'react';
-import { AttentionBox } from '@vibe/core';
 import { projectsUnavailable, useActiveWorkspace, useProjects } from '../workspace-nav/api';
-import { TrackerCredentialFix } from './TrackerCredentialFix';
+import { ProjectsFailureNotice } from './ProjectsFailureNotice';
 
 /**
- * In Settings (VERM-233): when the active workspace's YouTrack credential does
- * not resolve here, say so and offer the same fix as the board's banner. Shows
- * nothing while the connection works, and nothing for other failures (the
- * fields below are what fixes those).
+ * In Settings (VERM-233): when the active workspace's project list cannot be
+ * read, say why for that workspace and its own credential reference — a
+ * missing reference, a failed source, a rejected or unpermitted token, no
+ * answer or a server failure — with the same remedy as the board's banner.
+ * Per-workspace storage only: the fix is the workspace's reference, never
+ * the Settings YouTrack token, which legacy storage fixes in the fields below.
+ * Shows nothing while the connection works.
  */
 export function WorkspaceYouTrackStatus() {
   const projects = useProjects();
   const active = useActiveWorkspace();
-  const failure = projects.isError ? projectsUnavailable(projects.error) : null;
-  if (!failure?.credential) return null;
-  const backend = active.data?.backend;
-  const credentialRef = backend?.kind === 'youtrack' ? backend.credentialRef : null;
+  const ctx = active.data;
+  if (!ctx || ctx.storage === 'legacy' || ctx.backend?.kind !== 'youtrack') return null;
+  const failure = projects.isError ? projectsUnavailable(projects.error, { credentialRef: ctx.backend.credentialRef }) : null;
+  if (!failure) return null;
   return (
-    <div data-testid="settings-workspace-youtrack-unavailable" role="alert">
-      <AttentionBox
-        type="negative"
-        title={`YouTrack is not available for “${active.data?.workspaceName || 'this workspace'}”`}
-        text="Its credential reference did not resolve on this computer, so its projects cannot be listed."
+    <div data-testid="settings-workspace-youtrack-unavailable" data-cause={failure.kind} role="alert">
+      <ProjectsFailureNotice
+        failure={failure}
+        workspaceName={ctx.workspaceName || ctx.workspaceId}
+        workspaceId={ctx.workspaceId}
+        onRetry={() => void projects.refetch()}
       />
-      <TrackerCredentialFix tracker="YouTrack" credentialRef={credentialRef} message={failure.message} onRetry={() => void projects.refetch()} />
     </div>
   );
 }

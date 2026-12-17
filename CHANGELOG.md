@@ -264,6 +264,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a stored one. A Jira workspace, which has no YouTrack projects, still shows none without a
   warning.
 
+  Every project-list failure is now named for what it is: a reference that is missing here or
+  names none, a configured source that failed, a rejected token (401), an account not permitted to
+  list projects (403), no answer, or a tracker server error (5xx). A YouTrack that answers with no
+  projects is not a failure. The banner and Settings identify the workspace and its reference, and
+  the remedy fits the failure: a reference that names none opens the workspace's new tracker
+  credential editor, a rejected token can be replaced for that reference only, and no answer or a
+  server error offers Try again, never a token. Both Priority Desk modes show the failure rather
+  than empty slots or zero candidates, and recover once the connection is back. Add projects
+  refuses to save membership, including through Save and quit, while the project list cannot be
+  read or is being read again; the existing membership and the unsaved ticks are both kept.
+
 - **Runway: a ticket with an open prerequisite no longer reads as Blocked** (VERM-267). A ticket moved
   from BLOCKED to In Progress looked stuck, however often the Runway was refreshed, because an open
   prerequisite and a blocked status shared one word. Each Runway row now shows the ticket's own

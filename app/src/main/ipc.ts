@@ -1,7 +1,7 @@
 import { ipcMain, dialog, shell, app, BrowserWindow } from 'electron';
 import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
-import { classifyTicketReadError, trackerIpcError } from '../shared/ticketAvailability';
+import { classifyTicketReadError, classifyTrackerListError, trackerIpcError, TrackerReadError, type CredentialFailureDetail } from '../shared/ticketAvailability';
 import { createJiraProviderCache } from './services/jiraProviderCache';
 import { createTrackerContext, credentialMaterial, SUPERSEDED } from './services/trackerContext';
 import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
@@ -9,7 +9,7 @@ import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitS
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { randomUUID } from 'node:crypto';
-import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
+import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type WorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
 import {
   activateWorkspaceStorage,
   authorizeConfigWrite,
@@ -418,7 +418,7 @@ export async function loadYtToken(cfg?: AppConfig): Promise<string | null> {
 // resolved with no fallback; a failure leaves the operation unavailable.
 // Configuration articles are never read through this — they always use the
 // Settings connection (loadYtToken).
-type TrackerConnection = { ok: true; url: string; token: string } | { ok: false; error: string; code: YouTrackUnavailableCode };
+type TrackerConnection = WorkspaceYouTrackConnection;
 let activeWorkspaceTrackerConnection: (cfg: AppConfig) => Promise<TrackerConnection> = async () => ({
   ok: false,
   error: 'The active workspace is not available yet.',
@@ -430,7 +430,7 @@ async function trackerConnection(cfg: AppConfig): Promise<TrackerConnection> {
   // obsolete resolution never replaces the identity a newer one recorded.
   const ticket = trackerContext.begin('youtrack:legacy');
   const token = await loadYtToken(cfg);
-  const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.', code: 'credential' };
+  const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.', code: 'credential', credential: LEGACY_MISSING };
   trackerContext.observe('youtrack:legacy', ['legacy', ...connectionMaterial(yt)], ticket);
   return yt;
 }
@@ -456,9 +456,20 @@ onActiveWorkspaceGeneration(() => trackerContext.current());
 // The message names the reference at most, never a value, command or path.
 // Only a workspace with no YouTrack backend (a Jira workspace) has genuinely
 // no YouTrack data.
-function youtrackUnavailable(yt: { error: string; code: YouTrackUnavailableCode }): Error {
-  return trackerIpcError(yt.code === 'no-workspace' ? { message: yt.error } : { reason: 'credential', message: yt.error });
+// A missing or failed credential says which (VERM-233 review): missing, or a
+// configured source that failed, with the workspace and reference named.
+function youtrackUnavailable(yt: { error: string; code: YouTrackUnavailableCode; credential?: CredentialFailureDetail }): Error {
+  if (yt.code === 'no-workspace') return trackerIpcError({ message: yt.error });
+  return trackerIpcError(new TrackerReadError({
+    scope: 'connection',
+    cause: 'credential',
+    status: null,
+    message: yt.error,
+    ...(yt.credential ? { credential: yt.credential } : {}),
+  }));
 }
+// The Settings YouTrack token (legacy storage): no workspace, no reference.
+const LEGACY_MISSING: CredentialFailureDetail = { kind: 'missing', credentialRef: null, workspaceId: null };
 function connectionMaterial(yt: TrackerConnection): unknown[] {
   return yt.ok ? [yt.url, credentialMaterial(yt.token)] : ['unavailable', yt.error];
 }
@@ -1091,17 +1102,12 @@ export function registerIpc(): void {
     try {
       return await youtrackTracker(yt.url, yt.token).getProjects();
     } catch (e) {
-      // youtrack.ts throws a plain { status, message } object. Electron
-      // stringifies a non-Error thrown across IPC, so the renderer would see
-      // "[object Object]" and lose the status entirely — which is why a dead
-      // token produced an empty board with no explanation. Re-throw a real
-      // Error with the status in the message so the renderer can tell an auth
-      // failure from an unreachable host. Parsed by connectionErrorMessage().
-      const err = e as { status?: number; message?: string };
-      throw new Error(
-        `YouTrack request failed (status ${err.status ?? 'none'}): ${err.message ?? 'unknown error'}`,
-        { cause: e },
-      );
+      // youtrack.ts throws a plain { status, message } object, which Electron
+      // would turn into "[object Object]" — once the reason a dead token gave
+      // an empty board with no explanation. Classified as a list read (VERM-233
+      // review): 401, 403, no answer, timeout and 5xx are each typed, so the
+      // renderer names each one and never takes any of them for no projects.
+      throw trackerIpcError(new TrackerReadError(classifyTrackerListError(e)));
     }
   });
 
@@ -1197,7 +1203,7 @@ export function registerIpc(): void {
       connectWorkspace: async (id) => resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(id), cfg, credentialSourceIO, IS_E2E),
       legacyConnection: async () => {
         const token = await loadYtToken(cfg);
-        return cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack not configured.', code: 'credential' };
+        return cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack not configured.', code: 'credential', credential: LEGACY_MISSING };
       },
       tracker: (url, token) => youtrackTracker(url, token),
     };

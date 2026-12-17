@@ -26,11 +26,12 @@ import { generateWorkspaceId } from '../../../shared/workspaceSchema';
 import { buildWorkspaceDocument, nextWorkspaceOrder, type NewWorkspaceBackend } from '../../../shared/workspaceSetup';
 import { parseAiCredentialRefInput } from '../../../shared/workspaceAi';
 import { WorkspaceAiCredentialModal } from './WorkspaceAiCredentialModal';
+import { WorkspaceTrackerCredentialModal } from './WorkspaceTrackerCredentialModal';
 import { WorkspaceMasterPlanModal } from './WorkspaceMasterPlanModal';
 import { WorkspacePrerequisitesModal } from './WorkspacePrerequisitesModal';
 import { MASTER_PLAN_QUERY_KEY } from '../priority-desk/masterPlanApi';
 import { ManageWorkspacesModal } from './ManageWorkspacesModal';
-import { AddProjectsModal } from './AddProjectsModal';
+import { AddProjectsModal, type ProjectListState } from './AddProjectsModal';
 import styles from './WorkspaceNav.module.css';
 import { readUnassignedExpanded, writeUnassignedExpanded } from './unassignedSection';
 
@@ -873,6 +874,7 @@ export function WorkspaceNav({
   const [showManage, setShowManage] = useState(false);
   // The workspace whose AI credential reference is being edited (VERM-47).
   const [aiCredentialFor, setAiCredentialFor] = useState<string | null>(null);
+  const [trackerCredentialFor, setTrackerCredentialFor] = useState<string | null>(null);
   // The workspace whose master-plan reference is being edited (VERM-48).
   const [masterPlanFor, setMasterPlanFor] = useState<string | null>(null);
   const [prerequisitesFor, setPrerequisitesFor] = useState<string | null>(null);
@@ -962,7 +964,15 @@ export function WorkspaceNav({
 
   const config: VermilianConfig | null = workspaceConfig.data ?? null;
   const allProjects = projects.data ?? [];
-  const projectsFailure = projects.isError ? projectsUnavailable(projects.error) : null;
+  const projectsFailure = projects.isError
+    ? projectsUnavailable(projects.error, {
+      legacy: activeContext.data?.storage === 'legacy',
+      credentialRef: activeContext.data?.backend?.kind === 'youtrack' ? activeContext.data.backend.credentialRef : null,
+    })
+    : null;
+  // Whether the project list is known (VERM-233 review): membership is saved
+  // only from a list that was read, never while it is failing or being read again.
+  const projectListState: ProjectListState = projectsFailure ? 'unavailable' : projects.isSuccess ? 'ready' : 'loading';
 
   const activeWorkspace =
     config?.workspaces.find((w) => w.id === activeWorkspaceId) ??
@@ -1529,6 +1539,8 @@ export function WorkspaceNav({
           workspaceName={activeWorkspace.name}
           allProjects={allProjects}
           unavailable={projectsFailure?.message ?? null}
+          listState={projectListState}
+          onRetryList={() => void projects.refetch()}
           shared={sharedMembership}
           sharedAvailable={!sharedMembership && sharedMembershipAvailable}
           onClose={() => setShowAddProjects(false)}
@@ -1554,6 +1566,7 @@ export function WorkspaceNav({
           onActiveWorkspaceChanged={(id) => { void onForceSwitchWorkspace(id); }}
           storage={storage}
           onEditAiCredential={(id) => { setShowManage(false); setAiCredentialFor(id); }}
+          onEditTrackerCredential={(id) => { setShowManage(false); setTrackerCredentialFor(id); }}
           onEditMasterPlan={(id) => { setShowManage(false); setMasterPlanFor(id); }}
           onEditPrerequisites={(id) => { setShowManage(false); setPrerequisitesFor(id); }}
           onDeletePerWorkspace={deletePerWorkspace}
@@ -1573,6 +1586,17 @@ export function WorkspaceNav({
           onSaved={() => {
             void queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
             void queryClient.invalidateQueries({ queryKey: MASTER_PLAN_QUERY_KEY });
+          }}
+        />
+      )}
+      {trackerCredentialFor && (
+        <WorkspaceTrackerCredentialModal
+          workspaceId={trackerCredentialFor}
+          onClose={() => setTrackerCredentialFor(null)}
+          onSaved={() => {
+            void queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
+            void queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
+            void projects.refetch();
           }}
         />
       )}

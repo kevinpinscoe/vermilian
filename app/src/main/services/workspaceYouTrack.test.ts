@@ -98,6 +98,19 @@ describe('resolveWorkspaceYouTrackConnection', () => {
     expect(await codeOf(jira)).toBe('not-youtrack');
   });
 
+  it('a credential failure says whether the reference is missing or its configured source failed, naming the workspace and reference only (VERM-233 review)', async () => {
+    const h = io();
+    const detailOf = async (d: WorkspaceDocument) => {
+      const r = await resolveWorkspaceYouTrackConnection(d, CFG, h.fake, false);
+      return r.ok ? null : r.credential;
+    };
+    const ws = doc(null).workspaceId;
+    expect(await detailOf(doc('youtrack-broken'))).toEqual({ kind: 'source-failed', credentialRef: 'youtrack-broken', workspaceId: ws });
+    expect(await detailOf(doc('youtrack-unbound'))).toEqual({ kind: 'missing', credentialRef: 'youtrack-unbound', workspaceId: ws });
+    expect(await detailOf(doc(null))).toEqual({ kind: 'missing', credentialRef: null, workspaceId: ws });
+    expect(JSON.stringify(await detailOf(doc('youtrack-broken')))).not.toMatch(/\/|token-value/);
+  });
+
   it('e2e: an unconfigured reference gets a fictional token naming it; e2e-missing ones do not', async () => {
     const h = io();
     const ok = await resolveWorkspaceYouTrackConnection(doc('youtrack-e2e'), CFG, h.fake, true);

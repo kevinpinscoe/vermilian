@@ -1250,7 +1250,7 @@ export interface VermilianAPI {
   /** e2e build only (VERM-204): ticket writes that reached the fake YouTrack. */
   debugGetIssueWrites?(): Promise<number>;
   /** e2e build only (VERM-204): each fake ticket read, with the kind of synthetic token it used (a label, never the token). */
-  debugGetTicketReads?(): Promise<Array<{ tracker: 'youtrack' | 'jira'; key: string; token: 'limited' | 'revoked' | 'other' }>>;
+  debugGetTicketReads?(): Promise<Array<{ tracker: 'youtrack' | 'jira'; key: string; token: 'limited' | 'revoked' | 'replacement' | 'other' }>>;
   /** e2e build only (VERM-204): how many fake ticket reads are waiting on a "hold" fault. */
   debugHeldTicketReads?(): Promise<number>;
   /** e2e build only (VERM-204): lets every held fake ticket read answer. */
