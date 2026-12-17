@@ -77,10 +77,25 @@ describe('resolveWorkspaceYouTrackConnection', () => {
   it('refuses no reference, a missing workspace and a Jira workspace', async () => {
     const h = io();
     expect((await resolveWorkspaceYouTrackConnection(doc(null), CFG, h.fake, false)).ok).toBe(false);
-    expect(await resolveWorkspaceYouTrackConnection(null, CFG, h.fake, false)).toEqual({ ok: false, error: NO_WORKSPACE_MESSAGE });
+    expect(await resolveWorkspaceYouTrackConnection(null, CFG, h.fake, false)).toEqual({ ok: false, error: NO_WORKSPACE_MESSAGE, code: 'no-workspace' });
     const jira = { ...doc(null), backend: { kind: 'jira' as const, siteUrl: 'https://example.atlassian.net', email: 'u@example.com', cloudId: '', credentialRef: 'jira-1' } };
-    expect(await resolveWorkspaceYouTrackConnection(jira, CFG, h.fake, false)).toEqual({ ok: false, error: JIRA_NO_YOUTRACK_MESSAGE });
+    expect(await resolveWorkspaceYouTrackConnection(jira, CFG, h.fake, false)).toEqual({ ok: false, error: JIRA_NO_YOUTRACK_MESSAGE, code: 'not-youtrack' });
     expect(h.calls).toEqual([]);
+  });
+
+  it('says why no connection opened (VERM-233): only a Jira workspace has genuinely no YouTrack data', async () => {
+    const h = io();
+    const codeOf = async (d: WorkspaceDocument | null) => {
+      const r = await resolveWorkspaceYouTrackConnection(d, CFG, h.fake, false);
+      return r.ok ? 'ok' : r.code;
+    };
+    expect(await codeOf(doc('youtrack-home'))).toBe('ok');
+    expect(await codeOf(doc('youtrack-broken'))).toBe('credential'); // a configured source failed
+    expect(await codeOf(doc('youtrack-unbound'))).toBe('credential'); // no source here at all
+    expect(await codeOf(doc(null))).toBe('credential'); // no reference named
+    expect(await codeOf(null)).toBe('no-workspace');
+    const jira = { ...doc(null), backend: { kind: 'jira' as const, siteUrl: 'https://example.atlassian.net', email: 'u@example.com', cloudId: '', credentialRef: 'jira-1' } };
+    expect(await codeOf(jira)).toBe('not-youtrack');
   });
 
   it('e2e: an unconfigured reference gets a fictional token naming it; e2e-missing ones do not', async () => {

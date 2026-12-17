@@ -30,6 +30,7 @@ import {
   useProjects,
   useWorkspaceConfig,
   useActiveWorkspace,
+  projectsUnavailable,
   ACTIVE_WORKSPACE_QUERY_KEY,
   WORKSPACE_CONFIG_QUERY_KEY,
 } from './features/workspace-nav/api';
@@ -44,6 +45,7 @@ import { JiraIssueDetailPanel } from './features/jira-board/JiraIssueDetailPanel
 import { jiraProjectKeyOf } from '../shared/jiraBoardIssue';
 import type { ActiveBackendContext } from '../shared/activeWorkspace';
 import { connectionErrorMessage } from './features/settings/errors';
+import { TrackerCredentialFix } from './features/tracker-credential/TrackerCredentialFix';
 import type { StandupWindow } from '../shared/config';
 import type { BoardIssue } from '../shared/workspace';
 import styles from './AppShell.module.css';
@@ -179,6 +181,8 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   const projects = useProjects();
   const workspaceConfig = useWorkspaceConfig();
   const activeContext = useActiveWorkspace();
+  const projectsFailure = projectsUnavailable(projects.error);
+  const youtrackCredentialRef = activeContext.data?.backend?.kind === 'youtrack' ? activeContext.data.backend.credentialRef : null;
   // The same condition that routes the main area to the Jira board/desk.
   const isJiraWorkspace =
     activeContext.data?.backend?.kind === 'jira' && activeContext.data.storage !== 'legacy';
@@ -628,7 +632,25 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
           every board below is empty for a reason the user cannot otherwise see.
           Says which failure it is (revoked token vs unreachable host) and
           offers the fix directly, rather than leaving a blank screen. */}
-      {projects.isError && (
+      {projects.isError && projectsFailure?.credential && (
+        // A credential that does not resolve here (VERM-233): say so, name
+        // the reference, and offer the fix, rather than an empty workspace.
+        <div className={styles.connectionBanner} data-testid="connection-error-banner" data-cause="credential">
+          <AttentionBox
+            type="negative"
+            title="YouTrack is not available for this workspace"
+            text="Its credential reference did not resolve on this computer, so its projects cannot be listed. Nothing else is read with another credential."
+          />
+          <TrackerCredentialFix
+            tracker="YouTrack"
+            credentialRef={youtrackCredentialRef}
+            message={projectsFailure.message}
+            onRetry={() => void projects.refetch()}
+            onOpenSettings={onOpenSettings}
+          />
+        </div>
+      )}
+      {projects.isError && !projectsFailure?.credential && (
         <div className={styles.connectionBanner} data-testid="connection-error-banner">
           <AttentionBox
             type="negative"

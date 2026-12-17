@@ -32,7 +32,7 @@ import {
   type FocusRank,
   type FocusRankHolder,
 } from '../project-board/focus';
-import { useProjects } from '../workspace-nav/api';
+import { projectsUnavailable, useProjects } from '../workspace-nav/api';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useChooseNextCandidates, type Candidate } from './candidates';
 import { currentWeekMonday, useDismissIssue } from './dismissals';
@@ -134,7 +134,10 @@ export function PriorityDesk({ onSelectIssue, onStartTimer }: PriorityDeskProps)
           <ChooseNext
             candidates={candidates}
             isLoading={candidatesLoading}
-            isError={candidatesError}
+            // The project list itself could not be read (VERM-233): the
+            // candidate set is unknown, not empty.
+            isError={candidatesError || projects.isError}
+            reason={projects.isError ? (projectsUnavailable(projects.error)?.message ?? null) : null}
             statusFilter={statusFilter}
             onStatusFilterChange={setStatusFilter}
             statusOptions={statusOptions}
@@ -333,12 +336,14 @@ function DeskCard({
 // ─── Choose next ────────────────────────────────────────────────────────────
 
 function ChooseNext({
-  candidates, isLoading, isError, statusFilter, onStatusFilterChange,
+  candidates, isLoading, isError, reason = null, statusFilter, onStatusFilterChange,
   epicFilter, epicOptions, onEpicFilterChange, projectNameFor, onSelectIssue, statusOptions,
 }: {
   candidates: Candidate[];
   isLoading: boolean;
   isError: boolean;
+  /** Why it failed, when that is known (VERM-233). */
+  reason?: string | null;
   statusFilter: string | null;
   onStatusFilterChange: (v: string | null) => void;
   epicFilter: string | null;
@@ -375,7 +380,9 @@ function ChooseNext({
           <AttentionBox
             type="negative"
             title="Couldn't load Choose next"
-            text="One or more projects in this workspace failed to load. The candidate set would be incomplete, so nothing is shown until it can be loaded in full."
+            text={reason
+              ? `The workspace's projects cannot be listed: ${reason}`
+              : 'One or more projects in this workspace failed to load. The candidate set would be incomplete, so nothing is shown until it can be loaded in full.'}
           />
         </div>
       ) : isLoading ? (

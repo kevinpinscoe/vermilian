@@ -17,7 +17,7 @@ import {
 } from '../../../shared/workspace';
 import { useWorkspaceStore } from '../../stores/workspace';
 import { useBoardDragStore } from '../../stores/boardDrag';
-import { useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useSharedMembership, useSharedMembershipAvailable, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY, SAVE_WORKSPACE_CONFIG_KEY } from './api';
+import { projectsUnavailable, useProjects, useWorkspaceConfig, useSaveWorkspaceConfig, useActiveWorkspace, useSharedMembership, useSharedMembershipAvailable, useUnsavedDefault, UNSAVED_DEFAULT_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, ACTIVE_WORKSPACE_QUERY_KEY, SAVE_WORKSPACE_CONFIG_KEY } from './api';
 import { workspaceReady } from './readiness';
 import { useConfig, useJiraProfile } from '../settings/api';
 import { formForBackend, jiraFormDefaults } from '../../../shared/newWorkspaceDefaults';
@@ -962,6 +962,7 @@ export function WorkspaceNav({
 
   const config: VermilianConfig | null = workspaceConfig.data ?? null;
   const allProjects = projects.data ?? [];
+  const projectsFailure = projects.isError ? projectsUnavailable(projects.error) : null;
 
   const activeWorkspace =
     config?.workspaces.find((w) => w.id === activeWorkspaceId) ??
@@ -1318,7 +1319,16 @@ export function WorkspaceNav({
 
             {/* Empty workspace hint — a workspace with no projects has no rail row
                 to right-click, so point at the picker rather than the context menu. */}
-            {!contentCollapsed && workspaceProjectCount === 0 && (
+            {/* The project list could not be read (VERM-233): say why, never
+                "no projects", which would misstate a credential failure. */}
+            {!contentCollapsed && projectsFailure && (
+              <div className={styles.emptyWorkspaceHint} data-testid="rail-projects-unavailable" role="alert">
+                <Text type="text2">
+                  Projects cannot be listed: {projectsFailure.message}
+                </Text>
+              </div>
+            )}
+            {!contentCollapsed && !projectsFailure && workspaceProjectCount === 0 && (
               <div className={styles.emptyWorkspaceHint}>
                 <Text type="text2">
                   No projects in this workspace yet.
@@ -1518,6 +1528,7 @@ export function WorkspaceNav({
           workspaceId={activeWorkspace.id}
           workspaceName={activeWorkspace.name}
           allProjects={allProjects}
+          unavailable={projectsFailure?.message ?? null}
           shared={sharedMembership}
           sharedAvailable={!sharedMembership && sharedMembershipAvailable}
           onClose={() => setShowAddProjects(false)}

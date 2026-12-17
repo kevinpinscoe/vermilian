@@ -144,7 +144,7 @@ describe('getActiveWorkspaceMasterPlan', () => {
   });
 
   it('a connection that cannot be made is a safe error, with no fallback read', async () => {
-    const { d, touched } = activeDeps('a', 'a', { connect: async () => ({ ok: false, error: 'YouTrack is unavailable for this workspace: …' }) });
+    const { d, touched } = activeDeps('a', 'a', { connect: async () => ({ ok: false, error: 'YouTrack is unavailable for this workspace: …', code: 'credential' as const }) });
     await expect(getActiveWorkspaceMasterPlan(d)).resolves.toEqual({ kind: 'reference-error', articleId: 'VERM-A-7' });
     expect(touched.some((t) => t.startsWith('fetch:'))).toBe(false);
   });

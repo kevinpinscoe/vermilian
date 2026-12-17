@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Heading, Text, TextField, Button, AttentionBox } from '@vibe/core';
 import type { SettingsDraft, UpdateDraft, TestState } from '../types';
 import styles from '../SettingsView.module.css';
+import { WorkspaceYouTrackStatus } from '../../tracker-credential/WorkspaceYouTrackStatus';
 
 interface Props {
   draft: SettingsDraft;
@@ -22,6 +23,7 @@ export function ConnectionSection({ draft, update, hasToken, onTest, test }: Pro
   return (
     <section className={styles.card}>
       <Heading>Connection</Heading>
+      <WorkspaceYouTrackStatus />
 
       <div className={styles.field}>
         <Text>YouTrack URL</Text>

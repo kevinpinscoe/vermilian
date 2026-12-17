@@ -9,7 +9,7 @@ import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitS
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { randomUUID } from 'node:crypto';
-import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection } from './services/workspaceYouTrack';
+import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
 import {
   activateWorkspaceStorage,
   authorizeConfigWrite,
@@ -418,10 +418,11 @@ export async function loadYtToken(cfg?: AppConfig): Promise<string | null> {
 // resolved with no fallback; a failure leaves the operation unavailable.
 // Configuration articles are never read through this — they always use the
 // Settings connection (loadYtToken).
-type TrackerConnection = { ok: true; url: string; token: string } | { ok: false; error: string };
+type TrackerConnection = { ok: true; url: string; token: string } | { ok: false; error: string; code: YouTrackUnavailableCode };
 let activeWorkspaceTrackerConnection: (cfg: AppConfig) => Promise<TrackerConnection> = async () => ({
   ok: false,
   error: 'The active workspace is not available yet.',
+  code: 'no-workspace',
 });
 async function trackerConnection(cfg: AppConfig): Promise<TrackerConnection> {
   if (isDocumentStorage(workspaceStorageMode())) return activeWorkspaceTrackerConnection(cfg);
@@ -429,7 +430,7 @@ async function trackerConnection(cfg: AppConfig): Promise<TrackerConnection> {
   // obsolete resolution never replaces the identity a newer one recorded.
   const ticket = trackerContext.begin('youtrack:legacy');
   const token = await loadYtToken(cfg);
-  const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.' };
+  const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.', code: 'credential' };
   trackerContext.observe('youtrack:legacy', ['legacy', ...connectionMaterial(yt)], ticket);
   return yt;
 }
@@ -450,6 +451,14 @@ function contextOf(args: unknown): unknown {
   return typeof args === 'object' && args !== null ? (args as { context?: unknown }).context : undefined;
 }
 onActiveWorkspaceGeneration(() => trackerContext.current());
+// A YouTrack connection that did not open is a typed failure, never an empty
+// answer (VERM-233): an unresolved credential is not a project with no issues.
+// The message names the reference at most, never a value, command or path.
+// Only a workspace with no YouTrack backend (a Jira workspace) has genuinely
+// no YouTrack data.
+function youtrackUnavailable(yt: { error: string; code: YouTrackUnavailableCode }): Error {
+  return trackerIpcError(yt.code === 'no-workspace' ? { message: yt.error } : { reason: 'credential', message: yt.error });
+}
 function connectionMaterial(yt: TrackerConnection): unknown[] {
   return yt.ok ? [yt.url, credentialMaterial(yt.token)] : ['unavailable', yt.error];
 }
@@ -1075,7 +1084,10 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.getProjects, async () => {
     const cfg = await readConfig();
     const yt = await trackerConnection(cfg);
-    if (!yt.ok) return [];
+    if (!yt.ok) {
+      if (yt.code === 'not-youtrack') return [];
+      throw youtrackUnavailable(yt);
+    }
     try {
       return await youtrackTracker(yt.url, yt.token).getProjects();
     } catch (e) {
@@ -1185,7 +1197,7 @@ export function registerIpc(): void {
       connectWorkspace: async (id) => resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(id), cfg, credentialSourceIO, IS_E2E),
       legacyConnection: async () => {
         const token = await loadYtToken(cfg);
-        return cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack not configured.' };
+        return cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack not configured.', code: 'credential' };
       },
       tracker: (url, token) => youtrackTracker(url, token),
     };
@@ -1430,8 +1442,8 @@ export function registerIpc(): void {
       const yt = await trackerConnection(cfg);
       ensure();
       if (!yt.ok) {
-        if (args.context === undefined) return [];
-        throw { reason: 'credential', message: yt.error };
+        if (yt.code === 'not-youtrack' && args.context === undefined) return [];
+        throw youtrackUnavailable(yt);
       }
       return youtrackTracker(yt.url, yt.token).getIssues(args.projectShortName, args.includeResolved);
     }).catch((e: unknown) => {
@@ -1444,7 +1456,10 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.searchIssues, async (_e, args: SearchIssuesArgs) => {
     const cfg = await readConfig();
     const yt = await trackerConnection(cfg);
-    if (!yt.ok) return [];
+    if (!yt.ok) {
+      if (yt.code === 'not-youtrack') return [];
+      throw youtrackUnavailable(yt);
+    }
     return youtrackTracker(yt.url, yt.token).searchIssues(args.projectShortNames, args.query).catch((e: unknown) => {
       throw trackerIpcError(e);
     });

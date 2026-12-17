@@ -3,6 +3,8 @@ import type { VermilianConfig, YouTrackProject } from '../../../shared/workspace
 import type { ActiveWorkspaceContext } from '../../../shared/activeWorkspace';
 import { useToastStore } from '../../stores/toast';
 import { STORAGE_STATUS_QUERY_KEY } from '../settings/storageStatus';
+import { connectionErrorMessage } from '../settings/errors';
+import { trackerFailureOf } from '../../../shared/ticketAvailability';
 
 export const WORKSPACE_CONFIG_QUERY_KEY = ['workspace', 'config'] as const;
 // The per-machine active workspace and its backend context (VERM-46).
@@ -11,6 +13,19 @@ export const ACTIVE_WORKSPACE_QUERY_KEY = ['workspace', 'active'] as const;
 // The YouTrack project list. Import this rather than writing the array inline,
 // so every invalidation names the key the hook registers.
 export const PROJECTS_QUERY_KEY = ['youtrack', 'projects'] as const;
+
+/**
+ * Why the project list could not be read (VERM-233), or null when it was. A
+ * credential that does not resolve is a typed failure from the main process
+ * (never an empty list); its message names the reference at most. Other
+ * failures (a rejected token, an unreachable server) keep their summary.
+ */
+export function projectsUnavailable(error: unknown): { message: string; credential: boolean } | null {
+  if (!error) return null;
+  const failure = trackerFailureOf(error);
+  if (failure?.scope === 'connection' && failure.cause === 'credential') return { message: failure.message, credential: true };
+  return { message: connectionErrorMessage(error), credential: false };
+}
 
 export function useProjects() {
   return useQuery<YouTrackProject[]>({

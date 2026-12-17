@@ -253,6 +253,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A workspace whose YouTrack credential does not resolve is no longer shown as empty**
+  (VERM-233). Under per-workspace storage, when the active workspace's credential reference did
+  not resolve on this computer, its project list, searches and several board reads (Priority
+  Desk, Daily Review, focus) answered with nothing, so the workspace looked as if it had no
+  projects. Those reads now fail with a typed credential failure that names the reference, never
+  its value, command or file path, and no other credential is tried. The connection banner, the
+  rail, the Add projects picker, the Priority Desk and Settings say why, show where the reference
+  reads its token on this computer, and offer to store a token when nothing configured outranks
+  a stored one. A Jira workspace, which has no YouTrack projects, still shows none without a
+  warning.
+
 - **Runway: a ticket with an open prerequisite no longer reads as Blocked** (VERM-267). A ticket moved
   from BLOCKED to In Progress looked stuck, however often the Runway was refreshed, because an open
   prerequisite and a blocked status shared one word. Each Runway row now shows the ticket's own

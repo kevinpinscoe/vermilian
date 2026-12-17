@@ -13,6 +13,8 @@ interface AddProjectsModalProps {
   workspaceId: string;
   workspaceName: string;
   allProjects: YouTrackProject[];
+  /** Why the project list could not be read, if it could not (VERM-233). */
+  unavailable?: string | null;
   onClose: () => void;
   /** Saves the layout; rejects when the save failed (VERM-123). */
   onSave: (config: VermilianConfig, base: VermilianConfig) => Promise<void>;
@@ -44,7 +46,7 @@ interface AddProjectsModalProps {
  * its new name without a Force resync.
  */
 export function AddProjectsModal({
-  config, workspaceId, workspaceName, allProjects, onClose, onSave, shared = false, sharedAvailable = false,
+  config, workspaceId, workspaceName, allProjects, unavailable = null, onClose, onSave, shared = false, sharedAvailable = false,
 }: AddProjectsModalProps) {
   // Where each project lives right now, so a row can show "in <workspace>".
   // Other workspaces only, on this workspace's own tracker.
@@ -140,7 +142,12 @@ export function AddProjectsModal({
               : 'Projects belong to one workspace at a time. Unchecking a project leaves it unassigned rather than deleting it.'}
           </div>
 
-          {allProjects.length === 0 ? (
+          {unavailable ? (
+            // Not "no projects": the list could not be read (VERM-233).
+            <div className={styles.empty} role="alert" data-testid="add-projects-unavailable">
+              The YouTrack project list cannot be read: {unavailable}
+            </div>
+          ) : allProjects.length === 0 ? (
             <div className={styles.empty}>No YouTrack projects available.</div>
           ) : (
             <>
