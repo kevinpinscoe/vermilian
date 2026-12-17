@@ -53,10 +53,23 @@ export function onActiveWorkspaceGeneration(listener: () => void): void {
   generationListeners.push(listener);
 }
 
+// The generation moves twice per write: at once, so anything begun under the
+// previous workspace is refused, and again once the file is written (VERM-248).
+// A read that began in between resolved its connection from the file while it
+// still named the previous workspace, yet carried the new context; the second
+// move supersedes it, so it is discarded and read again under the workspace
+// actually in force.
 export async function writeStoredActiveWorkspaceId(id: string): Promise<void> {
-  activeGeneration += 1;
-  for (const listener of generationListeners) listener();
-  await writeFileAtomic(filePath(), JSON.stringify({ activeWorkspaceId: id }, null, 2));
+  const moved = () => {
+    activeGeneration += 1;
+    for (const listener of generationListeners) listener();
+  };
+  moved();
+  try {
+    await writeFileAtomic(filePath(), JSON.stringify({ activeWorkspaceId: id }, null, 2));
+  } finally {
+    moved();
+  }
 }
 
 // ─── Storage mode: this machine's side of the activation gate (VERM-53) ─────

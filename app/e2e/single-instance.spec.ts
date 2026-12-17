@@ -389,15 +389,24 @@ function profileSnapshot(dir: string): Record<string, string> {
   const walk = (d: string) => {
     for (const name of fs.readdirSync(d)) {
       const p = path.join(d, name);
-      const st = fs.lstatSync(p);
       const rel = path.relative(dir, p);
-      if (st.isSymbolicLink()) out[rel] = `link:${fs.readlinkSync(p)}:${st.mtimeMs}`;
-      else if (st.isDirectory()) {
-        out[rel] = `dir:${st.mtimeMs}:${st.ino}`;
-        walk(p);
-      } else if (st.isFile()) {
-        out[rel] = `file:${st.size}:${st.mtimeMs}:${st.ino}:${createHash('sha256').update(fs.readFileSync(p)).digest('hex')}`;
-      } else out[rel] = `other:${st.mode}`;
+      // An entry removed while it is being read (SQLite's transient -journal
+      // while the owner is still starting) is recorded as vanished, never
+      // skipped: quiet() sees a change and keeps waiting, and a snapshot that
+      // must match another fails as before.
+      try {
+        const st = fs.lstatSync(p);
+        if (st.isSymbolicLink()) out[rel] = `link:${fs.readlinkSync(p)}:${st.mtimeMs}`;
+        else if (st.isDirectory()) {
+          out[rel] = `dir:${st.mtimeMs}:${st.ino}`;
+          walk(p);
+        } else if (st.isFile()) {
+          out[rel] = `file:${st.size}:${st.mtimeMs}:${st.ino}:${createHash('sha256').update(fs.readFileSync(p)).digest('hex')}`;
+        } else out[rel] = `other:${st.mode}`;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        out[rel] = 'vanished';
+      }
     }
   };
   out['.'] = `dir:${fs.statSync(dir).mtimeMs}`;

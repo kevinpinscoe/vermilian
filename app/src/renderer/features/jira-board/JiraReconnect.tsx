@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Heading, Text } from '@vibe/core';
 import type { CredentialRefWriteResult } from '../../../shared/ipc';
 import { jiraReconnectAdvice, type CredentialStatusLookup, type WorkspaceJiraFailure } from '../../../shared/jiraConnection';
 import styles from './JiraWorkspaceBoard.module.css';
 
 export const credentialRefStatusQueryKey = (credentialRef: string) => ['credential-ref-status', credentialRef] as const;
+// Why the last save of a token for a reference failed. Kept in the query cache
+// under a local (non-tracker) key, not in component state: a save, even a
+// refused one, moves the tracker context, which resets the board's reads and
+// remounts this view, and the reason must still be shown (VERM-248).
+export const credentialRefSaveErrorQueryKey = (credentialRef: string) => ['credential-ref-save-error', credentialRef] as const;
 
 const WRITE_FAILURES: Record<Exclude<CredentialRefWriteResult, { ok: true }>['reason'], string> = {
   'invalid-reference': 'The credential reference is not valid.',
@@ -48,7 +53,16 @@ export function JiraReconnect({ workspaceName, failure, onRetry, onOpenSettings 
   const advice = jiraReconnectAdvice(lookup, credentialRef);
   const [token, setToken] = useState('');
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const saveErrorKey = credentialRefSaveErrorQueryKey(credentialRef ?? '');
+  const saveError = useQuery<string | null>({
+    queryKey: saveErrorKey,
+    queryFn: () => null,
+    enabled: false,
+    initialData: null,
+    staleTime: Infinity,
+  }).data;
+  const setSaveError = (message: string | null) => queryClient.setQueryData(saveErrorKey, message);
 
   async function save() {
     if (!credentialRef || !token.trim()) return;

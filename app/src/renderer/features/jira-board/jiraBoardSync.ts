@@ -30,6 +30,7 @@ import {
   type JiraMergeScope,
 } from '../../../shared/jiraPoll';
 import { jiraSourceArgs, parseJiraSource } from '../../../shared/jiraSource';
+import { contextUnchanged, currentTrackerContext, supersededRead } from '../tracker-context/trackerCacheIsolation';
 
 // `source` is a project key or a board's "board:<id>" (shared/jiraSource.ts).
 export const workspaceJiraIssuesQueryKey = (workspaceId: string, source: string, includeResolved: boolean) =>
@@ -105,7 +106,10 @@ export async function fetchFullJiraIssues(
   const s = syncState(key);
   const startedAt = Date.now();
   s.lastFullStartedAt = startedAt;
+  const context = currentTrackerContext(queryClient);
   const res = await window.vermilian.getWorkspaceJiraIssues({ workspaceId, ...jiraSourceArgs(source), includeResolved });
+  // Read under another tracker context: never stored, never merged with what is cached now (VERM-248).
+  if (!contextUnchanged(queryClient, context)) throw supersededRead();
   if (!res.ok) return res;
   const prev = queryClient.getQueryData<GetWorkspaceJiraIssuesResult>(key);
   const protectedIds = protectedIssueIds(workspaceId, Date.now());
@@ -187,8 +191,10 @@ export async function pollJiraProject(
     return 'full-refresh';
   }
 
+  const context = currentTrackerContext(queryClient);
   const res = await window.vermilian.getWorkspaceJiraRecentlyUpdated({ workspaceId, ...jiraSourceArgs(source) });
-  if (signal?.aborted) return 'skipped';
+  // A late answer from another tracker context never reaches the lists (VERM-248).
+  if (signal?.aborted || !contextUnchanged(queryClient, context)) return 'skipped';
   if (!res.ok) {
     if (needsJiraReconnect(res)) void queryClient.refetchQueries({ queryKey: listKey, exact: true });
     throw new Error(res.message);

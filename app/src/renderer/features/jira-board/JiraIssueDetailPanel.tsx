@@ -12,6 +12,7 @@ import { readTracker, trackerFailureOf } from '../../../shared/ticketAvailabilit
 import { isSuperseded, retryTrackerRead, useTrackerContext } from '../tracker-context/trackerContext';
 import { TicketUnavailable } from '../tracker-context/TicketUnavailable';
 import { sameRemovalBinding, savedRunwayItemId, type RemovalBinding } from '../tracker-context/unavailable';
+import { contextUnchanged } from '../tracker-context/trackerCacheIsolation';
 import { useRunwayEdit, useRunwayItems } from '../runway/api';
 import { refreshAll } from '../refresh/manualRefresh';
 import { useManualRefresh } from '../refresh/useManualRefresh';
@@ -86,7 +87,8 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose, runwayIte
       // freshens the board's card; an older poll result cannot undo it, nor
       // a full read whose index lags it, for a bounded grace period
       // (VERM-39, shared/jiraPoll.ts). Never applied once abandoned.
-      if (res.ok && !signal.aborted) applyJiraDirectRead(queryClient, workspaceId, boardIssueOf(res.issue));
+      // Only under the context it was asked under (VERM-248).
+      if (res.ok && !signal.aborted && contextUnchanged(queryClient, context)) applyJiraDirectRead(queryClient, workspaceId, boardIssueOf(res.issue));
       return res;
     },
     staleTime: 60 * 1000,

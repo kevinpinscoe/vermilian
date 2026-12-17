@@ -3,7 +3,7 @@ import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
 import { classifyTicketReadError, trackerIpcError } from '../shared/ticketAvailability';
 import { createJiraProviderCache } from './services/jiraProviderCache';
-import { createTrackerContext, credentialMaterial } from './services/trackerContext';
+import { createTrackerContext, credentialMaterial, SUPERSEDED } from './services/trackerContext';
 import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
@@ -425,9 +425,12 @@ let activeWorkspaceTrackerConnection: (cfg: AppConfig) => Promise<TrackerConnect
 });
 async function trackerConnection(cfg: AppConfig): Promise<TrackerConnection> {
   if (isDocumentStorage(workspaceStorageMode())) return activeWorkspaceTrackerConnection(cfg);
+  // The ticket is taken before resolution (VERM-248 final review), so an
+  // obsolete resolution never replaces the identity a newer one recorded.
+  const ticket = trackerContext.begin('youtrack:legacy');
   const token = await loadYtToken(cfg);
   const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.' };
-  trackerContext.observe('youtrack:legacy', ['legacy', ...connectionMaterial(yt)]);
+  trackerContext.observe('youtrack:legacy', ['legacy', ...connectionMaterial(yt)], ticket);
   return yt;
 }
 
@@ -715,9 +718,10 @@ export function registerIpc(): void {
   // own YouTrack connection, resolved with no fallback (VERM-53).
   activeWorkspaceTrackerConnection = async (cfg) => {
     const workspaceId = (await activeWorkspaceContext()).workspaceId;
+    const ticket = trackerContext.begin(`youtrack:${workspaceId}`); // before resolution (VERM-248 final review)
     const yt = await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E);
     // Scoped by workspace: a switch is a new generation, not a changed connection.
-    trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)]);
+    trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)], ticket);
     return yt;
   };
 
@@ -1903,15 +1907,16 @@ export function registerIpc(): void {
   // probed once rather than on every board refresh, and dropped on any
   // failure so a revoked token or changed source is picked up on the next
   // call. The token never leaves the main process.
-  const jiraProviders = createJiraProviderCache<JiraProvider>();
+  // Tickets lapse when the active workspace is written (VERM-248 review).
+  const jiraProviders = createJiraProviderCache<JiraProvider>({ generation: activeWorkspaceGeneration });
 
   // A credential changed in Settings (VERM-204): every cached Jira provider is
   // dropped, so the next read resolves the credential again, and the tracker
   // context moves on, so reads in flight under the old credential are
   // discarded and the renderer stops showing what was cached under it. Called
   // after the write, whether or not it succeeded. A credential replaced outside
-  // Vermilian (a rewritten file, a rotated vault item) is not seen until a
-  // request fails or Vermilian restarts (VERM-138).
+  // Vermilian (a rewritten file, a rotated vault item) is seen on the next read,
+  // because every read resolves it again (VERM-248, workspaceJiraProvider).
   function credentialsChanged(): void {
     jiraProviders.clear();
     trackerContext.invalidate();
@@ -1944,37 +1949,87 @@ export function registerIpc(): void {
     }
     if (doc.backend.kind !== 'jira') return fail(`"${doc.name}" is not a Jira workspace.`);
     const { siteUrl, email, cloudId, credentialRef } = doc.backend;
-    const key = JSON.stringify([siteUrl, email, cloudId, credentialRef, doc.jiraProjects ?? {}]);
-    // The context material is the key plus a fingerprint of the token the
-    // provider was built with (a hash, kept in this process only), so a
-    // provider rebuilt with a different credential moves the context on and
-    // what was read under the old one is discarded (VERM-204).
-    const observe = (credential: string) => trackerContext.observe(`jira:${workspaceId}`, [key, credential]);
-
-    const build = async () => {
-      const r = await resolveWorkspaceCredential({ workspaceId, credentialRef }, await readConfig(), credentialSourceIO);
-      let token: string;
-      if (r.ok) {
-        token = r.value;
-      } else if (IS_E2E && e2eFakeJiraTokenAllowed(r)) {
-        // e2e: resolution runs as on a real host, and a configured source
-        // that fails stops it. Only a reference with nothing configured gets
-        // the fake's token, or its rejected one to simulate a revoked token
-        // (VERMILIAN_E2E_JIRA_401, VERM-40).
-        token = process.env.VERMILIAN_E2E_JIRA_401 === '1' ? FAKE_JIRA_BAD_TOKEN : 'e2e-jira-token';
-      } else {
-        throw { message: r.message, reason: 'credential' };
+    const connection = jiraConnectionOf(doc);
+    // The credential is resolved before every acquire, as YouTrack's is
+    // (VERM-248, ADR-0015 D14): a token replaced behind the same reference,
+    // in Settings or outside Vermilian (a rewritten file, a changed command
+    // output, a rotated vault item), is seen on the next read. Only the token
+    // probe is cached with the provider.
+    // The ticket is taken before resolution starts (VERM-248 review), so a
+    // resolution overtaken by a newer one, a Settings credential change or an
+    // active-workspace write can neither install, replace nor drop a provider.
+    const ticket = jiraProviders.begin(workspaceId);
+    const r = await resolveWorkspaceCredential({ workspaceId, credentialRef }, await readConfig(), credentialSourceIO);
+    // Revalidated after resolution, before any use: the workspace must still
+    // exist with the same tracker, account, credential reference and project
+    // settings, or what was resolved belongs to an obsolete connection.
+    const now = await workspaceEntry(workspaceId);
+    const still = now.ok && now.entry.status === 'ok' ? now.entry.document : null;
+    if (!still || still.backend.kind !== 'jira' || jiraConnectionOf(still) !== connection) {
+      return classifyJiraFailure({ ...SUPERSEDED }, SUPERSEDED.message, credentialRef);
+    }
+    // A provider another (newer) resolution installed is usable here only for
+    // this same connection; joining it observes that provider's own credential.
+    const sameConnection = (key: string) => (JSON.parse(key) as unknown[])[0] === connection;
+    const observe = (built: string) => trackerContext.observe(`jira:${workspaceId}`, [connection, built]);
+    let token: string;
+    if (r.ok) {
+      token = r.value;
+    } else if (IS_E2E && e2eFakeJiraTokenAllowed(r)) {
+      // e2e: resolution runs as on a real host, and a configured source
+      // that fails stops it. Only a reference with nothing configured gets
+      // the fake's token, or its rejected one to simulate a revoked token
+      // (VERMILIAN_E2E_JIRA_401, VERM-40).
+      token = process.env.VERMILIAN_E2E_JIRA_401 === '1' ? FAKE_JIRA_BAD_TOKEN : 'e2e-jira-token';
+    } else {
+      // Nothing read under the credential that used to resolve stays in use
+      // or on screen: its provider is dropped and the context moves on. An
+      // obsolete failure drops nothing and moves nothing: overtaken by a newer
+      // resolution, it uses that one's provider if there is one for this
+      // connection, or reports its failure to its own caller only; expired by
+      // a Settings change or a switch, it is superseded (the renderer asks again).
+      const failure = classifyJiraFailure({ message: r.message, reason: 'credential' }, r.message, credentialRef);
+      const settled = jiraProviders.settleFailure(ticket);
+      if (settled === 'expired') return classifyJiraFailure({ ...SUPERSEDED }, SUPERSEDED.message, credentialRef);
+      if (settled === 'overtaken') {
+        const joined = jiraProviders.joinCurrent(ticket, sameConnection, observe);
+        if (!joined) return failure;
+        try {
+          return { ok: true, provider: await joined, doc };
+        } catch (e) {
+          return classifyJiraFailure(e, 'Jira could not be reached.', credentialRef);
+        }
       }
+      trackerContext.observe(`jira:${workspaceId}`, [connection, 'unavailable', r.message]);
+      return failure;
+    }
+    // The fingerprint is a hash kept in this process only; the key and the
+    // context material carry it, never the token, and neither crosses IPC.
+    const credential = credentialMaterial(token);
+    const key = JSON.stringify([connection, credential]);
+    // The context material is the connection and the fingerprint the provider
+    // was built with, so a provider rebuilt with a different credential moves
+    // the context on and what was read under the old one is discarded
+    // (VERM-204; observe, above).
+    const build = async () => {
       const base = await jira.jiraApiBase({ siteUrl, email, cloudId }, token);
-      return { provider: createJiraProvider(jira, { base, email, token }, doc.jiraProjects ?? {}), credential: credentialMaterial(token) };
+      return { provider: createJiraProvider(jira, { base, email, token }, doc.jiraProjects ?? {}), credential };
     };
     try {
       // Race-safe (services/jiraProviderCache.ts): a build overtaken by a
       // credential change is never used, observed or re-cached (VERM-204).
-      return { ok: true, provider: await jiraProviders.acquire(workspaceId, key, build, observe), doc };
+      return { ok: true, provider: await jiraProviders.acquire(ticket, key, build, observe, sameConnection), doc };
     } catch (e) {
       return classifyJiraFailure(e, 'Jira could not be reached.', credentialRef);
     }
+  }
+
+  // Everything about a Jira workspace's connection but the credential value:
+  // site, account, cloud, credential reference and per-project settings.
+  function jiraConnectionOf(doc: WorkspaceDocument): string {
+    if (doc.backend.kind !== 'jira') return '';
+    const { siteUrl, email, cloudId, credentialRef } = doc.backend;
+    return JSON.stringify([siteUrl, email, cloudId, credentialRef, doc.jiraProjects ?? {}]);
   }
 
   function classifyJiraFailure(e: unknown, fallback: string, credentialRef: string | null): WorkspaceJiraFailure {
@@ -3116,11 +3171,12 @@ export function registerIpc(): void {
       return { ok: true, reader: jiraRunwayReader(r.provider, workspaceAdmission(r.provider, r.doc)) };
     }
     const cfg = await readConfig();
-    const yt =
-      isDocumentStorage(workspaceStorageMode())
-        ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
-        : await trackerConnection(cfg);
-    if (isDocumentStorage(workspaceStorageMode())) trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)]);
+    const perWorkspace = isDocumentStorage(workspaceStorageMode());
+    const ticket = trackerContext.begin(`youtrack:${workspaceId}`); // before resolution (VERM-248 final review)
+    const yt = perWorkspace
+      ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
+      : await trackerConnection(cfg);
+    if (perWorkspace) trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)], ticket);
     if (!yt.ok) return { ok: false, code: 'credential', error: yt.error };
     return { ok: true, reader: youtrackRunwayReader(youtrackTracker(yt.url, yt.token)), serverKey: youtrackServerKey(yt.url) };
   }

@@ -10,13 +10,11 @@
  * shown, and the next read uses the replacement, which answers 403 when it has
  * fewer permissions and 401 when it was revoked.
  *
- * A Jira credential replaced OUTSIDE Vermilian (the file rewritten, nothing
- * saved) is the one deferred limitation (VERM-138): the cached provider keeps
- * the old token until a request fails or Vermilian restarts. Its last test
- * characterizes that, and also shows that once the provider is rebuilt with
- * the new token the context moves on and the old token's late answer is
- * discarded. YouTrack resolves its credential on every read, so it has no
- * such gap.
+ * A credential replaced OUTSIDE Vermilian (the file rewritten, nothing
+ * saved) is seen on the next read for both trackers: YouTrack resolves its
+ * credential on every read, and since VERM-248 (ADR-0015 D14) Jira does too,
+ * keying its cached provider by the credential's fingerprint, so the next
+ * read moves the context on and the old token's late answer is discarded.
  *
  * Synthetic tokens in temporary files and the fake trackers only. Each fake
  * ticket read is logged with the kind of synthetic token it used (a label,
@@ -200,6 +198,26 @@ test.describe('Credential changes: no answer or cached data from the old authori
     await expect(tid(page, 'task-detail-panel')).not.toContainText(summary ?? '');
   });
 
+  test('YouTrack board: issues read under one credential are not shown under another, even when replaced outside Vermilian (VERM-248, no cross-connection cache hit)', async () => {
+    // The project board's list is not keyed by the context: the cache reset
+    // on a context change is what keeps it from crossing the boundary.
+    await tid(page, 'nav-project').first().click();
+    const rows = page.locator('[data-testid="task-row"]');
+    await expect(rows.first()).toBeVisible({ timeout: 15_000 });
+    expect(await lastReadOf('project:TEST')).toMatchObject({ token: 'other' });
+    const ctx0 = await context();
+
+    // Connection B: the same reference now resolves to a different (limited)
+    // credential. Nothing is saved in Settings.
+    fs.writeFileSync(ytFile, E2E_LIMITED_TOKEN);
+    expect(failureIn(await ytDetail('TEST-2', ctx0))).toMatchObject({ cause: 'superseded' });
+    await expect.poll(context).not.toBe(ctx0);
+
+    // What connection A read is gone, and the list is read again under B, which may not see it (403).
+    await expect(rows).toHaveCount(0, { timeout: 10_000 });
+    await expect.poll(async () => (await lastReadOf('project:TEST'))?.token).toBe('limited');
+  });
+
   test('Jira: a credential saved in Settings drops the provider, discards answers and failures in flight, and the replacement is used (403, then 401)', async () => {
     const ctx0 = await context();
     expect(await jiraDetail('DEMO-101', ctx0)).toEqual({ ok: true });
@@ -326,23 +344,18 @@ test.describe('Credential changes: no answer or cached data from the old authori
     });
   }
 
-  test('Jira, rotated outside Vermilian (deferred to VERM-138): the old token stays in use until a request fails; the rebuild then moves the context on and the old late answer is discarded', async () => {
+  test('Jira: a token rewritten outside Vermilian is used on the next read, which moves the context on first; the old late answer is discarded (VERM-248)', async () => {
     const ctx0 = await context();
     expect(await jiraDetail('DEMO-101', ctx0)).toEqual({ ok: true });
-
-    // CHARACTERIZATION of the deferred limitation: the file is rewritten and
-    // nothing is saved, so the cached provider keeps the old token.
-    fs.writeFileSync(jFile, E2E_LIMITED_TOKEN);
-    expect(await jiraDetail('DEMO-101', ctx0)).toEqual({ ok: true });
-    expect(await lastReadOf('DEMO-101')).toMatchObject({ key: 'DEMO-101', token: 'other' });
-    expect(await context()).toBe(ctx0);
-
-    // Corrected: a read in flight on the old provider…
+    // A read in flight on the provider built with the old token…
+    const heldBefore = await held();
     const late = jiraDetail('DEMO-102', ctx0);
-    await expect.poll(held).toBe(2);
-    // …any failure drops the provider; the rebuild resolves the new token,
-    // whose fingerprint moves the context on, so that read is refused before dispatch.
-    expect(await jiraDetail('DEMO-901', ctx0)).toMatchObject({ ok: false });
+    await expect.poll(held).toBeGreaterThan(heldBefore);
+
+    // …then the file is rewritten and nothing is saved in Settings. The next
+    // read resolves the credential again, finds a different fingerprint, and
+    // is refused before dispatch, as YouTrack's is.
+    fs.writeFileSync(jFile, E2E_LIMITED_TOKEN);
     const before = await readsOf('DEMO-101');
     expect(failureIn((await jiraDetail('DEMO-101', ctx0) as { thrown?: string }).thrown)).toMatchObject({ cause: 'superseded' });
     expect(await readsOf('DEMO-101')).toBe(before);
@@ -351,7 +364,29 @@ test.describe('Credential changes: no answer or cached data from the old authori
     // The old token's late answer is discarded.
     await release();
     expect(failureIn((await late as { thrown?: string }).thrown)).toMatchObject({ cause: 'superseded' });
+    // The replacement is in use, with no failure needed to drop the old provider.
     expect(await jiraDetail('DEMO-101', ctx1)).toMatchObject({ ok: false, failure: { status: 403 } });
     expect(await lastReadOf('DEMO-101')).toMatchObject({ key: 'DEMO-101', token: 'limited' });
+  });
+
+  test('Jira: a credential that stops resolving outside Vermilian drops the provider and moves the context on (VERM-248)', async () => {
+    const ctx0 = await context();
+    expect(await jiraDetail('DEMO-101', ctx0)).toEqual({ ok: true });
+    fs.rmSync(jFile);
+    const before = await readsOf('DEMO-101');
+    // The failed resolution moves the context on, so the read that saw it is discarded as superseded.
+    expect(failureIn((await jiraDetail('DEMO-101', ctx0) as { thrown?: string }).thrown)).toMatchObject({ cause: 'superseded' });
+    const ctx1 = await context();
+    expect(ctx1).not.toBe(ctx0);
+    // Under the new context the credential failure itself is reported; nothing is sent.
+    expect(await jiraDetail('DEMO-101', ctx1)).toMatchObject({ ok: false, failure: { cause: 'credential' } });
+    expect(await readsOf('DEMO-101')).toBe(before);
+    expect(await context()).toBe(ctx1);
+    // Put back: the token is used again only through a new provider and a new context.
+    fs.writeFileSync(jFile, FULL_TOKEN, { mode: 0o600 });
+    expect(failureIn((await jiraDetail('DEMO-101', ctx1) as { thrown?: string }).thrown)).toMatchObject({ cause: 'superseded' });
+    const ctx2 = await context();
+    expect(ctx2).not.toBe(ctx1);
+    expect(await jiraDetail('DEMO-101', ctx2)).toEqual({ ok: true });
   });
 });

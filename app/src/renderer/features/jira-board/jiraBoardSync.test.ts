@@ -337,3 +337,41 @@ describe('read-only', () => {
     expect(new Set(calls)).toEqual(new Set(['getWorkspaceJiraIssues', 'getWorkspaceJiraRecentlyUpdated']));
   });
 });
+
+// PR 337 review: a late answer is checked against the tracker context it was
+// asked under, explicitly, not only through the cache reset's abort signal.
+describe('tracker context of late Jira answers (VERM-248 review)', () => {
+  const CONTEXT = ['tracker-context'];
+
+  it('7. a late poll answer never merges into lists refilled under a newer context', async () => {
+    qc.setQueryData(CONTEXT, '1.0');
+    await load('ws-a', 'DEMO', [issue('1', 'DEMO-1')]);
+    const late = deferred<GetWorkspaceJiraRecentlyUpdatedResult>();
+    api.getWorkspaceJiraRecentlyUpdated.mockReturnValueOnce(late.promise);
+    const poll = pollJiraProject(qc, 'ws-a', 'DEMO', false); // no abort signal at all
+    qc.setQueryData(CONTEXT, '1.1'); // the credential or connection changed
+    await load('ws-a', 'DEMO', [issue('7', 'DEMO-7')]); // refilled under 1.1
+    late.resolve({ ok: true, issues: [issue('1', 'DEMO-1', { summary: 'old connection', updated: T0 + 1 })] });
+    await expect(poll).resolves.toBe('skipped');
+    expect(list(KEY_A)).toEqual(['DEMO-7']);
+  });
+
+  it('a full read answered after a context change is superseded: never stored, never merged', async () => {
+    qc.setQueryData(CONTEXT, '1.0');
+    const late = deferred<GetWorkspaceJiraIssuesResult>();
+    api.getWorkspaceJiraIssues.mockReturnValueOnce(late.promise);
+    const read = fetchFullJiraIssues(qc, 'ws-a', 'DEMO', false);
+    qc.setQueryData(CONTEXT, '1.1');
+    late.resolve({ ok: true, issues: [issue('1', 'DEMO-1')], priorities: [] });
+    await expect(read).rejects.toMatchObject({ failure: { cause: 'superseded' } });
+    expect(list(KEY_A)).toBeNull();
+  });
+
+  it('under an unchanged context the poll still merges (same-context caching is kept)', async () => {
+    qc.setQueryData(CONTEXT, '1.0');
+    await load('ws-a', 'DEMO', [issue('1', 'DEMO-1')]);
+    api.getWorkspaceJiraRecentlyUpdated.mockResolvedValueOnce({ ok: true, issues: [issue('2', 'DEMO-2', { updated: T0 + 1 })] });
+    await expect(pollJiraProject(qc, 'ws-a', 'DEMO', false)).resolves.toBe('merged');
+    expect(list(KEY_A)).toEqual(['DEMO-2', 'DEMO-1']);
+  });
+});

@@ -243,6 +243,11 @@ test.describe('Create task — bound to the originating workspace (VERM-115)', (
   test.afterEach(async () => { await app.close(); });
 
   const metadataRequests = () => page.evaluate(() => window.vermilian.debugGetFieldMetadataRequests!());
+  // The create flows look a project up by its internal ID ("0-e1"). The
+  // board's own field-value reads name projects by short name ("TEST") and
+  // may land in a test's window, for instance read again after a tracker
+  // context change (VERM-248); they are not the create's reads.
+  const createLookups = (reads: Array<{ project: string; credentialRef: string | null }>) => reads.filter((r) => /^\d+-/.test(r.project));
 
   // Regression: on 113cf45 the lookup for the project Claude chose ran on
   // whichever workspace was active by then — B's connection — and the
@@ -270,8 +275,9 @@ test.describe('Create task — bound to the originating workspace (VERM-115)', (
     expect(result.error).toContain('active workspace changed');
 
     const reads = (await metadataRequests()).slice(metaBefore);
-    // Only the known project's read before Claude, on A's own connection.
-    expect(reads).toEqual([{ project: '0-e1', credentialRef: 'youtrack-a' }]);
+    // Only the known project's read before Claude, on A's own connection;
+    // never the lookup of the project Claude chose (0-e4).
+    expect(createLookups(reads)).toEqual([{ project: '0-e1', credentialRef: 'youtrack-a' }]);
     expect(reads.filter((r) => r.credentialRef === 'youtrack-b')).toEqual([]);
     expect(await createRequests(page)).toEqual([]);
   });
@@ -281,7 +287,11 @@ test.describe('Create task — bound to the originating workspace (VERM-115)', (
     const metaBefore = (await metadataRequests()).length;
     const ok = await page.evaluate((a) => window.vermilian.createIssue({ ...a, workspaceId: 'ws-bind-a' }), base);
     expect(ok.ok).toBe(true);
-    expect((await metadataRequests()).slice(metaBefore)).toEqual([{ project: '0-e1', credentialRef: 'youtrack-a' }]);
+    // The create read its project's metadata once, on A's connection; the
+    // board's own reads in this window (createLookups) are on A's as well.
+    const sinceCreate = (await metadataRequests()).slice(metaBefore);
+    expect(createLookups(sinceCreate)).toEqual([{ project: '0-e1', credentialRef: 'youtrack-a' }]);
+    expect(sinceCreate.every((r) => r.credentialRef === 'youtrack-a')).toBe(true);
 
     await page.evaluate(() => window.vermilian.setActiveWorkspace('ws-bind-b'));
     const afterSwitch = (await metadataRequests()).length;
