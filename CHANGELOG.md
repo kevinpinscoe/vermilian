@@ -286,6 +286,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a token that would not be used is never offered. Add projects also refuses to save while a
   fresh read of the project list is still in progress over a cached one.
 
+  The binding is checked where the workspace is written: inside the state database's transaction
+  under machine-local storage, and in the serialized article write under per-workspace storage,
+  against the merged document and the workspaces as stored at that moment. Two edits made at the
+  same time can no longer each bind one unused reference to a different tracker, and an edit made
+  before the workspace moved to another server cannot bind a reference through the merge. Edits
+  binding one reference on one tracker still both save.
+
+  The Settings credentials are used only where their tracker is known. `youtrack-1` belongs to the
+  Settings YouTrack server; when that server is not known, the reference is reported as
+  unresolved rather than used. Under per-workspace storage, `jira-1` belongs to the site in the
+  Settings Jira profile, and a workspace on another site, or with no profile recorded, is refused
+  before its credential is read. Under machine-local storage the Settings Jira site is not
+  recorded on the computer, so `jira-1` is reported as unresolved and Vermilian does not read a
+  configuration article to find it. Workspaces that already use `jira-1` for that site do not
+  count as evidence. To recover, bind a site-specific reference in Manage workspaces (Tracker
+  credential…). Legacy storage handles `jira-1` as before.
+
 - **Runway: a ticket with an open prerequisite no longer reads as Blocked** (VERM-267). A ticket moved
   from BLOCKED to In Progress looked stuck, however often the Runway was refreshed, because an open
   prerequisite and a blocked status shared one word. Each Runway row now shows the ticket's own

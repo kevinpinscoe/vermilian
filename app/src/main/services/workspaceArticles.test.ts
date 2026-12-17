@@ -530,3 +530,33 @@ describe('results cross IPC as plain data', () => {
     }
   });
 });
+
+describe('the write check runs on the merged document before the write (VERM-233 review, A1)', () => {
+  it('sees what the article holds now merged with the edit, and a refusal writes nothing', async () => {
+    await createWorkspaceArticle(yt, doc(A));
+    const stale = (await readWorkspaceArticle(yt, A));
+    if (!stale.ok || stale.entry.status !== 'ok') throw new Error('unreadable');
+    const base = stale.entry.document;
+    // Another machine moves the workspace to another server.
+    const moved = await updateWorkspaceArticle(yt, base, { ...base, backend: { kind: 'youtrack', serverUrl: 'https://other.example.com', credentialRef: 'youtrack-1' } });
+    expect(moved.ok).toBe(true);
+    const updatesBefore = yt.calls.update;
+    const seen: Array<{ stored: WorkspaceDocument | null; merged: WorkspaceDocument }> = [];
+    const r = await updateWorkspaceArticle(yt, base, { ...base, backend: { ...base.backend, credentialRef: 'youtrack-2' } }, async (edit) => {
+      seen.push(edit);
+      return 'refused for the test';
+    });
+    expect(r).toMatchObject({ ok: false, reason: 'invalid-edit', message: 'refused for the test' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].stored?.backend).toEqual({ kind: 'youtrack', serverUrl: 'https://other.example.com', credentialRef: 'youtrack-1' });
+    expect(seen[0].merged.backend).toEqual({ kind: 'youtrack', serverUrl: 'https://other.example.com', credentialRef: 'youtrack-2' });
+    expect(yt.calls.update).toBe(updatesBefore);
+  });
+
+  it('a create is checked before anything is created', async () => {
+    const r = await createWorkspaceArticle(yt, doc(B), async (edit) => (edit.stored === null ? 'no' : null));
+    expect(r).toMatchObject({ ok: false, reason: 'invalid-edit' });
+    expect(yt.calls.create).toBe(0);
+    expect(await createWorkspaceArticle(yt, doc(B), async () => null)).toMatchObject({ ok: true, created: true });
+  });
+});

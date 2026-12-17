@@ -708,3 +708,232 @@ test.describe('D: membership during a project-list read in flight', () => {
     expect(await members()).toEqual(['0-e1', '0-e2']);
   });
 });
+
+// ─── Final binding corrections A1/A2 (VERM-233, PR 338) ──────────────────────
+
+const JIRA_SITE = 'https://example.atlassian.net';
+const jiraDoc = (workspaceId: string, name: string, order: number, siteUrl: string, credentialRef: string | null): WorkspaceDocument => ({
+  ...yt(workspaceId, name, order, 'unused'),
+  folders: [{ id: 'folder-a', name: 'Projects', order: 0, parentId: null, projectIds: ['DEMO'] }],
+  backend: { kind: 'jira', siteUrl, email: 'user@example.com', cloudId: '', credentialRef },
+});
+const UNBOUND_A = yt('ws-e2epa1', 'Unbound on A', 10, 'unused');
+const UNBOUND_B = { ...yt('ws-e2epa2', 'Unbound on B', 11, 'unused'), backend: { kind: 'youtrack' as const, serverUrl: 'http://other.e2e.local', credentialRef: null } };
+const UNBOUND_A2 = yt('ws-e2epa3', 'Unbound on A too', 12, 'unused');
+const STALE = yt('ws-e2epa4', 'Stale editor target', 13, 'unused');
+const A1_SEEDS: WorkspaceDocument[] = [
+  { ...UNBOUND_A, backend: { ...UNBOUND_A.backend, credentialRef: null } },
+  UNBOUND_B,
+  { ...UNBOUND_A2, backend: { ...UNBOUND_A2.backend, credentialRef: null } },
+  { ...STALE, backend: { ...STALE.backend, credentialRef: null } },
+];
+
+/** Concurrent binding writes from the renderer, as two editors would send them, and the stored result. */
+async function competingBindings() {
+  return page.evaluate(async () => {
+    const read = async (id: string) => {
+      const r = await window.vermilian.readWorkspaceArticle(id);
+      if (!r.ok || r.entry.status !== 'ok') throw new Error(`unreadable ${id}`);
+      return r.entry.document;
+    };
+    const bind = async (id: string, credentialRef: string) => {
+      const base = await read(id);
+      return { base, edited: { ...base, backend: { ...base.backend, credentialRef } } };
+    };
+    // Each editor validated against the same state: "youtrack-contested" is bound to nothing.
+    const [a, b, a2] = await Promise.all([bind('ws-e2epa1', 'youtrack-contested'), bind('ws-e2epa2', 'youtrack-contested'), bind('ws-e2epa3', 'youtrack-same')]);
+    const [ra, rb] = await Promise.all([
+      window.vermilian.updateWorkspaceArticle(a.base, a.edited),
+      window.vermilian.updateWorkspaceArticle(b.base, b.edited),
+    ]);
+    const contestedA = await read('ws-e2epa1');
+    const contestedB = await read('ws-e2epa2');
+    const aSame = await bind('ws-e2epa1', 'youtrack-same');
+    const [s1, s2] = await Promise.all([
+      window.vermilian.updateWorkspaceArticle(aSame.base, aSame.edited),
+      window.vermilian.updateWorkspaceArticle(a2.base, a2.edited),
+    ]);
+    return { ra, rb, s1, s2, afterA: contestedA, afterB: contestedB, sameA: await read('ws-e2epa1'), afterA2: await read('ws-e2epa3') };
+  });
+}
+
+/** A stale editor: its base predates a move of the workspace to the other server. */
+async function staleBinding(move: () => Promise<void>) {
+  const base = await page.evaluate(async () => {
+    const r = await window.vermilian.readWorkspaceArticle('ws-e2epa4');
+    if (!r.ok || r.entry.status !== 'ok') throw new Error('unreadable');
+    return r.entry.document;
+  });
+  await move();
+  return page.evaluate(async (b) => {
+    const before = await window.vermilian.readWorkspaceArticle('ws-e2epa4');
+    // Made against e2e.local, where "youtrack-pc-good" belongs; merged, the workspace is on the other server.
+    const saved = await window.vermilian.updateWorkspaceArticle(b, { ...b, backend: { ...b.backend, credentialRef: 'youtrack-pc-good' } });
+    const after = await window.vermilian.readWorkspaceArticle('ws-e2epa4');
+    return { saved, before, after };
+  }, base);
+}
+
+function expectA1(r: Awaited<ReturnType<typeof competingBindings>>) {
+  // Exactly one of the competing bindings wins; the other is refused and its workspace unchanged.
+  expect([r.ra.ok, r.rb.ok].filter(Boolean), JSON.stringify([r.ra, r.rb])).toHaveLength(1);
+  const refused = r.ra.ok ? r.rb : r.ra;
+  expect(refused).toMatchObject({ ok: false, reason: 'invalid-edit', message: expect.stringContaining('youtrack-contested') });
+  const [winner, loser] = r.ra.ok ? [r.afterA, r.afterB] : [r.afterB, r.afterA];
+  expect(winner.backend.credentialRef).toBe('youtrack-contested');
+  expect(loser.backend.credentialRef).toBeNull();
+  // Concurrent bindings to one tracker are both allowed.
+  expect(r.s1.ok, JSON.stringify(r.s1)).toBe(true);
+  expect(r.s2.ok, JSON.stringify(r.s2)).toBe(true);
+  expect(r.sameA.backend.credentialRef).toBe('youtrack-same');
+  expect(r.afterA2.backend.credentialRef).toBe('youtrack-same');
+}
+
+test.describe('A1: the binding is checked at the write boundary, on the merged document', () => {
+  test.afterEach(async () => { await app.close(); });
+
+  test('per-workspace: competing bindings, same-tracker bindings, and a stale edit through the merge', async () => {
+    await start();
+    for (const d of A1_SEEDS) expect((await page.evaluate((doc) => window.vermilian.createWorkspaceArticle(doc), d)).ok).toBe(true);
+    // ws-e2epa1 may have won "youtrack-contested"; the same-tracker writes need it unbound on B.
+    expectA1(await competingBindings());
+
+    const r = await staleBinding(() => writeElsewhere('ws-e2epa4', (d) => ({ ...d, backend: { kind: 'youtrack', serverUrl: 'http://other.e2e.local', credentialRef: null } })));
+    expect(r.saved).toMatchObject({ ok: false, reason: 'invalid-edit', message: expect.stringContaining('http://other.e2e.local') });
+    expect(r.after).toEqual(r.before);
+  });
+
+  test('machine-local: competing bindings, same-tracker bindings, and a stale edit through the merge; revisions unchanged on refusal; no configuration article', async () => {
+    userDataDir = freshUserDataDir();
+    app = await launchAppWithUserDataDir(userDataDir, {
+      VERMILIAN_E2E_WORKSPACE_STORAGE: 'machine-local',
+      VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES: JSON.stringify([...SEEDS, ...A1_SEEDS].map((document) => ({ document }))),
+    });
+    page = await app.firstWindow();
+    await page.waitForSelector('[data-testid="topbar-settings-btn"]', { timeout: 15_000 });
+    const revisions = () => page.evaluate(async () => {
+      const l = await window.vermilian.listWorkspaceArticles();
+      return l.ok ? Object.fromEntries(l.workspaces.map((e) => [e.workspaceId, e.status === 'ok' ? e.updated : null])) : null;
+    });
+    const before = (await revisions())!;
+    const r = await competingBindings();
+    expectA1(r);
+    const after = (await revisions())!;
+    const loserId = r.ra.ok ? 'ws-e2epa2' : 'ws-e2epa1';
+    if (loserId === 'ws-e2epa2') expect(after['ws-e2epa2']).toBe(before['ws-e2epa2']);
+
+    const s = await staleBinding(async () => {
+      const moved = await page.evaluate(async () => {
+        const read = await window.vermilian.readWorkspaceArticle('ws-e2epa4');
+        if (!read.ok || read.entry.status !== 'ok') throw new Error('unreadable');
+        const b = read.entry.document;
+        return window.vermilian.updateWorkspaceArticle(b, { ...b, backend: { kind: 'youtrack', serverUrl: 'http://other.e2e.local', credentialRef: null } });
+      });
+      expect(moved.ok, JSON.stringify(moved)).toBe(true);
+    });
+    expect(s.saved).toMatchObject({ ok: false, reason: 'invalid-edit', message: expect.stringContaining('http://other.e2e.local') });
+    expect(s.after).toEqual(s.before);
+    expect(await page.evaluate(() => window.vermilian.debugGetConfigArticleReads!())).toEqual([]);
+  });
+});
+
+test.describe('A2: a legacy Settings credential is used only where its tracker is established', () => {
+  test.afterEach(async () => { await app.close(); });
+
+  const linkTypes = (id: string) => page.evaluate((w) => window.vermilian.workspaceLinkTypes(w), id);
+  const JIRA_LEGACY = jiraDoc('ws-e2epj1', 'Jira legacy ref', 20, JIRA_SITE, 'jira-1');
+
+  test('per-workspace jira-1: the Settings Jira profile\'s site is allowed; another site is refused before resolution', async () => {
+    await start();
+    expect((await page.evaluate((d) => window.vermilian.createWorkspaceArticle(d), JIRA_LEGACY)).ok).toBe(true);
+    expect(await linkTypes('ws-e2epj1')).toMatchObject({ ok: true });
+    // Another site cannot take jira-1, neither on save nor when written elsewhere.
+    const moved = await page.evaluate(async () => {
+      const read = await window.vermilian.readWorkspaceArticle('ws-e2epj1');
+      if (!read.ok || read.entry.status !== 'ok') throw new Error('unreadable');
+      const b = read.entry.document;
+      return window.vermilian.createWorkspaceArticle({ ...b, workspaceId: 'ws-e2epj2', name: 'Other site', backend: { ...b.backend, siteUrl: 'https://other.atlassian.net' } } as typeof b);
+    });
+    expect(moved).toMatchObject({ ok: false, reason: 'invalid-edit', message: expect.stringContaining('jira-1') });
+    await writeElsewhere('ws-e2epj1', (d) => ({ ...d, backend: { ...(d.backend as Extract<WorkspaceDocument['backend'], { kind: 'jira' }>), siteUrl: 'https://other.atlassian.net' } }));
+    expect(await linkTypes('ws-e2epj1')).toMatchObject({ ok: false, message: expect.stringContaining('jira-1') });
+  });
+
+  test('per-workspace jira-1 with a Settings Jira profile for another site is refused; with none it is unresolved', async () => {
+    for (const [env, says] of [
+      [{ VERMILIAN_E2E_JIRA_ARTICLE_CONTENT: JSON.stringify({ version: 1, profile: { siteUrl: 'https://other.atlassian.net', email: 'user@example.com', cloudId: '' } }) }, 'https://other.atlassian.net'],
+      [{ VERMILIAN_E2E_NO_JIRA_PROFILE: '1' }, 'cannot be established'],
+    ] as const) {
+      await start(env);
+      const created = await page.evaluate((d) => window.vermilian.createWorkspaceArticle(d), JIRA_LEGACY);
+      expect(created, says).toMatchObject({ ok: false, reason: 'invalid-edit', message: expect.stringContaining(says) });
+      // Stored by another computer anyway: refused before resolution, with no tracker read.
+      await writeElsewhere('ws-e2epc4', (d) => ({ ...d, backend: { ...(d.backend as Extract<WorkspaceDocument['backend'], { kind: 'jira' }>), credentialRef: 'jira-1' } }));
+      expect(await linkTypes('ws-e2epc4'), says).toMatchObject({ ok: false, message: expect.stringContaining(says) });
+      if (env !== undefined && 'VERMILIAN_E2E_JIRA_ARTICLE_CONTENT' in env) await app.close(); // the last one closes in afterEach
+    }
+  });
+
+  test('machine-local jira-1 is unresolved without any configuration article read, and recovers through a deliberate site-specific reference', async () => {
+    userDataDir = freshUserDataDir();
+    app = await launchAppWithUserDataDir(userDataDir, {
+      VERMILIAN_E2E_WORKSPACE_STORAGE: 'machine-local',
+      // Every stored workspace agrees on jira-1 for this site: not evidence of the credential's identity.
+      VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES: JSON.stringify([
+        ...SEEDS, JIRA_LEGACY, jiraDoc('ws-e2epj3', 'Jira legacy too', 21, JIRA_SITE, 'jira-1'), jiraDoc('ws-e2epj4', 'Jira unbound', 22, JIRA_SITE, null),
+      ].map((document) => ({ document }))),
+    });
+    page = await app.firstWindow();
+    await page.waitForSelector('[data-testid="topbar-settings-btn"]', { timeout: 15_000 });
+
+    const before = (await ticketReads()).length;
+    expect(await linkTypes('ws-e2epj1')).toMatchObject({ ok: false, message: expect.stringMatching(/jira-1.*cannot be established.*machine-local/s) });
+    expect((await ticketReads()).slice(before)).toEqual([]);
+
+    // The editor refuses a new jira-1 binding for the site, however many workspaces already hold it.
+    await tid(page, 'workspace-switcher').click();
+    await tid(page, 'manage-workspaces-btn').click();
+    await page.locator('[data-testid="workspace-row"][data-ws-name="Jira unbound"] [data-testid="workspace-tracker-credential-btn"]').click();
+    await expect(tid(page, 'workspace-tracker-credential-tracker')).toHaveText(`For: Jira ${JIRA_SITE}`);
+    await tid(page, 'workspace-tracker-credential-input').fill('jira-1');
+    await tid(page, 'workspace-tracker-credential-save').click();
+    await expect(tid(page, 'workspace-tracker-credential-save-error')).toContainText('cannot be established');
+    await page.locator('#workspace-tracker-credential-modal').getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.locator('#workspace-tracker-credential-modal')).toHaveCount(0);
+    // The deliberate site-specific reference saves for the jira-1 workspace.
+    if (await page.locator('[data-testid="workspace-row"]').count() === 0) {
+      await tid(page, 'workspace-switcher').click();
+      await tid(page, 'manage-workspaces-btn').click();
+    }
+    await page.locator('[data-testid="workspace-row"][data-ws-name="Jira legacy ref"] [data-testid="workspace-tracker-credential-btn"]').click();
+    await tid(page, 'workspace-tracker-credential-input').fill('jira-example-site');
+    await tid(page, 'workspace-tracker-credential-save').click();
+    await expect(page.locator('#workspace-tracker-credential-modal')).toHaveCount(0);
+
+    expect(await linkTypes('ws-e2epj1')).toMatchObject({ ok: true });
+    // The workspace that still names jira-1 stays unresolved.
+    expect(await linkTypes('ws-e2epj3')).toMatchObject({ ok: false, message: expect.stringContaining('jira-1') });
+    expect(await page.evaluate(() => window.vermilian.debugGetConfigArticleReads!())).toEqual([]);
+  });
+
+  test('machine-local youtrack-1: the Settings server is allowed, another server refused, and an unknown Settings server is unresolved', async () => {
+    const ytLegacy = (id: string, name: string, order: number, serverUrl: string) => ({ ...yt(id, name, order, 'youtrack-1'), backend: { kind: 'youtrack' as const, serverUrl, credentialRef: 'youtrack-1' } });
+    const docs = [ytLegacy('ws-e2epy1', 'YT legacy here', 30, 'http://e2e.local'), ytLegacy('ws-e2epy2', 'YT legacy elsewhere', 31, 'http://other.e2e.local')];
+    for (const [env, here, elsewhere] of [
+      [{}, { ok: true }, { ok: false, message: expect.stringContaining('http://other.e2e.local') }],
+      [{ VERMILIAN_E2E_UNCONFIGURED: '1' }, { ok: false, message: expect.stringContaining('cannot be established') }, { ok: false, message: expect.stringContaining('cannot be established') }],
+    ] as const) {
+      app = await launchAppWithUserDataDir(freshUserDataDir(), {
+        VERMILIAN_E2E_WORKSPACE_STORAGE: 'machine-local',
+        VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES: JSON.stringify(docs.map((document) => ({ document }))),
+        ...env,
+      });
+      page = await app.firstWindow();
+      await page.waitForLoadState('domcontentloaded');
+      expect(await linkTypes('ws-e2epy1'), JSON.stringify(env)).toMatchObject(here);
+      expect(await linkTypes('ws-e2epy2'), JSON.stringify(env)).toMatchObject(elsewhere);
+      expect(await page.evaluate(() => window.vermilian.debugGetConfigArticleReads!())).toEqual([]);
+      if (!('VERMILIAN_E2E_UNCONFIGURED' in env)) await app.close(); // the last one closes in afterEach
+    }
+  });
+});

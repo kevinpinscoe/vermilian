@@ -29,6 +29,7 @@ export { STANDUP_PAGE_SIZE } from './youtrack';
 import { WORKSPACE_ARTICLE_PREFIX, workspaceArticleTitle } from '../../shared/workspaceArticle';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { STORAGE_MARKER_TITLE, serialiseStorageMarker } from '../../shared/storageActivation';
+import { emptyJiraArticle, serialiseJiraArticle } from '../../shared/jiraProfile';
 
 // ─── Fixtures ──────────────────────────────────────────────────────────────────
 // Project 0 ("Test Project") is the one e2e navigates into first; it deliberately
@@ -1212,10 +1213,20 @@ export async function createStorageMarkerArticle(
 // VERMILIAN_E2E_JIRA_ARTICLE_CONTENT seeds it; updates go through
 // updateVermilianArticle like the real client, so they share one id space.
 
+// Under per-workspace storage the fake world also has a Settings Jira profile
+// for https://example.atlassian.net, the site the fixtures' jira-1 workspaces
+// use: that profile is jira-1's authoritative identity there (VERM-233 review,
+// A2), as for a migrated workspace. VERMILIAN_E2E_NO_JIRA_PROFILE=1 leaves it
+// out, so jira-1's identity is unknown.
+function initialJiraArticleContent(): string | null {
+  if (process.env.VERMILIAN_E2E_JIRA_ARTICLE_CONTENT) return process.env.VERMILIAN_E2E_JIRA_ARTICLE_CONTENT;
+  if (process.env.VERMILIAN_E2E_WORKSPACE_STORAGE !== 'per-workspace' || process.env.VERMILIAN_E2E_NO_JIRA_PROFILE === '1') return null;
+  return serialiseJiraArticle({ ...emptyJiraArticle(), profile: { siteUrl: 'https://example.atlassian.net', email: 'user@example.com', cloudId: '' } });
+}
+
+const initialJiraArticle = initialJiraArticleContent();
 let jiraArticle: { id: string; content: string; updated: number } | null =
-  process.env.VERMILIAN_E2E_JIRA_ARTICLE_CONTENT
-    ? { id: 'e2e-jira-article', content: process.env.VERMILIAN_E2E_JIRA_ARTICLE_CONTENT, updated: Date.now() }
-    : null;
+  initialJiraArticle ? { id: 'e2e-jira-article', content: initialJiraArticle, updated: Date.now() } : null;
 
 export async function findJiraArticle(_url: string, _token: string): Promise<VermilianArticle | null> {
   configArticleReads.push('jira-overlay');

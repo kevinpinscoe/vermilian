@@ -87,9 +87,16 @@ test.describe('New workspace and Jira projects — per-workspace storage (e2e ga
     await openNewWorkspaceForm(page, 'Work');
     await expect(tid(page, 'new-workspace-submit')).toBeDisabled();
     await tid(page, 'new-workspace-backend-jira').click();
+    // The fake world's Settings Jira profile fills the site and account (VERM-233: it is
+    // also what establishes jira-1's site under per-workspace storage).
+    await expect(tid(page, 'new-workspace-site-url')).toHaveValue('https://example.atlassian.net');
+    await expect(tid(page, 'new-workspace-email')).toHaveValue('user@example.com');
     // Jira needs its site and account before Create is enabled.
+    await tid(page, 'new-workspace-site-url').fill('');
     await expect(tid(page, 'new-workspace-submit')).toBeDisabled();
     await tid(page, 'new-workspace-site-url').fill('https://example.atlassian.net');
+    await tid(page, 'new-workspace-email').fill('');
+    await expect(tid(page, 'new-workspace-submit')).toBeDisabled();
     await tid(page, 'new-workspace-email').fill('user@example.com');
     await expect(tid(page, 'new-workspace-credential-ref')).toHaveValue('jira-1');
     await tid(page, 'new-workspace-submit').click();

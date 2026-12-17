@@ -13,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { defaultBoardConfig, dismissalKey } from '../../shared/boardConfig';
 import { WORKSPACE_SCHEMA_VERSION, generateWorkspaceId, parseWorkspaceDocument, serialiseUpdatedWorkspaceDocument, type WorkspaceDocument } from '../../shared/workspaceSchema';
+import { trackerBindingWriteRefusal } from '../../shared/trackerIdentity';
 import { listPublishedBackups } from './stateBackup';
 import { STATE_SCHEMA_VERSION, statePaths } from './stateDb';
 import { inImmediateTransaction, pragmaInt } from './sqliteStore';
@@ -20,9 +21,11 @@ import { StateStore } from './stateStore';
 import { damagePage, seedOperation, tableLeafPages, tamperLock, tamperOperation, tempDataDir } from './stateTestFixtures';
 import {
   QUARANTINE_PAYLOAD_OMITTED,
+  WorkspaceCheckRefusedError,
   WorkspaceStore,
   WorkspaceStoreError,
   createWorkspaceIn,
+  type WorkspaceWriteCheck,
   getWorkspaceIn,
   membershipIdentities,
   trackerServerIdentity,
@@ -782,6 +785,80 @@ describe('workspace writes: atomic, revisioned, lock-checked (VERM-247)', () => 
     const locked = await ws.editWorkspaces([a.workspaceId], () => [{ base: current.workspace.document, edited: { ...current.workspace.document, backend: { ...current.workspace.document.backend, credentialRef: 'youtrack-4' } } }]);
     expect(locked).toMatchObject({ ok: false, code: 'refused', error: expect.stringMatching(/op-import-2/) });
     expect(await rev(ws, a.workspaceId)).toBe(3);
+  });
+
+  describe('tracker credential binding at the write boundary (VERM-233 review, A1)', () => {
+    const legacy = { youtrack: 'https://youtrack.example.com', jira: null };
+    const check: WorkspaceWriteCheck = (edit, all) => trackerBindingWriteRefusal(edit, all, legacy);
+    const at = (id: string, name: string, serverUrl: string, credentialRef: string | null): WorkspaceDocument =>
+      ({ ...W(id, name), backend: { kind: 'youtrack', serverUrl, credentialRef } });
+    const bind = (ws: WorkspaceStore, d: WorkspaceDocument, ref: string) =>
+      ws.editWorkspaces([d.workspaceId], (cur) => [{ base: cur.get(d.workspaceId)!, edited: { ...cur.get(d.workspaceId)!, backend: { ...cur.get(d.workspaceId)!.backend, credentialRef: ref } } }], check);
+    const docOf = async (ws: WorkspaceStore, id: string) => { const r = await ws.get(id); return r?.ok ? r.workspace.document : null; };
+
+    it('two concurrent bindings of one unbound reference to different trackers: exactly one succeeds; the refused one changes nothing', async () => {
+      const { ws } = open();
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://a.example', null);
+      const y = at('ws-bbbbbbbbbbbb', 'Y', 'https://b.example', null);
+      await ws.create(x);
+      await ws.create(y);
+      const [rx, ry] = await Promise.all([bind(ws, x, 'youtrack-new'), bind(ws, y, 'youtrack-new')]);
+      expect([rx.ok, ry.ok].filter(Boolean)).toHaveLength(1);
+      const refused = rx.ok ? ry : rx;
+      expect(refused).toMatchObject({ ok: false, code: 'check', error: expect.stringContaining('youtrack-new') });
+      const loser = rx.ok ? y : x;
+      expect(await docOf(ws, loser.workspaceId)).toEqual(loser);
+      expect(await rev(ws, loser.workspaceId)).toBe(1);
+    });
+
+    it('two concurrent bindings of one reference to the same tracker both succeed', async () => {
+      const { ws } = open();
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://a.example', null);
+      const y = at('ws-bbbbbbbbbbbb', 'Y', 'https://a.example/', null);
+      await ws.create(x);
+      await ws.create(y);
+      const [rx, ry] = await Promise.all([bind(ws, x, 'youtrack-shared'), bind(ws, y, 'youtrack-shared')]);
+      expect(rx).toMatchObject({ ok: true, revisions: { [x.workspaceId]: 2 } });
+      expect(ry).toMatchObject({ ok: true, revisions: { [y.workspaceId]: 2 } });
+    });
+
+    it('a stale edit cannot bind through the merge: the tracker it was made against has moved; nothing changes', async () => {
+      const { ws } = open();
+      const owner = at('ws-cccccccccccc', 'Owner', 'https://a.example', 'youtrack-a');
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://a.example', null);
+      await ws.create(owner);
+      await ws.create(x);
+      const staleBase = (await docOf(ws, x.workspaceId))!;
+      // Meanwhile X moves to another server.
+      await ws.editWorkspaces([x.workspaceId], (cur) => [{ base: cur.get(x.workspaceId)!, edited: { ...cur.get(x.workspaceId)!, backend: { kind: 'youtrack', serverUrl: 'https://b.example', credentialRef: null } } }], check);
+      const before = await docOf(ws, x.workspaceId);
+      // The stale editor, made on A, picks A's reference: alone it would be fine; merged, it is on B.
+      const r = await ws.editWorkspaces([x.workspaceId], () => [{ base: staleBase, edited: { ...staleBase, backend: { ...staleBase.backend, credentialRef: 'youtrack-a' } } }], check);
+      expect(r).toMatchObject({ ok: false, code: 'check', error: expect.stringContaining('https://b.example') });
+      expect(await docOf(ws, x.workspaceId)).toEqual(before);
+      expect(await rev(ws, x.workspaceId)).toBe(2);
+    });
+
+    it('a create that binds a reference to another tracker is refused in its transaction, and nothing is created', async () => {
+      const { ws } = open();
+      await ws.create(at('ws-cccccccccccc', 'Owner', 'https://a.example', 'youtrack-a'));
+      await expect(ws.create(at('ws-dddddddddddd', 'New', 'https://b.example', 'youtrack-a'), { check })).rejects.toBeInstanceOf(WorkspaceCheckRefusedError);
+      expect(await ws.get('ws-dddddddddddd')).toBeNull();
+      await expect(ws.create(at('ws-eeeeeeeeeeee', 'Shared', 'https://a.example', 'youtrack-a'), { check })).resolves.toBe(1);
+    });
+
+    it('legacy youtrack-1 at the boundary: the Settings server only; unknown is refused', async () => {
+      const { ws } = open();
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://other.example', null);
+      await ws.create(x);
+      expect(await bind(ws, x, 'youtrack-1')).toMatchObject({ ok: false, code: 'check' });
+      const unknown: WorkspaceWriteCheck = (edit, all) => trackerBindingWriteRefusal(edit, all, { youtrack: null, jira: null });
+      const y = at('ws-bbbbbbbbbbbb', 'Y', 'https://youtrack.example.com', null);
+      await ws.create(y);
+      const ry = await ws.editWorkspaces([y.workspaceId], (cur) => [{ base: cur.get(y.workspaceId)!, edited: { ...cur.get(y.workspaceId)!, backend: { ...cur.get(y.workspaceId)!.backend, credentialRef: 'youtrack-1' } } }], unknown);
+      expect(ry).toMatchObject({ ok: false, code: 'check', error: expect.stringContaining('cannot be established') });
+      expect(await bind(ws, y, 'youtrack-1')).toMatchObject({ ok: true });
+    });
   });
 
   it("the lock's own operation may write its workspace", async () => {

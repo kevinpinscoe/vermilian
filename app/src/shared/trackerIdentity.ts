@@ -184,14 +184,32 @@ export function checkImportedCredentialRef(
 export interface TrackerBindingContext {
   /** The workspaces on this computer. The one being checked is skipped wherever it appears. */
   workspaces: readonly WorkspaceDocument[];
-  /** The Settings YouTrack server: the tracker the legacy YouTrack reference (youtrack-1) belongs to. */
-  settingsYouTrackUrl: string | null;
+  /**
+   * The tracker each legacy Settings tracker credential belongs to on this
+   * computer: youtrack-1, the Settings YouTrack server; jira-1, the Settings
+   * Jira site (the Jira overlay article's profile, read only where articles
+   * are the storage). Null when it cannot be established, which never
+   * authorizes anything: the reference is unresolved here.
+   */
+  legacy: LegacyTrackerIdentities;
   /**
    * The workspace's backend before an edit. Its tracker is still a binding of
    * its reference: moving a workspace to another server while keeping the
    * reference would send that server the previous server's credential.
    */
   previous?: WorkspaceBackend | null;
+}
+
+export interface LegacyTrackerIdentities {
+  youtrack: string | null;
+  jira: string | null;
+  /** Why the Jira site is unknown, for the message (e.g. under machine-local storage). */
+  jiraUnknownBecause?: string;
+  /**
+   * Legacy storage keeps jira-1 as it was before this check (Kevin, VERM-233
+   * review, A2): it is bound only by the workspaces that hold it.
+   */
+  jiraUnchecked?: boolean;
 }
 
 export type TrackerBindingCheck =
@@ -203,8 +221,9 @@ export type TrackerBindingCheck =
        * no-tracker: the workspace's server or site is not a usable URL.
        * other-service: the reference is an Anthropic credential, or the legacy credential of the other tracker kind.
        * mismatch / ambiguous: as checkImportedCredentialRef.
+       * unresolved: a legacy Settings credential whose tracker cannot be established here.
        */
-      code: 'no-tracker' | 'other-service' | 'mismatch' | 'ambiguous';
+      code: 'no-tracker' | 'other-service' | 'mismatch' | 'ambiguous' | 'unresolved';
       ref: string;
       tracker: TrackerIdentity | null;
       message: string;
@@ -236,7 +255,7 @@ export function checkTrackerCredentialBinding(doc: Pick<WorkspaceDocument, 'work
   if (tracker === null) {
     return { ok: false, code: 'no-tracker', ref, tracker, message: `This workspace's ${doc.backend.kind === 'jira' ? 'Jira site' : 'YouTrack server'} is not a usable URL, so the credential reference "${ref}" is not used.` };
   }
-  const refuse = (code: 'other-service' | 'mismatch' | 'ambiguous', message: string): TrackerBindingCheck => ({ ok: false, code, ref, tracker, message });
+  const refuse = (code: 'other-service' | 'mismatch' | 'ambiguous' | 'unresolved', message: string): TrackerBindingCheck => ({ ok: false, code, ref, tracker, message });
   const others = ctx.workspaces.filter((w) => w.workspaceId !== doc.workspaceId);
   const aiRefs = new Set([doc.ai?.credentialRef ?? null, ...others.map((w) => w.ai.credentialRef)]);
   if (ref === LEGACY_ANTHROPIC_REF || aiRefs.has(ref)) {
@@ -247,13 +266,21 @@ export function checkTrackerCredentialBinding(doc: Pick<WorkspaceDocument, 'work
     return refuse('other-service', `The credential reference "${ref}" is the ${legacyKind === 'jira' ? 'Jira' : 'YouTrack'} credential from Settings, not a ${describeTracker(tracker)} credential. It is not used; choose or create a reference for ${describeTracker(tracker)}.`);
   }
   const bindings = credentialRefBindings(others);
-  const settings = legacyKind === 'youtrack' && ctx.settingsYouTrackUrl ? normaliseTrackerServer(ctx.settingsYouTrackUrl) : null;
-  if (settings !== null) {
-    const list = bindings.get(ref) ?? [];
-    const id: TrackerIdentity = { kind: 'youtrack', server: settings };
-    if (!list.some((t) => sameTracker(t, id))) bindings.set(ref, [...list, id]);
+  if (legacyKind !== null && !(legacyKind === 'jira' && ctx.legacy.jiraUnchecked)) {
+    // The Settings credential belongs to the Settings tracker, and only that
+    // tracker authorizes it. Unknown is not authorization: unresolved.
+    const raw = legacyKind === 'youtrack' ? ctx.legacy.youtrack : ctx.legacy.jira;
+    const settings = raw ? normaliseTrackerServer(raw) : null;
+    if (settings === null) {
+      const what = legacyKind === 'jira' ? 'Jira site' : 'YouTrack server';
+      const why = legacyKind === 'jira' && ctx.legacy.jiraUnknownBecause ? ` ${ctx.legacy.jiraUnknownBecause}` : '';
+      return refuse('unresolved', `The credential reference "${ref}" is the ${legacyKind === 'jira' ? 'Jira' : 'YouTrack'} credential from Settings, and the Settings ${what} it belongs to cannot be established on this computer.${why} It is not used; bind a reference for ${describeTracker(tracker)} in Manage workspaces (Tracker credential…).`);
+    }
+    // The Settings tracker is this reference's binding, and no other tracker's.
+    bindings.set(ref, [{ kind: legacyKind, server: settings }]);
   }
-  const before = ctx.previous && ctx.previous.credentialRef === ref ? trackerIdentityOf(ctx.previous) : null;
+  // A legacy reference's binding is the Settings tracker alone (above).
+  const before = (legacyKind === null || (legacyKind === 'jira' && ctx.legacy.jiraUnchecked)) && ctx.previous && ctx.previous.credentialRef === ref ? trackerIdentityOf(ctx.previous) : null;
   if (before !== null) {
     const list = bindings.get(ref) ?? [];
     if (!list.some((t) => sameTracker(t, before))) bindings.set(ref, [...list, before]);
@@ -266,6 +293,22 @@ export function checkTrackerCredentialBinding(doc: Pick<WorkspaceDocument, 'work
   return c.code === 'ambiguous'
     ? refuse('ambiguous', `The credential reference "${ref}" is used on this computer for ${describeTracker(tracker)} and also for ${elsewhere}, so which tracker it belongs to is unknown. It is not used; choose a reference bound only to ${describeTracker(tracker)}.`)
     : refuse('mismatch', `The credential reference "${ref}" is bound on this computer to ${elsewhere}, not ${describeTracker(tracker)}. It is not used; choose or create a reference for ${describeTracker(tracker)}.`);
+}
+
+/**
+ * The write boundary's check (VERM-233 review, A1): run inside the serialized
+ * write, against the workspace as stored and the merged document about to be
+ * written, with every workspace as stored at that moment. Null allows the
+ * write. Only a write that changes the reference or the tracker is checked.
+ */
+export function trackerBindingWriteRefusal(
+  edit: { stored: Pick<WorkspaceDocument, 'backend'> | null; merged: WorkspaceDocument },
+  workspaces: readonly WorkspaceDocument[],
+  legacy: LegacyTrackerIdentities,
+): string | null {
+  if (!trackerBindingChanged(edit.stored, edit.merged)) return null;
+  const r = checkTrackerCredentialBinding(edit.merged, { workspaces, legacy, previous: edit.stored?.backend ?? null });
+  return r.ok ? null : r.message;
 }
 
 /** Whether an edit changes what a workspace's tracker credential binding depends on: the reference or the tracker. */
