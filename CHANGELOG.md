@@ -21,7 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     state database's minimum build, completes the operation and releases its locks.
   - A crash before the commit point leaves the computer in its old mode; the next start shows a
     recovery banner with Complete, Discard and Leave unresolved, offered only when their evidence
-    verifies. A crash after it is verified against the source and finished, never replayed; if
+    verifies. Complete also checks the move's preflight again, in the write gate, before it
+    crosses the commit point: no running timer or held or uncertain worklog, no other unfinished
+    operation (the move's own excepted), `workspace-storage.json` unchanged, and an active
+    workspace the move brings. A refusal says what to do and keeps the journal, locks, source and
+    data. A crash after it is verified against the source and finished, never replayed; if
     verification fails only Leave unresolved is offered and the moved workspaces stay locked.
   - No YouTrack article is read by the move or afterwards (except a later explicit import), and
     none is ever written.

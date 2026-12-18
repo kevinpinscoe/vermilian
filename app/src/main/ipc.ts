@@ -153,7 +153,7 @@ import {
   readActivationBackup,
   resetLocalStorageStateCache,
 } from './services/activeWorkspace';
-import { MIGRATION_KILL_POINTS, WorkspaceMigration, migrationSourceDir, type MigrationKillPoint, type MigrationSourceView } from './services/workspaceMigrationApply';
+import { MIGRATION_KILL_POINTS, WorkspaceMigration, migrationSourceDir, readPrecommitFacts, type MigrationKillPoint, type MigrationSourceView } from './services/workspaceMigrationApply';
 import {
   backendContextOf,
   buildActiveContext,
@@ -647,8 +647,12 @@ async function loadMoveSource(dir: string): Promise<{ ok: true; view: MigrationS
 function moveService(): WorkspaceMigration | null {
   if (!stateStore || stateStore.status().state !== 'ready' || !operationJournal) return null;
   const dataDir = app.getPath('userData');
+  const store = stateStore;
   return new WorkspaceMigration({
-    store: stateStore,
+    store,
+    // Complete before the commit point: the move's preflight, read now; the
+    // window's timer protection says whether a timer is running.
+    precommitFacts: async (view) => readPrecommitFacts(dataDir, store, view, quitProtected),
     journal: operationJournal,
     dataDir,
     storageFile: path.join(dataDir, 'workspace-storage.json'),

@@ -1224,7 +1224,15 @@ banner above every view says what it found:
 | After it, verification fails | Machine-local; moved workspaces hidden and locked, so configuration writes are refused | Leave unresolved only; Discard is never offered after the commit point (the way back is Restore to before migration, VERM-253) |
 
 Complete is offered only when the source's seal still matches the one recorded, the images verify
-and no item holds a value the move did not write or start from. Kevin's Complete or Discard is
+and no item holds a value the move did not write or start from. **Before the commit point,
+Complete also checks the move's preflight again**, read at that moment inside the write gate's
+exclusive turn: no running timer (the window's timer protection or `timer-state.json`), no held
+or uncertain worklog, no other unfinished operation (the move's own is not counted), a readable
+`workspace-storage.json` identical to the copy in the migration source, and an active workspace
+that the move brings (otherwise: switch back to the one it names). A refusal is shown in the
+banner with its reason; nothing crosses the commit point, and the journal, locks, source and
+rows stay as they are. Discard and Leave unresolved keep their own evidence rules. A move already
+past the commit point is only verified and finished, so these checks do not apply to it. Kevin's Complete or Discard is
 recorded before it runs and is itself recoverable (VERM-244). The decision reads the actual
 `workspace-storage.json` and rows, never markers alone; a conflicting value keeps the locks and is
 shown. `app-config.json` (preferences) is not touched by the move.

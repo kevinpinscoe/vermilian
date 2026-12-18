@@ -147,6 +147,41 @@ test.describe('Move workspaces to this computer: apply, commit point and recover
     });
   }
 
+  test('killed before the commit point, then the active workspace switched to one the move does not bring: Complete is refused with the reason; Discard still works', async () => {
+    const userData = profile();
+    app = await launchAppWithUserDataDir(userData, { ...ENV, VERMILIAN_E2E_MIGRATION_KILL: 'after-rows' });
+    const page = await ready(app);
+    const section = await previewAndConfirm(page);
+    const gone = exited(app);
+    await section.getByTestId('move-confirm-btn').click();
+    await gone;
+    // The move brings only the active workspace, B; A becomes active before the next start.
+    fs.writeFileSync(path.join(userData, 'active-workspace.json'), JSON.stringify({ activeWorkspaceId: W1 }));
+
+    app = await launchAppWithUserDataDir(userData, ENV);
+    const next = await ready(app);
+    const banner = next.getByTestId('move-recovery');
+    await expect(banner).toHaveAttribute('data-state', 'needs-decision', { timeout: 15_000 });
+    await expect(banner).toHaveAttribute('data-committed', 'false');
+    await expect(banner.getByTestId('move-recovery-complete')).toBeDisabled();
+    await expect(banner.getByTestId('move-recovery-why-complete')).toContainText(`the active workspace is now ${W1}, which this move does not bring to this computer: switch to ${W2} first`);
+    await expect(banner.getByTestId('move-recovery-discard')).toBeEnabled();
+    await expect(banner.getByTestId('move-recovery-leave')).toBeEnabled();
+    // Asked directly, Complete is refused in the write gate, and nothing crosses the commit point.
+    const s = await next.evaluate(() => window.vermilian.getWorkspaceMoveRecovery());
+    if (s.state !== 'needs-decision') throw new Error('no decision');
+    const r = await next.evaluate((id) => window.vermilian.decideWorkspaceMoveRecovery(id, 'complete'), s.operationId);
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain('switch to');
+    expect(storageOf(userData)).toBeNull();
+    expect(await next.evaluate(() => window.vermilian.getWorkspaceMoveRecovery())).toMatchObject({ state: 'needs-decision', operationId: s.operationId, committed: false });
+
+    await banner.getByTestId('move-recovery-discard').click();
+    await expect(next.getByTestId('move-recovery')).toHaveCount(0, { timeout: 15_000 });
+    expect(await next.evaluate(() => window.vermilian.getWorkspaceMoveRecovery())).toEqual({ state: 'none' });
+    expect(storageOf(userData)).toBeNull();
+  });
+
   for (const point of ['after-commit', 'before-final'] as const) {
     test(`killed at ${point}: the next start verifies the moved workspaces and finishes the move without replaying it`, async () => {
       const userData = profile();
@@ -175,4 +210,33 @@ test.describe('Move workspaces to this computer: apply, commit point and recover
       expect(await next.evaluate(() => window.vermilian.debugGetConfigArticleReads!())).toEqual([]);
     });
   }
+
+  test('killed after the commit point: the window opened before startup finished the move shows the moved workspace once it is finished, without a reload', async () => {
+    const userData = profile();
+    app = await launchAppWithUserDataDir(userData, { ...ENV, VERMILIAN_E2E_MIGRATION_KILL: 'after-commit' });
+    const page = await ready(app);
+    const section = await previewAndConfirm(page);
+    const gone = exited(app);
+    await section.getByTestId('move-confirm-btn').click();
+    await gone;
+    expect(storageOf(userData)).toMatchObject({ mode: 'machine-local' });
+
+    // Startup's check is held for 8 s, so the window is up and has read its
+    // workspaces (the moved one still hidden) before the move is finished.
+    app = await launchAppWithUserDataDir(userData, { ...ENV, VERMILIAN_E2E_MAINTENANCE_DELAY_MS: '8000' });
+    const next = await ready(app);
+    // Before startup finishes the move, the moved workspace is still hidden (migrating).
+    const early = await next.evaluate(() => window.vermilian.listWorkspaceArticles());
+    expect(early.ok && early.workspaces.map((w) => w.workspaceId)).not.toContain(W2);
+    const markerBefore = await next.evaluate(() => {
+      (window as unknown as { __noReload: boolean }).__noReload = true;
+      return true;
+    });
+    expect(markerBefore).toBe(true);
+    const banner = next.getByTestId('move-recovery');
+    await expect(banner).toHaveAttribute('data-state', 'finished', { timeout: 20_000 });
+    // No click, no reload: the same page shows the moved workspace.
+    await expect(next.getByTestId('workspace-switcher')).toContainText('Workspace B', { timeout: 10_000 });
+    expect(await next.evaluate(() => (window as unknown as { __noReload?: boolean }).__noReload)).toBe(true);
+  });
 });

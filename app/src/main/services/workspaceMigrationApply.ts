@@ -77,9 +77,10 @@ import {
   type PreferenceParticipant,
   type StateParticipant,
 } from './coordinatedOperation';
+import { migrationPreflight, type PreflightFacts } from './migrationSource';
 import { JournalRefusedError, type OperationJournal } from './operationJournal';
 import { recordMinimumBuildIn } from './stateDb';
-import type { StateStore } from './stateStore';
+import { timerWorklogBlockers, type StateStore } from './stateStore';
 import { getWorkspaceIn, quarantineWorkspaceIn, setWorkspaceStateIn, storedFormOf, type QuarantineInput } from './workspaceStore';
 
 export const MIGRATION_KIND = 'local.workspace-migration';
@@ -235,6 +236,8 @@ export interface MigrationPlan {
   expected: Map<string, unknown>;
   quarantine: QuarantineInput[];
   counts: MigrationCounts;
+  selected: string[];
+  activeWorkspaceId: string;
 }
 
 /** The raw document a discovered workspace came from: the article text (per-workspace), or the built document (legacy). */
@@ -283,6 +286,8 @@ export function planMigration(view: MigrationSourceView, selection: MigrationSel
     operationId,
     expected,
     counts,
+    selected: [...selection.selected],
+    activeWorkspaceId,
     quarantine: quarantineInputs(view, selection.quarantined, operationId),
     begin: {
       operationId,
@@ -357,6 +362,97 @@ export function finishMoveIn(db: DatabaseSync, plan: Pick<MigrationPlan, 'operat
 // ─── The service ────────────────────────────────────────────────────────────
 
 /** e2e and harness kill points, at each step boundary (VERM-252). */
+/**
+ * What Complete must check again before an interrupted move crosses its
+ * commit point: the move's own preflight (D8 step 1), read now. Gathered by
+ * the main process inside the application write gate's exclusive turn.
+ */
+export interface PrecommitFacts {
+  local: PreflightFacts['local'];
+  /** A timer is running, or a running timer's checkpoint is on disk. */
+  timerRunning: boolean;
+  /** Held or uncertain worklogs (the timer safeguard). */
+  timerBlockers: string[];
+  journal: PreflightFacts['journal'];
+  unfinished: PreflightFacts['unfinished'];
+  /** workspace-storage.json differs from the one the migration source saved. */
+  storageFileChanged: boolean;
+  /** The active workspace stored on this computer now; '' when none is stored. */
+  activeWorkspaceId: string;
+}
+
+/**
+ * The facts, read now from this computer: workspace-storage.json against the
+ * copy the migration source saved, the running timer's checkpoint
+ * (`timer-state.json`) and held or uncertain worklogs, the state database and
+ * its unfinished operations, and the stored active workspace.
+ * `timerRunning` is the window's own knowledge of a running timer.
+ */
+export function readPrecommitFacts(dataDir: string, store: StateStore, view: MigrationSourceView, timerRunning: boolean): PrecommitFacts {
+  const storageFile = join(dataDir, 'workspace-storage.json');
+  let bytes: Buffer | null = null;
+  let unreadable = false;
+  try {
+    bytes = existsSync(storageFile) ? readFileSync(storageFile) : null;
+  } catch {
+    unreadable = true;
+  }
+  const raw = bytes === null ? null : bytes.toString('utf8');
+  let local: PrecommitFacts['local'];
+  try {
+    const parsed = parseLocalStorageState(raw);
+    local = { mode: parsed.state.mode, corrupt: unreadable || parsed.corrupt };
+  } catch {
+    local = { mode: 'legacy', corrupt: true };
+  }
+  const saved = view.manifest.files.find((f) => f.name === 'workspace-storage.json');
+  const now = bytes === null ? null : createHash('sha256').update(bytes).digest('hex');
+  const storageFileChanged = !saved || (saved.present ? now !== saved.sha256 : now !== null);
+  let activeWorkspaceId: string;
+  try {
+    const v = JSON.parse(readFileSync(join(dataDir, 'active-workspace.json'), 'utf8')) as { activeWorkspaceId?: unknown };
+    activeWorkspaceId = typeof v.activeWorkspaceId === 'string' ? v.activeWorkspaceId : '';
+  } catch {
+    activeWorkspaceId = '';
+  }
+  const status = store.status();
+  return {
+    local,
+    timerRunning: timerRunning || existsSync(join(dataDir, 'timer-state.json')),
+    timerBlockers: timerWorklogBlockers(dataDir, 'completing the move'),
+    journal: status.state === 'ready' ? { state: 'ready' } : { state: status.state, detail: status.detail },
+    unfinished: store.unfinishedState(),
+    storageFileChanged,
+    activeWorkspaceId,
+  };
+}
+
+/**
+ * Every reason Complete may not carry an interrupted move across its commit
+ * point now. Reuses the move's preflight; the move's own operation is not
+ * "another unfinished operation". Empty means Complete may run. Changes nothing.
+ */
+export function precommitRefusals(
+  f: PrecommitFacts,
+  move: { operationId: string; selected: readonly string[]; activeWorkspaceId: string },
+): string[] {
+  const unfinished: PreflightFacts['unfinished'] =
+    f.unfinished.state === 'known' ? { state: 'known', operations: f.unfinished.operations.filter((o) => o.operationId !== move.operationId) } : f.unfinished;
+  const out: string[] = [];
+  if (f.timerRunning) out.push('a timer is running: stop it (and log or discard its time) first');
+  for (const r of migrationPreflight({ local: f.local, timerBlockers: f.timerBlockers, journal: f.journal, unfinished, youtrackConfigured: true })) {
+    out.push(r.message.replace(/\.$/, ''));
+  }
+  if (!f.local.corrupt && f.local.mode !== 'machine-local' && f.storageFileChanged) {
+    out.push('workspace-storage.json changed since the migration source was saved, so the storage this move started from is not certain');
+  }
+  const active = f.activeWorkspaceId || move.activeWorkspaceId;
+  if (!move.selected.includes(active)) {
+    out.push(`the active workspace is now ${active}, which this move does not bring to this computer: switch to ${move.activeWorkspaceId} first`);
+  }
+  return out;
+}
+
 export const MIGRATION_KILL_POINTS = ['before-rows', 'after-rows', 'before-commit', 'after-commit', 'before-final'] as const;
 export type MigrationKillPoint = (typeof MIGRATION_KILL_POINTS)[number];
 
@@ -375,6 +471,8 @@ export interface WorkspaceMigrationDeps {
   now?: () => Date;
   /** This build's DATA_BUILD; the harness raises it to see the minimum build recorded. */
   dataBuild?: number;
+  /** Complete's safeguard before the commit point (the move's preflight, read now). */
+  precommitFacts: (view: MigrationSourceView) => Promise<PrecommitFacts>;
 }
 
 type Intent = { change?: { change?: { sourceId?: string; activeWorkspaceId?: string; selected?: string[]; preserved?: string[]; quarantined?: string[] } } };
@@ -450,7 +548,7 @@ export class WorkspaceMigration {
   }
 
   /** The source, plan and committed state of a recorded move, read again from disk. */
-  private async recorded(inspection: CoordinatedInspection): Promise<{ committed: boolean; plan: MigrationPlan | null; seal: string | null; problems: string[] }> {
+  private async recorded(inspection: CoordinatedInspection): Promise<{ committed: boolean; plan: MigrationPlan | null; seal: string | null; view: MigrationSourceView | null; problems: string[] }> {
     const op = await this.deps.journal.get(inspection.operationId);
     const change = (op?.intent as Intent | null)?.change?.change;
     const problems: string[] = [];
@@ -463,9 +561,9 @@ export class WorkspaceMigration {
       problems.push(`workspace-storage.json cannot be read: ${(err as Error).message}`);
     }
     const dir = change?.sourceId ? migrationSourceDir(this.deps.dataDir, change.sourceId) : null;
-    if (!dir || !change?.activeWorkspaceId || !Array.isArray(change.selected)) return { committed, plan: null, seal: null, problems: [...problems, 'the move does not record its migration source'] };
+    if (!dir || !change?.activeWorkspaceId || !Array.isArray(change.selected)) return { committed, plan: null, seal: null, view: null, problems: [...problems, 'the move does not record its migration source'] };
     const loaded = await this.deps.loadSource(dir);
-    if (!loaded.ok) return { committed, plan: null, seal: null, problems: [...problems, `its migration source does not verify: ${loaded.message}`] };
+    if (!loaded.ok) return { committed, plan: null, seal: null, view: null, problems: [...problems, `its migration source does not verify: ${loaded.message}`] };
     try {
       const plan = planMigration(
         loaded.view,
@@ -474,9 +572,9 @@ export class WorkspaceMigration {
         inspection.operationId,
         this.now(),
       );
-      return { committed, plan, seal: sourceSealSha256(dir), problems };
+      return { committed, plan, seal: sourceSealSha256(dir), view: loaded.view, problems };
     } catch (err) {
-      return { committed, plan: null, seal: null, problems: [...problems, (err as Error).message] };
+      return { committed, plan: null, seal: null, view: null, problems: [...problems, (err as Error).message] };
     }
   }
 
@@ -485,7 +583,7 @@ export class WorkspaceMigration {
     const all = await this.coordinator().awaitingRecovery();
     const ins = all.find((i) => i.kind === MIGRATION_KIND);
     if (!ins) return { state: 'none' };
-    const { committed, plan, seal, problems } = await this.recorded(ins);
+    const { committed, plan, seal, view, problems } = await this.recorded(ins);
     const fresh = await this.coordinator().inspect(ins.operationId, seal ?? undefined);
     const extra = [...problems, ...fresh.imageProblems, ...fresh.conflicts.map((c) => `${c.workspaceId} ${c.key}: ${c.detail}`)];
     let rowProblems: string[] = [];
@@ -499,6 +597,22 @@ export class WorkspaceMigration {
     };
     if (!plan) {
       options.complete = { offered: false, reasons: [...options.complete.reasons, ...problems] };
+    }
+    if (!committed && plan && view) {
+      // Before the commit point, Complete crosses it: the move's preflight
+      // must hold again now (VERM-252). Discard and Leave unresolved keep
+      // their own evidence rules.
+      let refusals: string[];
+      try {
+        refusals = precommitRefusals(await this.deps.precommitFacts(view), {
+          operationId: ins.operationId,
+          selected: plan.selected,
+          activeWorkspaceId: plan.activeWorkspaceId,
+        });
+      } catch (err) {
+        refusals = [`the move's safeguards could not be checked: ${(err as Error).message}`];
+      }
+      if (refusals.length > 0) options.complete = { offered: false, reasons: [...options.complete.reasons, ...refusals] };
     }
     if (committed) {
       // After the commit point: verified, never replayed or undone here.

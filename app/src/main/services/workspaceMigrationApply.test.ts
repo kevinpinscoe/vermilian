@@ -19,6 +19,7 @@ import { tempDataDir } from './stateTestFixtures';
 import {
   MIGRATION_KILL_POINTS,
   WorkspaceMigration,
+  readPrecommitFacts,
   migrationSourceDir,
   storageFileParticipant,
   STORAGE_ITEM,
@@ -68,6 +69,7 @@ async function loadSource(dir: string): Promise<{ ok: true; view: MigrationSourc
 }
 
 async function setup(opts: { kill?: (p: MigrationKillPoint) => void; dataBuild?: number } = {}) {
+  let windowTimer = false;
   const dataDir = tempDataDir();
   dirs.push(dataDir);
   const storageFile = join(dataDir, 'workspace-storage.json');
@@ -87,6 +89,7 @@ async function setup(opts: { kill?: (p: MigrationKillPoint) => void; dataBuild?:
   const make = (j: OperationJournal) =>
     new WorkspaceMigration({
       store, journal: j, dataDir, storageFile, loadSource, dataBuild: opts.dataBuild,
+      precommitFacts: async (view) => readPrecommitFacts(dataDir, store, view, windowTimer),
       kill: (p) => {
         opts.kill?.(p);
         if (p === killAt) throw new Error(`killed at ${p}`);
@@ -107,6 +110,10 @@ async function setup(opts: { kill?: (p: MigrationKillPoint) => void; dataBuild?:
     },
     killAt(p: MigrationKillPoint | null) {
       killAt = p;
+    },
+    /** The window's own knowledge of a running timer. */
+    windowTimer(on: boolean) {
+      windowTimer = on;
     },
     /** The next start: the process is gone, the database reopened, interrupted operations settled. */
     async restart() {
@@ -380,6 +387,129 @@ describe('a crash at each step boundary, then the next start (D13)', () => {
     expect(storage(h.storageFile)).toMatchObject({ mode: 'machine-local', operationId: op });
     expect(await h.migration.startup()).toMatchObject({ state: 'finished' });
     expect(rows(h.store).map((x) => x.state)).toEqual(['ready']);
+  });
+});
+
+describe("Complete before the commit point: the move's preflight, checked again", () => {
+  /** A move interrupted before its commit point, at the next start. */
+  async function interrupted() {
+    const h = await setup();
+    h.killAt('after-rows');
+    const op = randomUUID();
+    await h.migration.apply(h.view, SELECTION, 'ws-a', op);
+    await h.restart();
+    return { h, op };
+  }
+
+  /** Complete refused for `reason`; nothing crossed the commit point; Discard and Leave unresolved kept. */
+  async function expectCompleteRefused(h: Awaited<ReturnType<typeof setup>>, op: string, reason: RegExp) {
+    const storageBefore = readFileSync(h.storageFile, 'utf8');
+    const s = await h.migration.status();
+    expect(s).toMatchObject({ state: 'needs-decision', operationId: op, committed: false, options: { complete: { offered: false }, discard: { offered: true }, leave: { offered: true } } });
+    if (s.state !== 'needs-decision') throw new Error('no decision');
+    expect(s.options.complete.reasons.join(' ')).toMatch(reason);
+    const r = await h.migration.decide(op, 'complete');
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(reason);
+    // The journal, locks, rows, source and storage file are as the crash left them.
+    expect(readFileSync(h.storageFile, 'utf8')).toBe(storageBefore);
+    expect(storage(h.storageFile)).toMatchObject(STORAGE_BEFORE);
+    expect(rows(h.store).map((x) => [x.id, x.state])).toEqual([['ws-a', 'migrating']]);
+    const own = () => locks(h.store).filter((l) => (l as { operation_id: string }).operation_id === op);
+    expect(own()).toEqual([{ workspace_id: 'ws-a', operation_id: op }]);
+    expect(await opStatus(h.journal, op)).not.toBe('completed');
+    expect(verifyMigrationSource(h.view.dir).ok).toBe(true);
+    // Leave unresolved and Discard still work on their own evidence.
+    expect((await h.migration.decide(op, 'leave')).ok).toBe(true);
+    expect(own()).toHaveLength(1);
+    expect((await h.migration.decide(op, 'discard')).ok).toBe(true);
+    expect(await opStatus(h.journal, op)).toBe('failed');
+    expect(storage(h.storageFile)).toMatchObject(STORAGE_BEFORE);
+    expect(own()).toEqual([]);
+  }
+
+  it('a timer started after the interruption (its checkpoint on disk) refuses Complete', async () => {
+    const { h, op } = await interrupted();
+    writeFileSync(join(h.dataDir, 'timer-state.json'), JSON.stringify({ issueId: '2-7', startedAt: 1 }));
+    await expectCompleteRefused(h, op, /a timer is running/);
+  });
+
+  it('a timer the window reports running refuses Complete', async () => {
+    const { h, op } = await interrupted();
+    h.windowTimer(true);
+    await expectCompleteRefused(h, op, /a timer is running/);
+  });
+
+  it('a held or uncertain worklog refuses Complete', async () => {
+    const { h, op } = await interrupted();
+    writeFileSync(join(h.dataDir, 'timer-recovery-run1.json'), JSON.stringify({ issueId: '2-7', phase: 'held' }));
+    await expectCompleteRefused(h, op, /held or uncertain; resolve them before completing the move/);
+  });
+
+  it('an active workspace this move does not bring refuses Complete', async () => {
+    const { h, op } = await interrupted();
+    writeFileSync(join(h.dataDir, 'active-workspace.json'), JSON.stringify({ activeWorkspaceId: 'ws-b' }));
+    await expectCompleteRefused(h, op, /active workspace is now ws-b, which this move does not bring to this computer: switch to ws-a first/);
+  });
+
+  it('another unfinished operation refuses Complete', async () => {
+    const { h, op } = await interrupted();
+    await h.journal.begin({ kind: 'tracker.field-set', trackerContext: 'youtrack:https://yt.example', workspaceIds: ['ws-b'], baseState: {}, change: {}, steps: ['one'] });
+    await expectCompleteRefused(h, op, /1 operation\(s\) are unfinished \(tracker\.field-set\)/);
+  });
+
+  it('workspace-storage.json changed since the source was saved refuses Complete', async () => {
+    const { h, op } = await interrupted();
+    writeFileSync(h.storageFile, JSON.stringify({ ...STORAGE_BEFORE, generation: 'gen-87654321' }), { mode: 0o600 });
+    const s = await h.migration.status();
+    // The file is the commit point's own item, so its recorded before-image no
+    // longer holds either: Discard is refused by its existing evidence rule.
+    expect(s).toMatchObject({ state: 'needs-decision', committed: false, options: { complete: { offered: false }, discard: { offered: false }, leave: { offered: true } } });
+    if (s.state !== 'needs-decision') throw new Error('no decision');
+    expect(s.options.complete.reasons.join(' ')).toMatch(/workspace-storage\.json changed since the migration source was saved/);
+    expect((await h.migration.decide(op, 'complete')).ok).toBe(false);
+    expect(JSON.parse(readFileSync(h.storageFile, 'utf8')).generation).toBe('gen-87654321');
+    expect(locks(h.store)).toHaveLength(1);
+  });
+
+  it("the move's own unfinished operation does not block it; Complete then commits", async () => {
+    const { h, op } = await interrupted();
+    const unfinished = h.store.unfinishedState();
+    expect(unfinished.state === 'known' && unfinished.operations.map((o) => o.operationId)).toEqual([op]);
+    // The active workspace stored again as the same, moved workspace is compatible.
+    writeFileSync(join(h.dataDir, 'active-workspace.json'), JSON.stringify({ activeWorkspaceId: 'ws-a' }));
+    expect(await h.migration.status()).toMatchObject({ options: { complete: { offered: true, reasons: [] } } });
+    expect(await h.migration.decide(op, 'complete')).toMatchObject({ ok: true, status: { state: 'none' } });
+    expect(storage(h.storageFile)).toMatchObject({ mode: 'machine-local', operationId: op });
+    expect(locks(h.store)).toEqual([]);
+  });
+
+  it('a refusal lifts once the cause is resolved: the timer stopped, Complete commits', async () => {
+    const { h, op } = await interrupted();
+    const timer = join(h.dataDir, 'timer-state.json');
+    writeFileSync(timer, '{}');
+    expect((await h.migration.decide(op, 'complete')).ok).toBe(false);
+    rmSync(timer);
+    expect(await h.migration.decide(op, 'complete')).toMatchObject({ ok: true, status: { state: 'none' } });
+  });
+
+  it('after the commit point none of these apply: startup still verifies and finishes the move', async () => {
+    const h = await setup();
+    h.killAt('after-commit');
+    const op = randomUUID();
+    await h.migration.apply(h.view, SELECTION, 'ws-a', op);
+    await h.restart();
+    writeFileSync(join(h.dataDir, 'timer-state.json'), '{}');
+    writeFileSync(join(h.dataDir, 'timer-recovery-run1.json'), '{}');
+    writeFileSync(join(h.dataDir, 'active-workspace.json'), JSON.stringify({ activeWorkspaceId: 'ws-b' }));
+    h.windowTimer(true);
+    await h.journal.begin({ kind: 'tracker.field-set', trackerContext: 'youtrack:https://yt.example', workspaceIds: ['ws-b'], baseState: {}, change: {}, steps: ['one'] });
+    const fileText = readFileSync(h.storageFile, 'utf8');
+    expect(await h.migration.startup()).toMatchObject({ state: 'finished', operationId: op });
+    expect(readFileSync(h.storageFile, 'utf8')).toBe(fileText);
+    expect(rows(h.store).map((x) => [x.id, x.state])).toEqual([['ws-a', 'ready']]);
+    expect(locks(h.store).filter((l) => (l as { operation_id: string }).operation_id === op)).toEqual([]);
+    expect(await opStatus(h.journal, op)).toBe('completed');
   });
 });
 

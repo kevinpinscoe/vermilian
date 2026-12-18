@@ -97,8 +97,10 @@ function initialize(): void {
   registerQuitProtection();
   registerTerminationSignals();
   createWindow();
-  // Daily backup, retention and compaction, off the start-up path.
-  setTimeout(runStateMaintenance, 2_000);
+  // Daily backup, retention and compaction, off the start-up path. The isolated
+  // e2e suite can hold it longer, to see the window before it runs.
+  const e2eMaintenanceDelay = __VERMILIAN_E2E_BUILD__ && IS_E2E ? Number(process.env.VERMILIAN_E2E_MAINTENANCE_DELAY_MS) || 0 : 0;
+  setTimeout(runStateMaintenance, Math.max(2_000, e2eMaintenanceDelay));
 
   app.on('window-all-closed', () => {
     if (windowCloseQuits()) {
