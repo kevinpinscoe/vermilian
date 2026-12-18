@@ -837,6 +837,104 @@ test.describe('A1: the binding is checked at the write boundary, on the merged d
   });
 });
 
+// ─── Final A1 correction: the stale editor's intended tracker (VERM-233, PR 338) ──
+const FRESH_TARGET = { ...yt('ws-e2epa5', 'Stale editor, fresh reference', 14, 'unused'), backend: { kind: 'youtrack' as const, serverUrl: 'http://e2e.local', credentialRef: null } };
+// No workspace binds it; its only source is a token saved here (the e2e stand-in never covers e2e-missing*).
+const FRESH_REF = 'e2e-missing-fresh';
+
+/**
+ * A stale editor opened on e2e.local picks FRESH_REF while the workspace is moved to
+ * the other server; then the same stale editor renames only; then a reopened editor
+ * binds FRESH_REF deliberately for the current tracker.
+ */
+async function staleFreshReference(move: () => Promise<void>) {
+  expect(await page.evaluate(([r, v]) => window.vermilian.saveCredentialRefSecret(r, v), [FRESH_REF, REPLACEMENT] as const)).toMatchObject({ ok: true });
+  const base = await page.evaluate(async () => {
+    const r = await window.vermilian.readWorkspaceArticle('ws-e2epa5');
+    if (!r.ok || r.entry.status !== 'ok') throw new Error('unreadable');
+    return r.entry.document;
+  });
+  await move();
+  const readsBefore = (await ticketReads()).length;
+  const stale = await page.evaluate(async ([b, ref]) => {
+    const list = async () => {
+      const l = await window.vermilian.listWorkspaceArticles();
+      return l.ok ? l.workspaces.find((e) => e.workspaceId === 'ws-e2epa5') : null;
+    };
+    const before = await list();
+    const saved = await window.vermilian.updateWorkspaceArticle(b, { ...b, backend: { ...b.backend, credentialRef: ref } });
+    return { saved, before, after: await list() };
+  }, [base, FRESH_REF] as const);
+  // Nothing resolved or sent for the other server: the workspace still names no reference.
+  await activate('ws-e2epa5');
+  const failure = await projectsFailure();
+  const reads = (await ticketReads()).slice(readsBefore);
+  const renamed = await page.evaluate((b) => window.vermilian.updateWorkspaceArticle(b, { ...b, name: 'Renamed while stale' }), base);
+  const deliberate = await page.evaluate(async (ref) => {
+    const r = await window.vermilian.readWorkspaceArticle('ws-e2epa5');
+    if (!r.ok || r.entry.status !== 'ok') throw new Error('unreadable');
+    const cur = r.entry.document;
+    return window.vermilian.updateWorkspaceArticle(cur, { ...cur, backend: { ...cur.backend, credentialRef: ref } });
+  }, FRESH_REF);
+  const final = await page.evaluate(() => window.vermilian.readWorkspaceArticle('ws-e2epa5'));
+  // Positive control for the read record: bound deliberately, the reference's token is what is sent.
+  const boundReadsFrom = (await ticketReads()).length;
+  await activate('ws-e2epa5');
+  const boundList = await projectsFailure();
+  const boundReads = (await ticketReads()).slice(boundReadsFrom);
+  return { stale, failure, reads, renamed, deliberate, final, boundList, boundReads };
+}
+
+function expectStaleFreshReference(r: Awaited<ReturnType<typeof staleFreshReference>>) {
+  expect(r.stale.saved).toMatchObject({ ok: false, reason: 'invalid-edit', message: expect.stringMatching(new RegExp(`${FRESH_REF}[\\s\\S]*http://other\\.e2e\\.local[\\s\\S]*Reopen`)) });
+  // Stored document and revision unchanged.
+  expect(r.stale.after).toEqual(r.stale.before);
+  expect(r.stale.before).toMatchObject({ status: 'ok', document: { backend: { serverUrl: 'http://other.e2e.local', credentialRef: null } } });
+  // No credential was resolved or transmitted: no reference to resolve, and no tracker read at all.
+  expect(r.failure).toMatchObject({ cause: 'credential' });
+  expect(r.reads.filter((x) => x.token === 'replacement')).toEqual([]);
+  // An unrelated stale rename merges onto the move.
+  expect(r.renamed).toMatchObject({ ok: true });
+  // A deliberate choice for the current tracker is allowed.
+  expect(r.deliberate).toMatchObject({ ok: true });
+  expect(r.final).toMatchObject({ ok: true, entry: { document: { name: 'Renamed while stale', backend: { serverUrl: 'http://other.e2e.local', credentialRef: FRESH_REF } } } });
+  expect(r.boundList).toBe('listed');
+  expect(r.boundReads).toContainEqual({ tracker: 'youtrack', key: 'projects:list', token: 'replacement' });
+}
+
+test.describe('A1 final: a stale editor\'s reference never reaches another tracker, even one bound to nothing yet', () => {
+  test.afterEach(async () => { await app.close(); });
+
+  test('per-workspace: refused after a move made elsewhere; nothing resolved or sent; rename and deliberate binding still work', async () => {
+    await start({ VERMILIAN_E2E_SECURE_STORAGE: '1' });
+    expect((await page.evaluate((doc) => window.vermilian.createWorkspaceArticle(doc), FRESH_TARGET)).ok).toBe(true);
+    expectStaleFreshReference(await staleFreshReference(() => writeElsewhere('ws-e2epa5', (d) => ({ ...d, backend: { kind: 'youtrack', serverUrl: 'http://other.e2e.local', credentialRef: null } }))));
+  });
+
+  test('machine-local: refused after a concurrent move; revision unchanged; nothing resolved or sent; no configuration article', async () => {
+    userDataDir = freshUserDataDir();
+    app = await launchAppWithUserDataDir(userDataDir, {
+      VERMILIAN_E2E_WORKSPACE_STORAGE: 'machine-local',
+      VERMILIAN_E2E_SECURE_STORAGE: '1',
+      VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES: JSON.stringify([...SEEDS, FRESH_TARGET].map((document) => ({ document }))),
+    });
+    page = await app.firstWindow();
+    await page.waitForSelector('[data-testid="topbar-settings-btn"]', { timeout: 15_000 });
+    const r = await staleFreshReference(async () => {
+      const moved = await page.evaluate(async () => {
+        const read = await window.vermilian.readWorkspaceArticle('ws-e2epa5');
+        if (!read.ok || read.entry.status !== 'ok') throw new Error('unreadable');
+        const b = read.entry.document;
+        return window.vermilian.updateWorkspaceArticle(b, { ...b, backend: { kind: 'youtrack', serverUrl: 'http://other.e2e.local', credentialRef: null } });
+      });
+      expect(moved.ok, JSON.stringify(moved)).toBe(true);
+    });
+    expectStaleFreshReference(r);
+    expect(r.stale.before).toMatchObject({ updated: 2 });
+    expect(await page.evaluate(() => window.vermilian.debugGetConfigArticleReads!())).toEqual([]);
+  });
+});
+
 test.describe('A2: a legacy Settings credential is used only where its tracker is established', () => {
   test.afterEach(async () => { await app.close(); });
 

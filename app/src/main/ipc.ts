@@ -233,7 +233,8 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openRunwayDb, RUNWAY_DB_FILENAME } from './services/runwayDb';
 import { StateStore, timerSafeguardParticipant } from './services/stateStore';
-import { applicationWriteGate, setWriteGateLockSource, WorkspaceWriteRefusedError } from './services/applicationWriteGate';
+import { applicationWriteGate, setWriteGateLockSource, WorkspaceWriteRefusedError, type WriteScope } from './services/applicationWriteGate';
+import { withFreshBindingCheck } from './services/localBindingWrite';
 import { OperationJournal } from './services/operationJournal';
 import { PUBLICATION_STEPS, type PublicationStep } from './services/stateBackup';
 import { defaultSnapshotFileName, exportRunwaySnapshot, runwayRowCounts } from './services/runwaySnapshot';
@@ -1914,8 +1915,7 @@ export function registerIpc(): void {
     const store = stateStore;
     if (!store) return { ok: false, reason: 'write-failed', message: NO_LOCAL_STORE };
     try {
-      const check = await localBindingCheck();
-      const revision = await applicationWriteGate.run(() => new WorkspaceStore(store).create(doc, { check }), { workspaces: [doc.workspaceId] });
+      const revision = await localBindingChecked({ workspaces: [doc.workspaceId] }, (check) => new WorkspaceStore(store).create(doc, { check }));
       return { ok: true, document: doc, articleId: '', updated: revision, created: true, unchanged: false };
     } catch (e) {
       if (e instanceof WorkspaceCheckRefusedError) return bindingRefused(e.message);
@@ -1929,25 +1929,36 @@ export function registerIpc(): void {
   }
 
   /**
-   * The tracker credential binding check for a machine-local write (VERM-233
-   * review, A1), run by the state database inside the write's own transaction
-   * against every workspace stored at that moment and the merged document.
-   * The legacy identities come from this computer's settings, never from a
-   * configuration article, so they are known before the transaction starts.
+   * A machine-local write in the application write gate with its tracker
+   * credential binding check (VERM-233 review, A1), run by the state database
+   * inside the write's own transaction against every workspace stored at that
+   * moment, the merged document and the editor's own. The legacy identities
+   * come from this computer's settings, never from a configuration article,
+   * and are read inside the gate turn: every Settings save takes its turn in
+   * the same gate, so none can land between that read and the transaction
+   * (final A1 correction, Settings identity freshness).
    */
-  async function localBindingCheck(): Promise<WorkspaceWriteCheck> {
+  function localBindingChecked<T>(scope: WriteScope, write: (check: WorkspaceWriteCheck) => T | Promise<T>): Promise<T> {
     // Under machine-local storage the Jira identity is never read (unknown), so
     // asking for jira-1's identities reads nothing but this computer's settings.
-    const legacy = await legacyTrackerIdentities(MIGRATED_JIRA_CREDENTIAL_REF, await readConfig());
-    return (edit, all) => trackerBindingWriteRefusal(edit, all, legacy);
+    return withFreshBindingCheck(applicationWriteGate, scope, async () => legacyTrackerIdentities(MIGRATED_JIRA_CREDENTIAL_REF, await readConfig()), write);
   }
 
   /**
    * The same check for a per-workspace write (VERM-233 review, A1), run inside
    * the serialized write queue on the merged document just before the article
    * is written, against the workspaces as the articles hold them then.
+   *
+   * That serialization is application-local: it orders this application's own
+   * article writes, and is not a distributed transaction. Another computer
+   * (or another copy of Vermilian) writing the same articles is not ordered by
+   * it; such a write is caught only by the merge's last look before the
+   * unconditional write (workspaceArticles.ts), and a write landing after that
+   * look is not. Credentials are still checked again before every connection
+   * (trackerBindingRefusal), so a binding written elsewhere is never used
+   * against another tracker.
    */
-  async function articleBindingRefusal(edit: { stored: WorkspaceDocument | null; merged: WorkspaceDocument }): Promise<string | null> {
+  async function articleBindingRefusal(edit: { stored: WorkspaceDocument | null; merged: WorkspaceDocument; edited: WorkspaceDocument }): Promise<string | null> {
     // A write that leaves the reference and the tracker as stored reads nothing more.
     if (!trackerBindingChanged(edit.stored, edit.merged)) return null;
     const listed = await workspaceListing();
@@ -2615,8 +2626,7 @@ export function registerIpc(): void {
       // Every local workspace write checks its tracker credential binding in
       // its own transaction (VERM-233 review, A1); a write that leaves the
       // reference and the tracker as they are passes untouched.
-      const check = await localBindingCheck();
-      return await applicationWriteGate.run(() => new WorkspaceStore(store).editWorkspaces(ids, plan, check), { workspaces: ids });
+      return await localBindingChecked({ workspaces: ids }, (check) => new WorkspaceStore(store).editWorkspaces(ids, plan, check));
     } catch (e) {
       if (e instanceof WorkspaceWriteRefusedError) return { ok: false, code: 'refused', error: e.message };
       return { ok: false, code: 'unavailable', error: `The workspace could not be saved: ${(e as Error).message ?? 'unknown error'}` };

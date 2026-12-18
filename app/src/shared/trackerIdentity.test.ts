@@ -177,33 +177,70 @@ describe('trackerBindingWriteRefusal: the write-boundary check (VERM-233 review,
   const legacy = { youtrack: 'https://youtrack.a.example', jira: null };
   const A = 'https://youtrack.a.example';
   const B = 'https://youtrack.b.example';
+  // An edit with no concurrent change: the editor's document is the merged one.
+  const boundAsEdited = (stored: WorkspaceDocument, merged: WorkspaceDocument) => ({ stored, merged, edited: merged });
 
   it('the second of two competing bindings of one reference to different trackers is refused against the stored first', () => {
     const x = yt('wx', A, null);
     const y = yt('wy', B, null);
     // First write: nothing binds "youtrack-new" yet.
-    expect(trackerBindingWriteRefusal({ stored: x, merged: { ...x, backend: { ...x.backend, credentialRef: 'youtrack-new' } } }, [x, y], legacy)).toBeNull();
+    expect(trackerBindingWriteRefusal(boundAsEdited(x, { ...x, backend: { ...x.backend, credentialRef: 'youtrack-new' } }), [x, y], legacy)).toBeNull();
     const afterFirst = [{ ...x, backend: { ...x.backend, credentialRef: 'youtrack-new' } }, y];
-    expect(trackerBindingWriteRefusal({ stored: y, merged: { ...y, backend: { ...y.backend, credentialRef: 'youtrack-new' } } }, afterFirst, legacy)).toMatch(/youtrack-new/);
+    expect(trackerBindingWriteRefusal(boundAsEdited(y, { ...y, backend: { ...y.backend, credentialRef: 'youtrack-new' } }), afterFirst, legacy)).toMatch(/youtrack-new/);
   });
 
   it('two bindings of one reference to the same tracker are both allowed', () => {
     const x = yt('wx', A, null);
     const y = yt('wy', `${A}/`, null);
     const afterFirst = [{ ...x, backend: { ...x.backend, credentialRef: 'youtrack-new' } }, y];
-    expect(trackerBindingWriteRefusal({ stored: y, merged: { ...y, backend: { ...y.backend, credentialRef: 'youtrack-new' } } }, afterFirst, legacy)).toBeNull();
+    expect(trackerBindingWriteRefusal(boundAsEdited(y, { ...y, backend: { ...y.backend, credentialRef: 'youtrack-new' } }), afterFirst, legacy)).toBeNull();
   });
 
   it('a stale edit is checked as merged: the tracker it was made against has since changed', () => {
     // Stored now: wx moved to B. The stale edit adds "youtrack-a", bound to A by wz.
     const stored = yt('wx', B, null);
     const merged = yt('wx', B, 'youtrack-a');
-    expect(trackerBindingWriteRefusal({ stored, merged }, [stored, yt('wz', A, 'youtrack-a')], legacy)).toMatch(/not YouTrack https:\/\/youtrack\.b\.example/);
+    // As merged, against the other workspaces (the editor saw B, so only the binding rule decides).
+    expect(trackerBindingWriteRefusal({ stored, merged, edited: merged }, [stored, yt('wz', A, 'youtrack-a')], legacy)).toMatch(/not YouTrack https:\/\/youtrack\.b\.example/);
   });
 
   it('a write that leaves the reference and tracker as stored is never held up', () => {
     const stored = yt('wx', B, 'youtrack-a');
-    expect(trackerBindingWriteRefusal({ stored, merged: { ...stored, name: 'Renamed' } }, [stored, yt('wz', A, 'youtrack-a')], legacy)).toBeNull();
+    expect(trackerBindingWriteRefusal({ stored, merged: { ...stored, name: 'Renamed' }, edited: { ...yt('wx', A, 'youtrack-a'), name: 'Renamed' } }, [stored, yt('wz', A, 'youtrack-a')], legacy)).toBeNull();
+  });
+
+  // Final A1 correction: the binding the editor chose is the one written, or nothing is.
+  it('a stale editor binding a reference bound to nothing, after a concurrent move, is refused: the editor chose it for A', () => {
+    const stored = yt('wx', B, null);
+    const edited = yt('wx', A, 'youtrack-fresh');
+    const merged = yt('wx', B, 'youtrack-fresh');
+    const r = trackerBindingWriteRefusal({ stored, merged, edited }, [stored], legacy);
+    expect(r).toMatch(/youtrack-fresh/);
+    expect(r).toMatch(/https:\/\/youtrack\.b\.example/);
+    expect(r).toMatch(/[Rr]eopen/);
+    expect(r).toMatch(/Nothing was saved/);
+  });
+
+  it('a stale editor that moves the tracker under a reference chosen meanwhile is refused too', () => {
+    // Meanwhile another edit bound "youtrack-fresh" for A; this editor, unaware, moves to B.
+    const stored = yt('wx', A, 'youtrack-fresh');
+    const edited = yt('wx', B, null);
+    const merged = yt('wx', B, 'youtrack-fresh');
+    expect(trackerBindingWriteRefusal({ stored, merged, edited }, [stored], legacy)).toMatch(/youtrack-fresh/);
+  });
+
+  it('a deliberate change of tracker and reference together is allowed, and so is clearing the reference', () => {
+    const stored = yt('wx', A, null);
+    const moved = yt('wx', B, 'youtrack-fresh');
+    expect(trackerBindingWriteRefusal({ stored, merged: moved, edited: moved }, [stored], legacy)).toBeNull();
+    // Clearing a reference binds nothing, whatever moved meanwhile.
+    expect(trackerBindingWriteRefusal({ stored: yt('wx', B, 'youtrack-fresh'), merged: yt('wx', B, null), edited: yt('wx', A, null) }, [], legacy)).toBeNull();
+  });
+
+  it('an unrelated rename merged onto a concurrent move and binding passes', () => {
+    const stored = yt('wx', B, 'youtrack-fresh');
+    const merged = { ...stored, name: 'Renamed' };
+    expect(trackerBindingWriteRefusal({ stored, merged, edited: { ...yt('wx', A, null), name: 'Renamed' } }, [stored], legacy)).toBeNull();
   });
 });
 

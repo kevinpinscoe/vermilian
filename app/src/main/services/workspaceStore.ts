@@ -250,11 +250,12 @@ export interface CreateWorkspaceOptions {
  * A check run inside a workspace write's own transaction, after the lock check
  * and the merge, against what is stored at that moment (VERM-233 review): the
  * workspace as stored (null for a create), the document about to be written,
- * and every valid workspace on this computer as the transaction sees it. A
+ * the editor's own document (what it intended, before the merge), and every
+ * valid workspace on this computer as the transaction sees it. A
  * message refuses the write, and nothing is written.
  */
 export type WorkspaceWriteCheck = (
-  edit: { stored: WorkspaceDocument | null; merged: WorkspaceDocument },
+  edit: { stored: WorkspaceDocument | null; merged: WorkspaceDocument; edited: WorkspaceDocument },
   all: readonly WorkspaceDocument[],
 ) => string | null;
 
@@ -556,7 +557,7 @@ export class WorkspaceStore {
 
   create(doc: WorkspaceDocument, opts: CreateWorkspaceOptions = {}): Promise<number> {
     return this.lockedWrite('Creating a workspace', [doc.workspaceId], opts.originOperationId, (db, at) => {
-      const refused = opts.check?.({ stored: null, merged: doc }, validDocumentsIn(db)) ?? null;
+      const refused = opts.check?.({ stored: null, merged: doc, edited: doc }, validDocumentsIn(db)) ?? null;
       if (refused !== null) throw new WorkspaceCheckRefusedError(refused);
       return createWorkspaceIn(db, doc, at, opts);
     });
@@ -638,7 +639,7 @@ export class WorkspaceStore {
           if (check) {
             // Every workspace as this transaction sees it, this edit's earlier writes included.
             const all = validDocumentsIn(db);
-            const refused = check({ stored: current.document, merged: merged.document }, all);
+            const refused = check({ stored: current.document, merged: merged.document, edited: e.edited }, all);
             if (refused !== null) throw new LocalEditFailure({ ok: false, code: 'check', error: refused });
           }
           unchanged = false;

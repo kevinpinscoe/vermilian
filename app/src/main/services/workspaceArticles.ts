@@ -233,9 +233,10 @@ function refusal(entry: WorkspaceArticleEntry): SaveWorkspaceArticleResult {
 /**
  * A check run on the merged document just before it is written (VERM-233
  * review): `stored` is the workspace as the article holds it now (null for a
- * create). A message refuses the write, and nothing is written.
+ * create), `edited` the editor's own document, before the merge. A message
+ * refuses the write, and nothing is written.
  */
-export type ArticleWriteCheck = (edit: { stored: WorkspaceDocument | null; merged: WorkspaceDocument }) => Promise<string | null>;
+export type ArticleWriteCheck = (edit: { stored: WorkspaceDocument | null; merged: WorkspaceDocument; edited: WorkspaceDocument }) => Promise<string | null>;
 
 function checkRefused(message: string): SaveWorkspaceArticleResult {
   return { ok: false, reason: 'invalid-edit', errors: [{ path: 'backend.credentialRef', code: 'invalid', message }], message };
@@ -283,7 +284,7 @@ export async function updateWorkspaceArticle(
 
     // 2a. The caller's check, on the merged document and what is stored now.
     if (check) {
-      const refused = await check({ stored: remote, merged: merged.document });
+      const refused = await check({ stored: remote, merged: merged.document, edited });
       if (refused !== null) return checkRefused(refused);
     }
 
@@ -342,7 +343,7 @@ export async function createWorkspaceArticle(
     return updateWorkspaceArticle(client, null, doc, check);
   }
   if (check) {
-    const refused = await check({ stored: null, merged: doc });
+    const refused = await check({ stored: null, merged: doc, edited: doc });
     if (refused !== null) return checkRefused(refused);
   }
 

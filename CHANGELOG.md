@@ -291,7 +291,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against the merged document and the workspaces as stored at that moment. Two edits made at the
   same time can no longer each bind one unused reference to a different tracker, and an edit made
   before the workspace moved to another server cannot bind a reference through the merge. Edits
-  binding one reference on one tracker still both save.
+  binding one reference on one tracker still both save. A reference is saved only for the tracker
+  the editor chose it for: if the workspace's tracker or reference was changed elsewhere while it
+  was being edited, the save is refused, even for a reference no workspace uses yet, and the
+  editor is reopened to choose again. An unrelated change made meanwhile, such as a rename, still
+  merges. Under machine-local storage the Settings YouTrack server used for this check is read
+  when the write takes its turn, so a Settings change made just before is always respected. Under
+  per-workspace storage, writes are ordered within this application only; this is not a
+  transaction shared with other computers, and every connection checks the binding again.
 
   The Settings credentials are used only where their tracker is known. `youtrack-1` belongs to the
   Settings YouTrack server; when that server is not known, the reference is reported as

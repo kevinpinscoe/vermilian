@@ -302,11 +302,24 @@ export function checkTrackerCredentialBinding(doc: Pick<WorkspaceDocument, 'work
  * write. Only a write that changes the reference or the tracker is checked.
  */
 export function trackerBindingWriteRefusal(
-  edit: { stored: Pick<WorkspaceDocument, 'backend'> | null; merged: WorkspaceDocument },
+  edit: { stored: Pick<WorkspaceDocument, 'backend'> | null; merged: WorkspaceDocument; edited: Pick<WorkspaceDocument, 'backend'> & Partial<WorkspaceDocument> },
   workspaces: readonly WorkspaceDocument[],
   legacy: LegacyTrackerIdentities,
 ): string | null {
   if (!trackerBindingChanged(edit.stored, edit.merged)) return null;
+  // The binding written is the one the editor chose (VERM-233 review, final A1
+  // correction): a reference chosen for one tracker never reaches another
+  // through a merge with a concurrent edit, even one bound to nothing yet.
+  // Clearing a reference binds nothing, so it is never held up.
+  const ref = edit.merged.backend.credentialRef;
+  if (ref !== null && trackerBindingChanged(edit.edited, edit.merged)) {
+    const now = trackerIdentityOf(edit.merged.backend);
+    return (
+      `Workspace ${edit.merged.workspaceId} was changed elsewhere while it was being edited, so the credential reference "${ref}" ` +
+      `would be saved for ${now ? describeTracker(now) : 'another tracker'} rather than for the tracker it was chosen for. ` +
+      'Reopen the workspace editor and choose the reference for its current tracker. Nothing was saved.'
+    );
+  }
   const r = checkTrackerCredentialBinding(edit.merged, { workspaces, legacy, previous: edit.stored?.backend ?? null });
   return r.ok ? null : r.message;
 }
