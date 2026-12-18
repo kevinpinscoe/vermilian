@@ -8,11 +8,58 @@ import styles from './AddProjectsModal.module.css';
 import modalLayout from '../../components/ModalLayout.module.css';
 import { PROJECTS_QUERY_KEY } from './api';
 
+/** Whether the project list is known: read, being read, or failing (VERM-233). */
+export type ProjectListState = 'ready' | 'loading' | 'unavailable';
+
+/**
+ * Why membership cannot be saved now, or null when it can (VERM-233 review).
+ * Membership is computed from the project list, so it is saved only from a
+ * list that was read: while the list fails or is being read again, a save
+ * would drop staged projects or write a layout built from an unknown list.
+ */
+export function membershipSaveRefusal(listState: ProjectListState, unavailable: string | null): string | null {
+  if (listState === 'ready') return null;
+  if (listState === 'unavailable') {
+    return `Membership cannot be saved while the project list cannot be read${unavailable ? `: ${unavailable}` : '.'} Your ticks are kept; try again once the list is back, or cancel.`;
+  }
+  return 'Membership cannot be saved while the project list is being read. Your ticks are kept; try again in a moment.';
+}
+
+/** The parts of a React Query state the project list's readiness depends on. */
+export interface ProjectListQueryState {
+  status: 'pending' | 'error' | 'success';
+  fetchStatus: 'fetching' | 'paused' | 'idle';
+}
+
+/**
+ * Whether the project list is known (VERM-233 review). Only a settled,
+ * successful read is: a cached success being read again is not, because the
+ * new answer may differ or fail. `failed` says whether an error is a failure
+ * worth naming (a superseded read is not, and is read again).
+ */
+export function projectListStateOf(q: ProjectListQueryState | undefined, failed: boolean): ProjectListState {
+  if (!q || q.fetchStatus !== 'idle') return 'loading';
+  if (q.status === 'error') return failed ? 'unavailable' : 'loading';
+  return q.status === 'success' ? 'ready' : 'loading';
+}
+
+/** The less known of two readings of the list: unavailable, then loading, then ready. */
+export function leastKnown(a: ProjectListState, b: ProjectListState): ProjectListState {
+  if (a === 'unavailable' || b === 'unavailable') return 'unavailable';
+  return a === 'loading' || b === 'loading' ? 'loading' : 'ready';
+}
+
 interface AddProjectsModalProps {
   config: VermilianConfig;
   workspaceId: string;
   workspaceName: string;
   allProjects: YouTrackProject[];
+  /** Why the project list could not be read, if it could not (VERM-233). */
+  unavailable?: string | null;
+  /** Whether the list is known; a save is refused unless it is 'ready' (VERM-233 review). */
+  listState?: ProjectListState;
+  /** Reads the project list again. */
+  onRetryList?: () => void;
   onClose: () => void;
   /** Saves the layout; rejects when the save failed (VERM-123). */
   onSave: (config: VermilianConfig, base: VermilianConfig) => Promise<void>;
@@ -44,7 +91,8 @@ interface AddProjectsModalProps {
  * its new name without a Force resync.
  */
 export function AddProjectsModal({
-  config, workspaceId, workspaceName, allProjects, onClose, onSave, shared = false, sharedAvailable = false,
+  config, workspaceId, workspaceName, allProjects, unavailable = null, listState = unavailable ? 'unavailable' : 'ready', onRetryList,
+  onClose, onSave, shared = false, sharedAvailable = false,
 }: AddProjectsModalProps) {
   // Where each project lives right now, so a row can show "in <workspace>".
   // Other workspaces only, on this workspace's own tracker.
@@ -102,6 +150,20 @@ export function AddProjectsModal({
   // and every tick in it, open to try again (VERM-123: Save and quit once lost
   // the selections when the save failed after the dialog had already closed).
   async function handleSave(): Promise<boolean> {
+    // Refused here, in the save itself — so Save and quit is refused too — and
+    // not only by the button: a layout built from a list that is failing or
+    // being read again would drop staged projects (VERM-233 review). Nothing is
+    // written; the dialog and every tick stay.
+    // Read again here, from the query itself, not only from the last render:
+    // a read that started since (the dialog's own refetch, a window focus, a
+    // retry) makes the list unknown until it settles.
+    const live = queryClient.getQueryState(PROJECTS_QUERY_KEY);
+    const now = leastKnown(listState, projectListStateOf(live, true));
+    const refusal = membershipSaveRefusal(now, unavailable);
+    if (refusal) {
+      setSaveError(refusal);
+      return false;
+    }
     // Only the ticks the user changed, applied to the layout as it is now. Keeps
     // the order projects appear in the rail rather than click order.
     const here = new Set(config.workspaces.find((w) => w.id === workspaceId)?.folders.flatMap((f) => f.projectIds) ?? []);
@@ -140,7 +202,23 @@ export function AddProjectsModal({
               : 'Projects belong to one workspace at a time. Unchecking a project leaves it unassigned rather than deleting it.'}
           </div>
 
-          {allProjects.length === 0 ? (
+          {unavailable && (
+            // Not "no projects": the list could not be read (VERM-233). Ticks
+            // already staged stay, and are shown below while the last list read
+            // is still held; nothing is saved until the list is back.
+            <div className={styles.moveNotice} role="alert" data-testid="add-projects-unavailable">
+              The YouTrack project list cannot be read: {unavailable}
+              {addProjectsDirty && <div data-testid="add-projects-staged-kept">Your unsaved ticks are kept, but cannot be saved until the list can be read.</div>}
+              {onRetryList && (
+                <div>
+                  <Button size="xs" kind="tertiary" onClick={onRetryList} data-testid="add-projects-retry">Try again</Button>
+                </div>
+              )}
+            </div>
+          )}
+          {listState !== 'ready' && allProjects.length === 0 ? (
+            listState === 'loading' && <div className={styles.empty} data-testid="add-projects-loading">Reading the project list…</div>
+          ) : allProjects.length === 0 ? (
             <div className={styles.empty}>No YouTrack projects available.</div>
           ) : (
             <>
@@ -176,6 +254,7 @@ export function AddProjectsModal({
                           type="checkbox"
                           className={styles.checkbox}
                           checked={selected.has(p.id)}
+                          disabled={listState !== 'ready'}
                           onChange={() => toggle(p.id)}
                           aria-label={`${p.name} (${p.shortName})`}
                         />

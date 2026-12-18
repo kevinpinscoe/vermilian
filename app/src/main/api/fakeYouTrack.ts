@@ -3,7 +3,7 @@
 // state is process-local, so each app launch (each test) starts from the same
 // deterministic fixtures and mutations never leave the process.
 
-import { delayTicketRead, hasTicketFault, injectTicketFault, checkSyntheticToken } from './fakeTicketFaults';
+import { answersEmpty, delayTicketRead, hasTicketFault, injectTicketFault, checkSyntheticToken, recordSyntheticTokenRead } from './fakeTicketFaults';
 import { mapYouTrackLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import { refFromE2eFakeYouTrackToken } from '../../shared/e2eFakeCredentials';
 import type { ArticleFetch } from '../services/masterPlan';
@@ -29,6 +29,7 @@ export { STANDUP_PAGE_SIZE } from './youtrack';
 import { WORKSPACE_ARTICLE_PREFIX, workspaceArticleTitle } from '../../shared/workspaceArticle';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { STORAGE_MARKER_TITLE, serialiseStorageMarker } from '../../shared/storageActivation';
+import { emptyJiraArticle, serialiseJiraArticle } from '../../shared/jiraProfile';
 
 // ─── Fixtures ──────────────────────────────────────────────────────────────────
 // Project 0 ("Test Project") is the one e2e navigates into first; it deliberately
@@ -254,6 +255,13 @@ export async function getProjects(_url: string, _token: string): Promise<YouTrac
   if (process.env.VERMILIAN_E2E_YT_401 === '1') {
     throw { status: 401, message: 'Unauthorized' };
   }
+  // VERM-233: which kind of synthetic token listed the projects (a label, never
+  // the token), and the fault map's "projects:list" entry — an HTTP status, no
+  // answer, or "empty" for a YouTrack that genuinely has no projects.
+  recordSyntheticTokenRead('youtrack', 'projects:list', _token);
+  await delayTicketRead('projects:list');
+  injectTicketFault('projects:list');
+  if (answersEmpty('projects:list')) return [];
   return PROJECTS.map((p) => ({ ...p }));
 }
 
@@ -977,7 +985,8 @@ export function setStandupDelayForTests(ms: number, project?: string): void {
 // Every read of a configuration article — _vermilian-config, the workspace
 // articles, the storage marker, the Jira overlay, a lookup, the migration
 // sources — is recorded, so e2e can prove a machine-local computer reads none.
-// Master-plan text is tracker data and is not counted.
+// Writes (create, update, delete) are recorded too, as `write:…` (VERM-233
+// review), so the same log proves it writes none. Master-plan text is tracker data and is not counted.
 const configArticleReads: string[] = [];
 export function configArticleReadsForTests(): string[] {
   return [...configArticleReads];
@@ -988,6 +997,7 @@ export function configArticleReadsForTests(): string[] {
 export async function createVermilianArticle(
   _url: string, _token: string, content: string,
 ): Promise<VermilianArticle | null> {
+  configArticleReads.push('write:_vermilian-config');
   article = { id: 'e2e-article', content, updated: nextUpdated() };
   return { id: article.id, content: article.content, updated: article.updated };
 }
@@ -995,6 +1005,7 @@ export async function createVermilianArticle(
 export async function updateVermilianArticle(
   _url: string, _token: string, articleId: string, content: string,
 ): Promise<{ updated: number } | null> {
+  configArticleReads.push('write:article');
   if (wsArticles.has(articleId)) return writeWsArticle(articleId, content);
   if (articleId === 'e2e-jira-article') {
     if (!jiraArticle) return null;
@@ -1134,6 +1145,7 @@ export async function listWorkspaceArticles(_url: string, _token: string): Promi
 export async function createWorkspaceArticle(
   _url: string, _token: string, workspaceId: string, content: string,
 ): Promise<(VermilianArticle & { summary: string }) | null> {
+  configArticleReads.push('write:workspace-article');
   return { ...addWsArticle(workspaceArticleTitle(workspaceId), content) };
 }
 
@@ -1151,6 +1163,7 @@ export async function lookupVermilianArticle(_url: string, _token: string, artic
 }
 
 export async function deleteVermilianArticle(_url: string, _token: string, articleId: string): Promise<boolean> {
+  configArticleReads.push('write:delete-article');
   const deleted = wsArticles.delete(articleId);
   persistWsArticles();
   return deleted;
@@ -1200,10 +1213,20 @@ export async function createStorageMarkerArticle(
 // VERMILIAN_E2E_JIRA_ARTICLE_CONTENT seeds it; updates go through
 // updateVermilianArticle like the real client, so they share one id space.
 
+// Under per-workspace storage the fake world also has a Settings Jira profile
+// for https://example.atlassian.net, the site the fixtures' jira-1 workspaces
+// use: that profile is jira-1's authoritative identity there (VERM-233 review,
+// A2), as for a migrated workspace. VERMILIAN_E2E_NO_JIRA_PROFILE=1 leaves it
+// out, so jira-1's identity is unknown.
+function initialJiraArticleContent(): string | null {
+  if (process.env.VERMILIAN_E2E_JIRA_ARTICLE_CONTENT) return process.env.VERMILIAN_E2E_JIRA_ARTICLE_CONTENT;
+  if (process.env.VERMILIAN_E2E_WORKSPACE_STORAGE !== 'per-workspace' || process.env.VERMILIAN_E2E_NO_JIRA_PROFILE === '1') return null;
+  return serialiseJiraArticle({ ...emptyJiraArticle(), profile: { siteUrl: 'https://example.atlassian.net', email: 'user@example.com', cloudId: '' } });
+}
+
+const initialJiraArticle = initialJiraArticleContent();
 let jiraArticle: { id: string; content: string; updated: number } | null =
-  process.env.VERMILIAN_E2E_JIRA_ARTICLE_CONTENT
-    ? { id: 'e2e-jira-article', content: process.env.VERMILIAN_E2E_JIRA_ARTICLE_CONTENT, updated: Date.now() }
-    : null;
+  initialJiraArticle ? { id: 'e2e-jira-article', content: initialJiraArticle, updated: Date.now() } : null;
 
 export async function findJiraArticle(_url: string, _token: string): Promise<VermilianArticle | null> {
   configArticleReads.push('jira-overlay');

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { standupAvailability } from '../shared/standup';
 import { useWorkspaceAi } from './features/workspace-nav/useWorkspaceAi';
-import { Text, Button, Tooltip, IconButton, AttentionBox } from '@vibe/core';
+import { Text, Button, Tooltip, IconButton } from '@vibe/core';
 import { Sun, Settings, CheckList } from '@vibe/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { WorkspaceNav } from './features/workspace-nav/WorkspaceNav';
@@ -30,6 +30,7 @@ import {
   useProjects,
   useWorkspaceConfig,
   useActiveWorkspace,
+  projectsUnavailable,
   ACTIVE_WORKSPACE_QUERY_KEY,
   WORKSPACE_CONFIG_QUERY_KEY,
 } from './features/workspace-nav/api';
@@ -43,7 +44,7 @@ import { runwayHasTickets } from './features/runway/allTasks';
 import { JiraIssueDetailPanel } from './features/jira-board/JiraIssueDetailPanel';
 import { jiraProjectKeyOf } from '../shared/jiraBoardIssue';
 import type { ActiveBackendContext } from '../shared/activeWorkspace';
-import { connectionErrorMessage } from './features/settings/errors';
+import { ProjectsFailureNotice } from './features/tracker-credential/ProjectsFailureNotice';
 import type { StandupWindow } from '../shared/config';
 import type { BoardIssue } from '../shared/workspace';
 import styles from './AppShell.module.css';
@@ -179,6 +180,11 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   const projects = useProjects();
   const workspaceConfig = useWorkspaceConfig();
   const activeContext = useActiveWorkspace();
+  const legacyStorage = activeContext.data?.storage === 'legacy';
+  const youtrackCredentialRef = activeContext.data?.backend?.kind === 'youtrack' ? activeContext.data.backend.credentialRef : null;
+  const projectsFailure = projects.isError
+    ? projectsUnavailable(projects.error, { legacy: legacyStorage, credentialRef: youtrackCredentialRef })
+    : null;
   // The same condition that routes the main area to the Jira board/desk.
   const isJiraWorkspace =
     activeContext.data?.backend?.kind === 'jira' && activeContext.data.storage !== 'legacy';
@@ -628,21 +634,18 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
           every board below is empty for a reason the user cannot otherwise see.
           Says which failure it is (revoked token vs unreachable host) and
           offers the fix directly, rather than leaving a blank screen. */}
-      {projects.isError && (
-        <div className={styles.connectionBanner} data-testid="connection-error-banner">
-          <AttentionBox
-            type="negative"
-            title="Cannot load projects from YouTrack"
-            text={connectionErrorMessage(projects.error)}
+      {projectsFailure && (
+        // Each failure is named, with its own remedy (VERM-233): a missing or
+        // failed reference, a rejected or unpermitted token, no answer, or a
+        // server failure — never an empty workspace. Nothing is read with
+        // another credential.
+        <div className={styles.connectionBanner} data-testid="connection-error-banner" data-cause={projectsFailure.kind}>
+          <ProjectsFailureNotice
+            failure={projectsFailure}
+            workspaceId={legacyStorage ? null : (activeContext.data?.workspaceId ?? null)}
+            onRetry={() => void projects.refetch()}
+            onOpenSettings={onOpenSettings}
           />
-          <div className={styles.connectionBannerActions}>
-            <Button size="small" kind="primary" onClick={onOpenSettings}>
-              Open Settings
-            </Button>
-            <Button size="small" kind="tertiary" onClick={() => void projects.refetch()}>
-              Retry
-            </Button>
-          </div>
         </div>
       )}
 

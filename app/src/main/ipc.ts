@@ -1,7 +1,7 @@
 import { ipcMain, dialog, shell, app, BrowserWindow } from 'electron';
 import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
-import { classifyTicketReadError, trackerIpcError } from '../shared/ticketAvailability';
+import { classifyTicketReadError, classifyTrackerListError, trackerIpcError, TrackerReadError, type CredentialFailureDetail } from '../shared/ticketAvailability';
 import { createJiraProviderCache } from './services/jiraProviderCache';
 import { createTrackerContext, credentialMaterial, SUPERSEDED } from './services/trackerContext';
 import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
@@ -9,7 +9,7 @@ import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitS
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { randomUUID } from 'node:crypto';
-import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection } from './services/workspaceYouTrack';
+import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type WorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
 import {
   activateWorkspaceStorage,
   authorizeConfigWrite,
@@ -35,7 +35,7 @@ import {
 } from '../shared/storageActivation';
 import { listLocalWorkspaces, readLocalWorkspace } from './services/machineLocalWorkspaces';
 import { inImmediateTransaction } from './services/sqliteStore';
-import { WorkspaceStore, getWorkspaceIn, insertWorkspaceDocumentIn, type LocalEditResult, type LocalWorkspaceEdit, type WorkspaceRead, type WorkspaceState } from './services/workspaceStore';
+import { WorkspaceStore, WorkspaceCheckRefusedError, getWorkspaceIn, insertWorkspaceDocumentIn, type LocalEditResult, type LocalWorkspaceEdit, type WorkspaceRead, type WorkspaceState, type WorkspaceWriteCheck } from './services/workspaceStore';
 import { planLayoutWrites, planWorkspaceDelete } from '../shared/workspaceLayout';
 import { e2eFakeCredentialAllowed } from '../shared/e2eFakeCredentials';
 import type { ConfigSyncStatus } from '../shared/ipc';
@@ -221,6 +221,8 @@ import type {
   WorkspaceDiscoveryFailure,
 } from '../shared/workspaceArticle';
 import type { WorkspaceDocument } from '../shared/workspaceSchema';
+import { checkTrackerCredentialBinding, trackerBindingChanged, trackerBindingWriteRefusal, type LegacyTrackerIdentities } from '../shared/trackerIdentity';
+import { MIGRATED_JIRA_CREDENTIAL_REF } from '../shared/workspaceMigration';
 import { jira } from './api/jiraClient';
 import { FAKE_JIRA_BAD_TOKEN } from './api/fakeJira';
 import * as fakeJiraForE2E from './api/fakeJira';
@@ -231,7 +233,8 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openRunwayDb, RUNWAY_DB_FILENAME } from './services/runwayDb';
 import { StateStore, timerSafeguardParticipant } from './services/stateStore';
-import { applicationWriteGate, setWriteGateLockSource, WorkspaceWriteRefusedError } from './services/applicationWriteGate';
+import { applicationWriteGate, setWriteGateLockSource, WorkspaceWriteRefusedError, type WriteScope } from './services/applicationWriteGate';
+import { withFreshBindingCheck } from './services/localBindingWrite';
 import { OperationJournal } from './services/operationJournal';
 import { PUBLICATION_STEPS, type PublicationStep } from './services/stateBackup';
 import { defaultSnapshotFileName, exportRunwaySnapshot, runwayRowCounts } from './services/runwaySnapshot';
@@ -418,10 +421,11 @@ export async function loadYtToken(cfg?: AppConfig): Promise<string | null> {
 // resolved with no fallback; a failure leaves the operation unavailable.
 // Configuration articles are never read through this — they always use the
 // Settings connection (loadYtToken).
-type TrackerConnection = { ok: true; url: string; token: string } | { ok: false; error: string };
+type TrackerConnection = WorkspaceYouTrackConnection;
 let activeWorkspaceTrackerConnection: (cfg: AppConfig) => Promise<TrackerConnection> = async () => ({
   ok: false,
   error: 'The active workspace is not available yet.',
+  code: 'no-workspace',
 });
 async function trackerConnection(cfg: AppConfig): Promise<TrackerConnection> {
   if (isDocumentStorage(workspaceStorageMode())) return activeWorkspaceTrackerConnection(cfg);
@@ -429,7 +433,7 @@ async function trackerConnection(cfg: AppConfig): Promise<TrackerConnection> {
   // obsolete resolution never replaces the identity a newer one recorded.
   const ticket = trackerContext.begin('youtrack:legacy');
   const token = await loadYtToken(cfg);
-  const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.' };
+  const yt: TrackerConnection = cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack is not configured.', code: 'credential', credential: LEGACY_MISSING };
   trackerContext.observe('youtrack:legacy', ['legacy', ...connectionMaterial(yt)], ticket);
   return yt;
 }
@@ -450,6 +454,25 @@ function contextOf(args: unknown): unknown {
   return typeof args === 'object' && args !== null ? (args as { context?: unknown }).context : undefined;
 }
 onActiveWorkspaceGeneration(() => trackerContext.current());
+// A YouTrack connection that did not open is a typed failure, never an empty
+// answer (VERM-233): an unresolved credential is not a project with no issues.
+// The message names the reference at most, never a value, command or path.
+// Only a workspace with no YouTrack backend (a Jira workspace) has genuinely
+// no YouTrack data.
+// A missing or failed credential says which (VERM-233 review): missing, or a
+// configured source that failed, with the workspace and reference named.
+function youtrackUnavailable(yt: { error: string; code: YouTrackUnavailableCode; credential?: CredentialFailureDetail }): Error {
+  if (yt.code === 'no-workspace') return trackerIpcError({ message: yt.error });
+  return trackerIpcError(new TrackerReadError({
+    scope: 'connection',
+    cause: 'credential',
+    status: null,
+    message: yt.error,
+    ...(yt.credential ? { credential: yt.credential } : {}),
+  }));
+}
+// The Settings YouTrack token (legacy storage): no workspace, no reference.
+const LEGACY_MISSING: CredentialFailureDetail = { kind: 'missing', credentialRef: null, workspaceId: null };
 function connectionMaterial(yt: TrackerConnection): unknown[] {
   return yt.ok ? [yt.url, credentialMaterial(yt.token)] : ['unavailable', yt.error];
 }
@@ -719,7 +742,7 @@ export function registerIpc(): void {
   activeWorkspaceTrackerConnection = async (cfg) => {
     const workspaceId = (await activeWorkspaceContext()).workspaceId;
     const ticket = trackerContext.begin(`youtrack:${workspaceId}`); // before resolution (VERM-248 final review)
-    const yt = await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E);
+    const yt = await workspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg);
     // Scoped by workspace: a switch is a new generation, not a changed connection.
     trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)], ticket);
     return yt;
@@ -996,6 +1019,8 @@ export function registerIpc(): void {
         const doc = await perWorkspaceDocument((await activeWorkspaceContext()).workspaceId);
         if (doc?.backend.kind !== 'jira') return { ok: false, reason: 'not-configured', message: 'The active workspace is not a Jira workspace.' };
         const { siteUrl, email, cloudId, credentialRef } = doc.backend;
+        const refused = await trackerBindingRefusal(doc, null, cfg);
+        if (refused) return { ok: false, reason: 'not-configured', message: refused };
         const r = await resolveWorkspaceCredential({ workspaceId: doc.workspaceId, credentialRef }, cfg, credentialSourceIO);
         if (r.ok) token = r.value;
         else if (IS_E2E && credentialRef && e2eFakeCredentialAllowed(credentialRef, r.reason)) token = 'e2e-jira-token';
@@ -1030,7 +1055,7 @@ export function registerIpc(): void {
     async connection(workspaceId) {
       const cfg = await readConfig();
       const yt = isDocumentStorage(workspaceStorageMode())
-        ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
+        ? await workspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg)
         : await trackerConnection(cfg);
       if (!yt.ok) return { ok: false, error: yt.error };
       const tracker = youtrackTracker(yt.url, yt.token);
@@ -1075,21 +1100,19 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.getProjects, async () => {
     const cfg = await readConfig();
     const yt = await trackerConnection(cfg);
-    if (!yt.ok) return [];
+    if (!yt.ok) {
+      if (yt.code === 'not-youtrack') return [];
+      throw youtrackUnavailable(yt);
+    }
     try {
       return await youtrackTracker(yt.url, yt.token).getProjects();
     } catch (e) {
-      // youtrack.ts throws a plain { status, message } object. Electron
-      // stringifies a non-Error thrown across IPC, so the renderer would see
-      // "[object Object]" and lose the status entirely — which is why a dead
-      // token produced an empty board with no explanation. Re-throw a real
-      // Error with the status in the message so the renderer can tell an auth
-      // failure from an unreachable host. Parsed by connectionErrorMessage().
-      const err = e as { status?: number; message?: string };
-      throw new Error(
-        `YouTrack request failed (status ${err.status ?? 'none'}): ${err.message ?? 'unknown error'}`,
-        { cause: e },
-      );
+      // youtrack.ts throws a plain { status, message } object, which Electron
+      // would turn into "[object Object]" — once the reason a dead token gave
+      // an empty board with no explanation. Classified as a list read (VERM-233
+      // review): 401, 403, no answer, timeout and 5xx are each typed, so the
+      // renderer names each one and never takes any of them for no projects.
+      throw trackerIpcError(new TrackerReadError(classifyTrackerListError(e)));
     }
   });
 
@@ -1182,10 +1205,10 @@ export function registerIpc(): void {
     return {
       storage: workspaceStorageMode(),
       loadWorkspace: standupWorkspace,
-      connectWorkspace: async (id) => resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(id), cfg, credentialSourceIO, IS_E2E),
+      connectWorkspace: async (id) => workspaceYouTrackConnection(await perWorkspaceDocument(id), cfg),
       legacyConnection: async () => {
         const token = await loadYtToken(cfg);
-        return cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack not configured.' };
+        return cfg.youtrackUrl && token ? { ok: true, url: cfg.youtrackUrl, token } : { ok: false, error: 'YouTrack not configured.', code: 'credential', credential: LEGACY_MISSING };
       },
       tracker: (url, token) => youtrackTracker(url, token),
     };
@@ -1198,6 +1221,60 @@ export function registerIpc(): void {
     if (!listed?.ok) return null;
     const entry = listed.workspaces.find((e) => e.workspaceId === workspaceId);
     return entry?.status === 'ok' ? entry.document : null;
+  }
+
+  /**
+   * Why a workspace's tracker credential reference may not be used for its
+   * tracker on this computer, or null (VERM-233 review, the VERM-248 binding
+   * rules in shared/trackerIdentity.ts). Checked here, in the main process,
+   * before a save and before any connection resolves the credential. The
+   * workspaces come from the storage in use (the state database under
+   * machine-local storage, never configuration articles). When they cannot be
+   * read the binding is unknown, and the reference is not used.
+   */
+  async function trackerBindingRefusal(doc: WorkspaceDocument, previous: WorkspaceDocument['backend'] | null = null, cfg?: AppConfig): Promise<string | null> {
+    if (doc.backend.credentialRef === null) return null;
+    const listed = await workspaceListing();
+    if (!listed?.ok) {
+      return `The workspaces on this computer could not be read, so the credential reference "${doc.backend.credentialRef}" could not be checked and is not used.`;
+    }
+    const workspaces = listed.workspaces.flatMap((e) => (e.status === 'ok' ? [e.document] : []));
+    const legacy = await legacyTrackerIdentities(doc.backend.credentialRef, cfg ?? (await readConfig()));
+    const r = checkTrackerCredentialBinding(doc, { workspaces, legacy, previous });
+    return r.ok ? null : r.message;
+  }
+
+  /**
+   * The trackers the legacy Settings credentials belong to on this computer
+   * (VERM-233 review, A2). youtrack-1: the Settings YouTrack server, from this
+   * computer's settings in every storage mode. jira-1: the Settings Jira site,
+   * which is recorded only in the Jira overlay configuration article — read
+   * under per-workspace storage, never under machine-local storage, where it
+   * is therefore unknown. Unknown never authorizes: the reference is
+   * unresolved. Legacy storage keeps jira-1 as it was (Kevin, A2).
+   */
+  async function legacyTrackerIdentities(ref: string | null, cfg: AppConfig): Promise<LegacyTrackerIdentities> {
+    const youtrack = cfg.youtrackUrl || null;
+    if (ref !== MIGRATED_JIRA_CREDENTIAL_REF) return { youtrack, jira: null };
+    const mode = workspaceStorageMode();
+    if (mode === 'legacy') return { youtrack, jira: null, jiraUnchecked: true };
+    if (mode === 'machine-local') {
+      return { youtrack, jira: null, jiraUnknownBecause: 'Under machine-local storage the Settings Jira site is not recorded on this computer.' };
+    }
+    try {
+      const token = await loadYtToken(cfg);
+      if (!cfg.youtrackUrl || !token) return { youtrack, jira: null, jiraUnknownBecause: 'The Settings YouTrack connection that holds the Jira profile is not available.' };
+      const profile = await jiraProfile.getJiraProfile(cfg.youtrackUrl, token);
+      return profile ? { youtrack, jira: profile.siteUrl } : { youtrack, jira: null, jiraUnknownBecause: 'No Settings Jira profile is recorded.' };
+    } catch {
+      return { youtrack, jira: null, jiraUnknownBecause: 'The Settings Jira profile could not be read.' };
+    }
+  }
+
+  /** A workspace's own YouTrack connection, once its credential binding has been checked. */
+  async function workspaceYouTrackConnection(doc: WorkspaceDocument | null, cfg: AppConfig): Promise<WorkspaceYouTrackConnection> {
+    const refusal = doc && doc.backend.kind === 'youtrack' ? await trackerBindingRefusal(doc, null, cfg) : null;
+    return resolveWorkspaceYouTrackConnection(doc, cfg, credentialSourceIO, IS_E2E, refusal);
   }
 
   async function activeWorkspaceContext(): Promise<ActiveWorkspaceContext> {
@@ -1430,8 +1507,8 @@ export function registerIpc(): void {
       const yt = await trackerConnection(cfg);
       ensure();
       if (!yt.ok) {
-        if (args.context === undefined) return [];
-        throw { reason: 'credential', message: yt.error };
+        if (yt.code === 'not-youtrack' && args.context === undefined) return [];
+        throw youtrackUnavailable(yt);
       }
       return youtrackTracker(yt.url, yt.token).getIssues(args.projectShortName, args.includeResolved);
     }).catch((e: unknown) => {
@@ -1444,7 +1521,10 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.searchIssues, async (_e, args: SearchIssuesArgs) => {
     const cfg = await readConfig();
     const yt = await trackerConnection(cfg);
-    if (!yt.ok) return [];
+    if (!yt.ok) {
+      if (yt.code === 'not-youtrack') return [];
+      throw youtrackUnavailable(yt);
+    }
     return youtrackTracker(yt.url, yt.token).searchIssues(args.projectShortNames, args.query).catch((e: unknown) => {
       throw trackerIpcError(e);
     });
@@ -1476,7 +1556,7 @@ export function registerIpc(): void {
       startGeneration,
       currentGeneration: activeWorkspaceGeneration,
       loadDoc: perWorkspaceDocument,
-      connect: (doc) => resolveWorkspaceYouTrackConnection(doc, cfg, credentialSourceIO, IS_E2E),
+      connect: (doc) => workspaceYouTrackConnection(doc, cfg),
       fetchArticle: (url, token, id) => youtrack.getArticleById(url, token, id),
     });
   });
@@ -1835,11 +1915,61 @@ export function registerIpc(): void {
     const store = stateStore;
     if (!store) return { ok: false, reason: 'write-failed', message: NO_LOCAL_STORE };
     try {
-      const revision = await applicationWriteGate.run(() => new WorkspaceStore(store).create(doc), { workspaces: [doc.workspaceId] });
+      const revision = await localBindingChecked({ workspaces: [doc.workspaceId] }, (check) => new WorkspaceStore(store).create(doc, { check }));
       return { ok: true, document: doc, articleId: '', updated: revision, created: true, unchanged: false };
     } catch (e) {
+      if (e instanceof WorkspaceCheckRefusedError) return bindingRefused(e.message);
       return { ok: false, reason: 'write-failed', message: (e as Error).message ?? 'The workspace could not be created.' };
     }
+  }
+
+  /** A write refused at the write boundary because of its tracker credential binding. */
+  function bindingRefused(message: string): SaveWorkspaceArticleResult {
+    return { ok: false, reason: 'invalid-edit', errors: [{ path: 'backend.credentialRef', code: 'invalid', message }], message };
+  }
+
+  /**
+   * A machine-local write in the application write gate with its tracker
+   * credential binding check (VERM-233 review, A1), run by the state database
+   * inside the write's own transaction against every workspace stored at that
+   * moment, the merged document and the editor's own. The legacy identities
+   * come from this computer's settings, never from a configuration article,
+   * and are read inside the gate turn: every Settings save takes its turn in
+   * the same gate, so none can land between that read and the transaction
+   * (final A1 correction, Settings identity freshness).
+   */
+  function localBindingChecked<T>(scope: WriteScope, write: (check: WorkspaceWriteCheck) => T | Promise<T>): Promise<T> {
+    // Under machine-local storage the Jira identity is never read (unknown), so
+    // asking for jira-1's identities reads nothing but this computer's settings.
+    return withFreshBindingCheck(applicationWriteGate, scope, async () => legacyTrackerIdentities(MIGRATED_JIRA_CREDENTIAL_REF, await readConfig()), write);
+  }
+
+  /**
+   * The same check for a per-workspace write (VERM-233 review, A1), run inside
+   * the serialized write queue on the merged document just before the article
+   * is written, against the workspaces as the articles hold them then.
+   *
+   * That serialization is application-local: it orders this application's own
+   * article writes, and is not a distributed transaction. Another computer
+   * (or another copy of Vermilian) writing the same articles is not ordered by
+   * it; such a write is caught only by the merge's last look before the
+   * unconditional write (workspaceArticles.ts), and a write landing after that
+   * look is not. Credentials are still checked again before every connection
+   * (trackerBindingRefusal), so a binding written elsewhere is never used
+   * against another tracker.
+   */
+  async function articleBindingRefusal(edit: { stored: WorkspaceDocument | null; merged: WorkspaceDocument; edited: WorkspaceDocument }): Promise<string | null> {
+    // A write that leaves the reference and the tracker as stored reads nothing more.
+    if (!trackerBindingChanged(edit.stored, edit.merged)) return null;
+    const listed = await workspaceListing();
+    if (!listed?.ok) {
+      return edit.merged.backend.credentialRef === null
+        ? null
+        : `The workspaces could not be read, so the credential reference "${edit.merged.backend.credentialRef}" could not be checked. Nothing was saved.`;
+    }
+    const all = listed.workspaces.flatMap((e) => (e.status === 'ok' ? [e.document] : []));
+    const legacy = await legacyTrackerIdentities(edit.merged.backend.credentialRef, await readConfig());
+    return trackerBindingWriteRefusal(edit, all, legacy);
   }
 
   ipcMain.handle(
@@ -1850,7 +1980,7 @@ export function registerIpc(): void {
         const guard = await storageGuard('per-workspace');
         if (!guard.allowed) return { ok: false, reason: 'write-failed', message: guard.message };
         const client = await workspaceArticleClient();
-        return client ? workspaceArticles.createWorkspaceArticle(client, doc) : NOT_CONFIGURED_WS;
+        return client ? workspaceArticles.createWorkspaceArticle(client, doc, articleBindingRefusal) : NOT_CONFIGURED_WS;
       });
     },
   );
@@ -1878,6 +2008,10 @@ export function registerIpc(): void {
           message: problem,
         };
       }
+      // A reference that belongs to another tracker or service is refused at
+      // the write boundary itself, on the merged document (VERM-233 review, A1):
+      // inside the state database's transaction (localWorkspaceEdit) or the
+      // serialized article write queue (articleBindingRefusal).
       // A changed tracker connection or credential reference is a credential
       // change (VERM-204): reads in flight under the old one are discarded.
       const connectionChanged = typeof edited === 'object' && edited !== null && JSON.stringify(base.backend) !== JSON.stringify(edited.backend);
@@ -1886,7 +2020,10 @@ export function registerIpc(): void {
         if (editErrors.length > 0) return { ok: false, reason: 'invalid-edit', errors: editErrors, message: editErrors[0].message };
         const local = async (): Promise<SaveWorkspaceArticleResult> => {
           const r = await localWorkspaceEdit([edited.workspaceId], () => [{ base, edited }]);
-          if (!r.ok) return r.code === 'not-found' ? { ok: false, reason: 'not-found', message: r.error } : { ok: false, reason: 'write-failed', message: r.error };
+          if (!r.ok) {
+            if (r.code === 'check') return bindingRefused(r.error);
+            return r.code === 'not-found' ? { ok: false, reason: 'not-found', message: r.error } : { ok: false, reason: 'write-failed', message: r.error };
+          }
           return { ok: true, document: edited, articleId: '', updated: r.revisions[edited.workspaceId] ?? 0, created: false, unchanged: r.unchanged };
         };
         return connectionChanged ? changingCredentials(local) : local();
@@ -1895,7 +2032,7 @@ export function registerIpc(): void {
       if (!guard.allowed) return { ok: false, reason: 'write-failed', message: guard.message };
       const client = await workspaceArticleClient();
       if (!client) return NOT_CONFIGURED_WS;
-      const write = () => queued(() => workspaceArticles.updateWorkspaceArticle(client, base, edited));
+      const write = () => queued(() => workspaceArticles.updateWorkspaceArticle(client, base, edited, articleBindingRefusal));
       return connectionChanged ? changingCredentials(write) : write();
     },
   );
@@ -1955,6 +2092,10 @@ export function registerIpc(): void {
     // in Settings or outside Vermilian (a rewritten file, a changed command
     // output, a rotated vault item), is seen on the next read. Only the token
     // probe is cached with the provider.
+    // A reference that belongs to another tracker or service on this computer
+    // is never resolved for this site (VERM-233 review).
+    const refused = await trackerBindingRefusal(doc);
+    if (refused) return fail(refused, 'error', credentialRef);
     // The ticket is taken before resolution starts (VERM-248 review), so a
     // resolution overtaken by a newer one, a Settings credential change or an
     // active-workspace write can neither install, replace nor drop a provider.
@@ -2482,7 +2623,10 @@ export function registerIpc(): void {
     const store = stateStore;
     if (!store) return { ok: false, code: 'unavailable', error: NO_LOCAL_STORE };
     try {
-      return await applicationWriteGate.run(() => new WorkspaceStore(store).editWorkspaces(ids, plan), { workspaces: ids });
+      // Every local workspace write checks its tracker credential binding in
+      // its own transaction (VERM-233 review, A1); a write that leaves the
+      // reference and the tracker as they are passes untouched.
+      return await localBindingChecked({ workspaces: ids }, (check) => new WorkspaceStore(store).editWorkspaces(ids, plan, check));
     } catch (e) {
       if (e instanceof WorkspaceWriteRefusedError) return { ok: false, code: 'refused', error: e.message };
       return { ok: false, code: 'unavailable', error: `The workspace could not be saved: ${(e as Error).message ?? 'unknown error'}` };
@@ -2518,7 +2662,7 @@ export function registerIpc(): void {
       const result = edit(read.entry.document);
       if (typeof result === 'string') return { ok: false, error: result };
       const { base, edited } = 'edited' in result ? result : { base: read.entry.document, edited: result };
-      const saved = await workspaceArticles.updateWorkspaceArticle(client, base, edited);
+      const saved = await workspaceArticles.updateWorkspaceArticle(client, base, edited, articleBindingRefusal);
       return saved.ok ? { ok: true } : { ok: false, error: saved.message };
     });
   }
@@ -2547,7 +2691,7 @@ export function registerIpc(): void {
       if (!plan.ok) return { ok: false, error: plan.error };
       let written = 0;
       for (const w of plan.writes) {
-        const r = await workspaceArticles.updateWorkspaceArticle(client, w.base, w.edited);
+        const r = await workspaceArticles.updateWorkspaceArticle(client, w.base, w.edited, articleBindingRefusal);
         if (!r.ok) {
           const partly = written > 0 ? ` Part of this change was already saved (${written} of ${plan.writes.length} workspaces); check the workspaces before trying again.` : '';
           return { ok: false, error: r.message + partly };
@@ -2568,7 +2712,7 @@ export function registerIpc(): void {
       if (!plan.ok) return { ok: false, error: plan.error };
       if (plan.destinationWrite) {
         const { base, edited } = plan.destinationWrite;
-        const moved = await workspaceArticles.updateWorkspaceArticle(client, base, edited);
+        const moved = await workspaceArticles.updateWorkspaceArticle(client, base, edited, articleBindingRefusal);
         if (!moved.ok) return { ok: false, error: moved.message };
       }
       const deleted = await workspaceArticles.deleteWorkspaceArticle(client, workspaceId, plan.expectedUpdated);
@@ -3174,7 +3318,7 @@ export function registerIpc(): void {
     const perWorkspace = isDocumentStorage(workspaceStorageMode());
     const ticket = trackerContext.begin(`youtrack:${workspaceId}`); // before resolution (VERM-248 final review)
     const yt = perWorkspace
-      ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
+      ? await workspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg)
       : await trackerConnection(cfg);
     if (perWorkspace) trackerContext.observe(`youtrack:${workspaceId}`, ['per-workspace', workspaceId, ...connectionMaterial(yt)], ticket);
     if (!yt.ok) return { ok: false, code: 'credential', error: yt.error };
@@ -3212,7 +3356,7 @@ export function registerIpc(): void {
       const cfg = await readConfig();
       const yt =
         isDocumentStorage(workspaceStorageMode())
-          ? await resolveWorkspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg, credentialSourceIO, IS_E2E)
+          ? await workspaceYouTrackConnection(await perWorkspaceDocument(workspaceId), cfg)
           : await trackerConnection(cfg);
       if (!yt.ok) return { ok: false, error: yt.error };
       const provider = youtrackTracker(yt.url, yt.token);
@@ -3235,7 +3379,7 @@ export function registerIpc(): void {
         if (!r.ok) return { ok: false, message: r.message };
         return { ok: true, types: await r.provider.getLinkTypes() };
       }
-      const yt = await resolveWorkspaceYouTrackConnection(doc, await readConfig(), credentialSourceIO, IS_E2E);
+      const yt = await workspaceYouTrackConnection(doc, await readConfig());
       if (!yt.ok) return { ok: false, message: yt.error };
       return { ok: true, types: await youtrackTracker(yt.url, yt.token).getLinkTypes() };
     } catch (e) {
@@ -3307,7 +3451,7 @@ export function registerIpc(): void {
             if (!r.ok) return { ok: false, code: r.reason === 'error' ? 'refresh-failed' : r.reason, error: r.message };
             return { ok: true, reader: jiraRunwayReader(r.provider, workspaceAdmission(r.provider, r.doc)) };
           }
-          const yt = await resolveWorkspaceYouTrackConnection(doc, await readConfig(), credentialSourceIO, IS_E2E);
+          const yt = await workspaceYouTrackConnection(doc, await readConfig());
           if (!yt.ok) return { ok: false, code: 'credential', error: yt.error };
           return { ok: true, reader: youtrackRunwayReader(youtrackTracker(yt.url, yt.token)) };
         },

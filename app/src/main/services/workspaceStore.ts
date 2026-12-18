@@ -242,6 +242,34 @@ export function getWorkspaceIn(db: DatabaseSync, id: string): WorkspaceRead | nu
 export interface CreateWorkspaceOptions {
   state?: WorkspaceState;
   originOperationId?: string | null;
+  /** Checked inside the write's transaction (VERM-233 review); a message refuses the create. */
+  check?: WorkspaceWriteCheck;
+}
+
+/**
+ * A check run inside a workspace write's own transaction, after the lock check
+ * and the merge, against what is stored at that moment (VERM-233 review): the
+ * workspace as stored (null for a create), the document about to be written,
+ * the editor's own document (what it intended, before the merge), and every
+ * valid workspace on this computer as the transaction sees it. A
+ * message refuses the write, and nothing is written.
+ */
+export type WorkspaceWriteCheck = (
+  edit: { stored: WorkspaceDocument | null; merged: WorkspaceDocument; edited: WorkspaceDocument },
+  all: readonly WorkspaceDocument[],
+) => string | null;
+
+/** A write refused by its WorkspaceWriteCheck; nothing was written. */
+export class WorkspaceCheckRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkspaceCheckRefusedError';
+  }
+}
+
+/** Every valid workspace document in the database, as this transaction sees it. */
+function validDocumentsIn(db: DatabaseSync): WorkspaceDocument[] {
+  return listWorkspacesIn(db).flatMap((r) => (r.ok ? [r.workspace.document] : []));
 }
 
 /** A new workspace at revision 1. Refuses an ID already on this computer. */
@@ -479,7 +507,7 @@ export interface LocalWorkspaceEdit {
 
 export type LocalEditResult =
   | { ok: true; revisions: Record<string, number>; unchanged: boolean }
-  | { ok: false; error: string; code: 'refused' | 'not-found' | 'unavailable' | 'invalid' | 'conflict' };
+  | { ok: false; error: string; code: 'refused' | 'not-found' | 'unavailable' | 'invalid' | 'conflict' | 'check' };
 
 class LocalEditFailure extends Error {
   constructor(readonly result: Extract<LocalEditResult, { ok: false }>) {
@@ -528,7 +556,11 @@ export class WorkspaceStore {
   }
 
   create(doc: WorkspaceDocument, opts: CreateWorkspaceOptions = {}): Promise<number> {
-    return this.lockedWrite('Creating a workspace', [doc.workspaceId], opts.originOperationId, (db, at) => createWorkspaceIn(db, doc, at, opts));
+    return this.lockedWrite('Creating a workspace', [doc.workspaceId], opts.originOperationId, (db, at) => {
+      const refused = opts.check?.({ stored: null, merged: doc, edited: doc }, validDocumentsIn(db)) ?? null;
+      if (refused !== null) throw new WorkspaceCheckRefusedError(refused);
+      return createWorkspaceIn(db, doc, at, opts);
+    });
   }
 
   insertDocument(raw: unknown, opts: CreateWorkspaceOptions = {}): Promise<{ id: string; revision: number }> {
@@ -566,6 +598,7 @@ export class WorkspaceStore {
   async editWorkspaces(
     ids: readonly string[],
     plan: (current: ReadonlyMap<string, WorkspaceDocument>) => LocalWorkspaceEdit[] | string,
+    check?: WorkspaceWriteCheck,
   ): Promise<LocalEditResult> {
     try {
       return await this.lockedWrite('Saving workspaces', ids, null, (db, at) => {
@@ -602,6 +635,12 @@ export class WorkspaceStore {
           if (stableStringify(merged.document) === stableStringify(current.document)) {
             revisions[current.id] = current.revision;
             continue;
+          }
+          if (check) {
+            // Every workspace as this transaction sees it, this edit's earlier writes included.
+            const all = validDocumentsIn(db);
+            const refused = check({ stored: current.document, merged: merged.document, edited: e.edited }, all);
+            if (refused !== null) throw new LocalEditFailure({ ok: false, code: 'check', error: refused });
           }
           unchanged = false;
           const revision = updateWorkspaceIn(db, current.source, merged.document, at, { expectedRevision: current.revision });

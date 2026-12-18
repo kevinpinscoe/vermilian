@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CredentialRefStatus } from './credentialRefs';
-import { e2eFakeJiraTokenAllowed, isJiraUnauthorized, jiraReconnectAdvice, needsJiraReconnect } from './jiraConnection';
+import { credentialFixAdvice, e2eFakeJiraTokenAllowed, isJiraUnauthorized, jiraReconnectAdvice, needsJiraReconnect } from './jiraConnection';
 
 const status = (over: Partial<CredentialRefStatus> = {}): CredentialRefStatus =>
   ({ credentialRef: 'jira-1', legacy: false, commandConfigured: false, fileConfigured: false, blobPresent: false, selected: null, ...over }) as CredentialRefStatus;
@@ -76,5 +76,52 @@ describe('jiraReconnectAdvice', () => {
   it('sends the legacy reference to Settings, and a missing reference to the workspace', () => {
     expect(jiraReconnectAdvice(ready({ legacy: true }), 'jira-1')).toMatchObject({ canEnterToken: false, text: expect.stringContaining('Settings') });
     expect(jiraReconnectAdvice({ state: 'loading' }, null)).toMatchObject({ canEnterToken: false });
+  });
+});
+
+describe('credentialFixAdvice (VERM-233)', () => {
+  const ref = 'youtrack-home' as CredentialRefStatus['credentialRef'];
+  it('gives YouTrack the same rules as Jira, in its own words', () => {
+    const store = credentialFixAdvice(ready({ credentialRef: ref }), 'youtrack-home', 'YouTrack');
+    expect(store).toMatchObject({ canEnterToken: true });
+    expect(store.text).toContain('YouTrack permanent token');
+    expect(store.text).not.toContain('Jira');
+    expect(credentialFixAdvice(ready({ credentialRef: ref, commandConfigured: true }), 'youtrack-home', 'YouTrack'))
+      .toMatchObject({ canEnterToken: false, text: expect.stringContaining('command') });
+    expect(credentialFixAdvice(ready({ credentialRef: ref, fileConfigured: true }), 'youtrack-home', 'YouTrack'))
+      .toMatchObject({ canEnterToken: false, text: expect.stringContaining('file') });
+    expect(credentialFixAdvice(ready({ credentialRef: ref, legacy: true }), 'youtrack-home', 'YouTrack').text).toContain('YouTrack token from Settings');
+    expect(credentialFixAdvice({ state: 'loading' }, 'youtrack-home', 'YouTrack').canEnterToken).toBe(false);
+  });
+
+  it('leaves the Jira wording exactly as it was', () => {
+    for (const lookup of [ready(), ready({ legacy: true }), ready({ commandConfigured: true }), { state: 'loading' as const }]) {
+      expect(credentialFixAdvice(lookup, 'jira-1', 'Jira')).toEqual(jiraReconnectAdvice(lookup, 'jira-1'));
+    }
+    expect(jiraReconnectAdvice(ready(), 'jira-1').text).toBe('Create a new Jira API token for this account and enter it here; it is stored encrypted on this host as "jira-1".');
+  });
+});
+
+describe('credentialFixAdvice follows the resolver\'s selected source (VERM-233 review)', () => {
+  it('a reference read from OpenBao is repaired in OpenBao, never by a stored token that would not be used', () => {
+    for (const over of [{}, { blobPresent: true }, { commandConfigured: true }] as Partial<CredentialRefStatus>[]) {
+      const a = credentialFixAdvice(ready({ credentialRef: 'youtrack-2' as CredentialRefStatus['credentialRef'], ...over, selected: 'openbao' }), 'youtrack-2', 'YouTrack');
+      expect(a.canEnterToken).toBe(false);
+      expect(a.text).toMatch(/OpenBao/);
+      expect(a.text).toMatch(/would not be used/);
+      expect(a.text).not.toMatch(/secret\/|kv\/|https?:/); // no OpenBao location
+    }
+  });
+
+  it('a legacy reference read from OpenBao is OpenBao\'s too; otherwise it is the Settings credential', () => {
+    expect(credentialFixAdvice(ready({ credentialRef: 'youtrack-1' as CredentialRefStatus['credentialRef'], legacy: true, selected: 'openbao' }), 'youtrack-1', 'YouTrack').text).toMatch(/OpenBao/);
+    const settings = credentialFixAdvice(ready({ credentialRef: 'youtrack-1' as CredentialRefStatus['credentialRef'], legacy: true, selected: 'safeStorage', blobPresent: true }), 'youtrack-1', 'YouTrack');
+    expect(settings).toMatchObject({ canEnterToken: false });
+    expect(settings.text).toMatch(/from Settings/);
+  });
+
+  it('a token is offered only where a stored token is what resolution reads', () => {
+    expect(credentialFixAdvice(ready({ credentialRef: 'youtrack-2' as CredentialRefStatus['credentialRef'], selected: 'safeStorage', blobPresent: true }), 'youtrack-2', 'YouTrack').canEnterToken).toBe(true);
+    expect(credentialFixAdvice(ready({ credentialRef: 'youtrack-2' as CredentialRefStatus['credentialRef'], selected: null }), 'youtrack-2', 'YouTrack').canEnterToken).toBe(true);
   });
 });

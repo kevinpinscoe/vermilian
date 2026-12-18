@@ -230,10 +230,23 @@ function refusal(entry: WorkspaceArticleEntry): SaveWorkspaceArticleResult {
  * no base — a create that found the article already exists: then any
  * difference from the article is a conflict, so it is never overwritten.
  */
+/**
+ * A check run on the merged document just before it is written (VERM-233
+ * review): `stored` is the workspace as the article holds it now (null for a
+ * create), `edited` the editor's own document, before the merge. A message
+ * refuses the write, and nothing is written.
+ */
+export type ArticleWriteCheck = (edit: { stored: WorkspaceDocument | null; merged: WorkspaceDocument; edited: WorkspaceDocument }) => Promise<string | null>;
+
+function checkRefused(message: string): SaveWorkspaceArticleResult {
+  return { ok: false, reason: 'invalid-edit', errors: [{ path: 'backend.credentialRef', code: 'invalid', message }], message };
+}
+
 export async function updateWorkspaceArticle(
   client: WorkspaceArticleClient,
   base: WorkspaceDocument | null,
   edited: WorkspaceDocument,
+  check?: ArticleWriteCheck,
 ): Promise<SaveWorkspaceArticleResult> {
   const editErrors = validateWorkspaceDocument(edited);
   if (editErrors.length > 0) return invalidEdit(editErrors);
@@ -267,6 +280,12 @@ export async function updateWorkspaceArticle(
     }
     if (stableStringify(merged.document) === stableStringify(remote)) {
       return { ok: true, document: remote, articleId: record.id, updated: record.updated, created: false, unchanged: true };
+    }
+
+    // 2a. The caller's check, on the merged document and what is stored now.
+    if (check) {
+      const refused = await check({ stored: remote, merged: merged.document, edited });
+      if (refused !== null) return checkRefused(refused);
     }
 
     // 3. Serialise over the source from this read: unknown fields go back.
@@ -312,6 +331,7 @@ export async function updateWorkspaceArticle(
 export async function createWorkspaceArticle(
   client: WorkspaceArticleClient,
   doc: WorkspaceDocument,
+  check?: ArticleWriteCheck,
 ): Promise<SaveWorkspaceArticleResult> {
   const errors = validateWorkspaceDocument(doc);
   if (errors.length > 0) return invalidEdit(errors);
@@ -320,7 +340,11 @@ export async function createWorkspaceArticle(
   if (!found.ok) return found;
   if (found.parsed) {
     if (found.parsed.kind !== 'ok') return refusal(found.parsed.entry);
-    return updateWorkspaceArticle(client, null, doc);
+    return updateWorkspaceArticle(client, null, doc, check);
+  }
+  if (check) {
+    const refused = await check({ stored: null, merged: doc, edited: doc });
+    if (refused !== null) return checkRefused(refused);
   }
 
   const created = await client.create(doc.workspaceId, serialiseNewWorkspaceDocument(doc));

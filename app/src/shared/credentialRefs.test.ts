@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  credentialFailureKind,
   LEGACY_CREDENTIAL_REFS,
   blobFilenameFor,
   checkCredentialValue,
@@ -92,5 +93,14 @@ describe('sanitiseCredentialSources', () => {
     expect(sanitiseCredentialSources(undefined)).toEqual({});
     expect(sanitiseCredentialSources('x')).toEqual({});
     expect(sanitiseCredentialSources([])).toEqual({});
+  });
+});
+
+describe('credentialFailureKind (VERM-233 review)', () => {
+  it('a reference not chosen, malformed or not configured here is missing; anything a configured source did is a source failure', () => {
+    for (const r of ['not-selected', 'invalid-reference', 'no-source'] as const) expect(credentialFailureKind(r)).toBe('missing');
+    for (const r of ['command-failed', 'file-unreadable', 'blob-unreadable', 'empty', 'invalid', 'openbao-unreachable', 'openbao-auth-rejected'] as const) {
+      expect(credentialFailureKind(r)).toBe('source-failed');
+    }
   });
 });

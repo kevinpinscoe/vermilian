@@ -10,6 +10,7 @@
 // than the bare loadSecret() / hasSecret() so that the priority chain is honoured.
 
 import { app, safeStorage } from 'electron';
+import { IS_E2E } from '../e2e';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { exec } from 'node:child_process';
@@ -61,7 +62,19 @@ export function getBackend(): string {
   return 'os';
 }
 
+// e2e only (VERM-233): the isolated harness has no keyring, so safeStorage
+// falls back to basic_text there and refuses to encrypt.
+// VERMILIAN_E2E_SECURE_STORAGE=1 lets a spec store a synthetic token in its own
+// temporary profile anyway, to test the whole reconnect sequence. Compiled out
+// of every non-e2e package, where this is always false.
+function e2eStorageStandIn(): boolean {
+  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E && process.env.VERMILIAN_E2E_SECURE_STORAGE === '1')) return false;
+  if (process.platform === 'linux') safeStorage.setUsePlainTextEncryption(true);
+  return true;
+}
+
 export function isSecure(): boolean {
+  if (e2eStorageStandIn()) return safeStorage.isEncryptionAvailable();
   if (!safeStorage.isEncryptionAvailable()) return false;
   if (process.platform === 'linux') return SECURE_LINUX_BACKENDS.has(getBackend());
   return true;
@@ -307,6 +320,7 @@ export const credentialSourceIO: CredentialSourceIO = {
       // An encrypted blob that cannot be decrypted is a failure, not a reason
       // to read the plain-text file instead.
       try {
+        e2eStorageStandIn();
         return { ok: true, value: safeStorage.decryptString(await fs.readFile(encrypted)) };
       } catch {
         return { ok: false };

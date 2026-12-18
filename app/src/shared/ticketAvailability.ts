@@ -19,7 +19,10 @@
 //   no answer         connection  network                (offline, DNS, TLS, refused)
 //   other 5xx         connection  server
 //   any other         connection  rejected               (400, 409, 429, …)
-//   (no credential)   connection  credential             (never reached the tracker)
+//   (no credential)   connection  credential             (never reached the tracker; for a
+//                                                         workspace connection, `credential`
+//                                                         says whether the reference is missing
+//                                                         or its configured source failed)
 //   (context changed) connection  superseded             (the workspace, connection or
 //                                                         credential changed during the
 //                                                         read; its answer was discarded,
@@ -27,17 +30,39 @@
 //   anything else     connection  local                  (Vermilian's own error; never
 //                                                         sent, so nothing about the ticket)
 //
+// A read that is not about one ticket — a list, such as the project list
+// (VERM-233) — classifies through classifyTrackerListError: there a 403 is the
+// account's permission to read at all (connection, forbidden), and a 404 or
+// 410 is the server's answer, not a ticket's (connection, rejected).
+//
 // Only the three ticket classes say anything about the ticket. Authentication,
 // permission to connect, timeouts, the network and the tracker's own failures
 // never mark a ticket unavailable. A 404 is never taken as proof of deletion.
 
 export type TicketAvailabilityState = 'missing-or-unreadable' | 'not-readable' | 'missing';
 
-export type ConnectionFailureCause = 'unauthorized' | 'credential' | 'timeout' | 'network' | 'server' | 'rejected' | 'local' | 'superseded';
+export type ConnectionFailureCause = 'unauthorized' | 'forbidden' | 'credential' | 'timeout' | 'network' | 'server' | 'rejected' | 'local' | 'superseded';
+
+/**
+ * Which credential failed, for a workspace connection (VERM-233): a reference
+ * that is missing (none chosen, malformed, or nothing configured for it here)
+ * or one whose configured source failed. Names only: never a value, command
+ * or path.
+ */
+export interface CredentialFailureDetail {
+  /**
+   * missing: no reference, or nothing provides it here. source-failed: its
+   * configured source failed. binding: the reference belongs on this computer
+   * to another tracker or service (VERM-233 review), so it was not resolved.
+   */
+  kind: 'missing' | 'source-failed' | 'binding';
+  credentialRef: string | null;
+  workspaceId: string | null;
+}
 
 export type TicketReadFailure =
   | { scope: 'ticket'; state: TicketAvailabilityState; status: number; message: string }
-  | { scope: 'connection'; cause: ConnectionFailureCause; status: number | null; message: string };
+  | { scope: 'connection'; cause: ConnectionFailureCause; status: number | null; message: string; credential?: CredentialFailureDetail };
 
 /** A key-shaped search term whose direct lookup failed: what was asked, and why it failed. */
 export interface KeyLookupFailure {
@@ -98,6 +123,16 @@ export function classifyTicketReadError(err: unknown): TicketReadFailure {
   return { scope: 'connection', cause: 'rejected', status, message };
 }
 
+/**
+ * Classifies a failed list read (VERM-233: the project list), which is about
+ * the connection, never a ticket: 403 is forbidden, 404 and 410 rejected.
+ */
+export function classifyTrackerListError(err: unknown): TicketReadFailure {
+  const f = classifyTicketReadError(err);
+  if (f.scope === 'connection') return f;
+  return { scope: 'connection', cause: f.status === 403 ? 'forbidden' : 'rejected', status: f.status, message: f.message };
+}
+
 /** Whether the failure says the ticket itself cannot be read (never a connection failure). */
 export function isTicketUnavailable(f: TicketReadFailure): boolean {
   return f.scope === 'ticket';
@@ -118,6 +153,8 @@ export function describeTicketReadFailure(f: TicketReadFailure): string {
   switch (f.cause) {
     case 'unauthorized':
       return 'Authentication required.';
+    case 'forbidden':
+      return 'The tracker account is not permitted to read this.';
     case 'credential':
       return `No usable credential: ${f.message}`;
     case 'timeout':
@@ -168,7 +205,15 @@ function isFailure(v: unknown): v is TicketReadFailure {
   const f = v as Partial<Record<string, unknown>> | null;
   if (!f || typeof f !== 'object' || !SCOPES.has(f.scope as string) || typeof f.message !== 'string') return false;
   if (f.scope === 'ticket') return ['missing-or-unreadable', 'not-readable', 'missing'].includes(f.state as string) && typeof f.status === 'number';
-  return ['unauthorized', 'credential', 'timeout', 'network', 'server', 'rejected', 'local', 'superseded'].includes(f.cause as string) && (f.status === null || typeof f.status === 'number');
+  return ['unauthorized', 'forbidden', 'credential', 'timeout', 'network', 'server', 'rejected', 'local', 'superseded'].includes(f.cause as string)
+    && (f.status === null || typeof f.status === 'number')
+    && (f.credential === undefined || isCredentialDetail(f.credential));
+}
+
+function isCredentialDetail(v: unknown): v is CredentialFailureDetail {
+  const d = v as Partial<Record<string, unknown>> | null;
+  const name = (x: unknown) => x === null || typeof x === 'string';
+  return !!d && typeof d === 'object' && (d.kind === 'missing' || d.kind === 'source-failed' || d.kind === 'binding') && name(d.credentialRef) && name(d.workspaceId);
 }
 
 /** The classified failure in an error, its message, or null. */

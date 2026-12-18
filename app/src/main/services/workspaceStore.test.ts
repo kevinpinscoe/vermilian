@@ -13,6 +13,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { defaultBoardConfig, dismissalKey } from '../../shared/boardConfig';
 import { WORKSPACE_SCHEMA_VERSION, generateWorkspaceId, parseWorkspaceDocument, serialiseUpdatedWorkspaceDocument, type WorkspaceDocument } from '../../shared/workspaceSchema';
+import { trackerBindingWriteRefusal, type LegacyTrackerIdentities } from '../../shared/trackerIdentity';
+import { ApplicationWriteGate } from './applicationWriteGate';
+import { withFreshBindingCheck } from './localBindingWrite';
 import { listPublishedBackups } from './stateBackup';
 import { STATE_SCHEMA_VERSION, statePaths } from './stateDb';
 import { inImmediateTransaction, pragmaInt } from './sqliteStore';
@@ -20,9 +23,11 @@ import { StateStore } from './stateStore';
 import { damagePage, seedOperation, tableLeafPages, tamperLock, tamperOperation, tempDataDir } from './stateTestFixtures';
 import {
   QUARANTINE_PAYLOAD_OMITTED,
+  WorkspaceCheckRefusedError,
   WorkspaceStore,
   WorkspaceStoreError,
   createWorkspaceIn,
+  type WorkspaceWriteCheck,
   getWorkspaceIn,
   membershipIdentities,
   trackerServerIdentity,
@@ -749,6 +754,176 @@ describe('workspace writes: atomic, revisioned, lock-checked (VERM-247)', () => 
     await expect(ws.setDismissal(a.workspaceId, '2-7', '2026-12-14')).rejects.toMatchObject({ code: 'workspace-locked', operationId: 'op-import-1' });
     await expect(ws.delete(a.workspaceId, { expectedRevision: 1 })).rejects.toMatchObject({ code: 'workspace-locked' });
     expect(await rev(ws, a.workspaceId)).toBe(1);
+  });
+
+  it('a tracker credential reference edit, as the editor sends it (VERM-233 review): merged, revisioned, only its workspace, lock-checked', async () => {
+    const { s, ws } = open();
+    const a = W('ws-aaaaaaaaaaaa', 'A', ['0-1', '0-2']);
+    const b = W('ws-bbbbbbbbbbbb', 'B');
+    await ws.create(a);
+    await ws.create(b);
+    // The editor's base, read before a concurrent rename elsewhere.
+    const base = a;
+    await ws.editWorkspaces([a.workspaceId], (cur) => [{ base: cur.get(a.workspaceId)!, edited: { ...cur.get(a.workspaceId)!, name: 'A renamed' } }]);
+    const edited: WorkspaceDocument = { ...base, backend: { ...base.backend, credentialRef: 'youtrack-2' } };
+    // The IPC handler's own plan: the renderer's base and edit, merged into what is stored now.
+    expect(await ws.editWorkspaces([a.workspaceId], () => [{ base, edited }])).toEqual({ ok: true, revisions: { [a.workspaceId]: 3 }, unchanged: false });
+    const got = await ws.get(a.workspaceId);
+    expect(got?.ok && got.workspace.document).toEqual({ ...a, name: 'A renamed', backend: { ...a.backend, credentialRef: 'youtrack-2' } });
+    expect(await rev(ws, b.workspaceId)).toBe(1);
+    const other = await ws.get(b.workspaceId);
+    expect(other?.ok && other.workspace.document).toEqual(b);
+
+    // A concurrent change of the same reference conflicts; nothing is written.
+    const stale: WorkspaceDocument = { ...base, backend: { ...base.backend, credentialRef: 'youtrack-1' } };
+    const r = await ws.editWorkspaces([a.workspaceId], () => [{ base: stale, edited: { ...stale, backend: { ...stale.backend, credentialRef: 'youtrack-3' } } }]);
+    expect(r).toMatchObject({ ok: false, code: 'conflict' });
+    expect(await rev(ws, a.workspaceId)).toBe(3);
+
+    // A locked workspace refuses it inside the transaction.
+    lockedBy(s, a.workspaceId, 'op-import-2');
+    const current = (await ws.get(a.workspaceId))!;
+    if (!current.ok) throw new Error('missing');
+    const locked = await ws.editWorkspaces([a.workspaceId], () => [{ base: current.workspace.document, edited: { ...current.workspace.document, backend: { ...current.workspace.document.backend, credentialRef: 'youtrack-4' } } }]);
+    expect(locked).toMatchObject({ ok: false, code: 'refused', error: expect.stringMatching(/op-import-2/) });
+    expect(await rev(ws, a.workspaceId)).toBe(3);
+  });
+
+  describe('tracker credential binding at the write boundary (VERM-233 review, A1)', () => {
+    const legacy = { youtrack: 'https://youtrack.example.com', jira: null };
+    const check: WorkspaceWriteCheck = (edit, all) => trackerBindingWriteRefusal(edit, all, legacy);
+    const at = (id: string, name: string, serverUrl: string, credentialRef: string | null): WorkspaceDocument =>
+      ({ ...W(id, name), backend: { kind: 'youtrack', serverUrl, credentialRef } });
+    const bind = (ws: WorkspaceStore, d: WorkspaceDocument, ref: string) =>
+      ws.editWorkspaces([d.workspaceId], (cur) => [{ base: cur.get(d.workspaceId)!, edited: { ...cur.get(d.workspaceId)!, backend: { ...cur.get(d.workspaceId)!.backend, credentialRef: ref } } }], check);
+    const docOf = async (ws: WorkspaceStore, id: string) => { const r = await ws.get(id); return r?.ok ? r.workspace.document : null; };
+
+    it('two concurrent bindings of one unbound reference to different trackers: exactly one succeeds; the refused one changes nothing', async () => {
+      const { ws } = open();
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://a.example', null);
+      const y = at('ws-bbbbbbbbbbbb', 'Y', 'https://b.example', null);
+      await ws.create(x);
+      await ws.create(y);
+      const [rx, ry] = await Promise.all([bind(ws, x, 'youtrack-new'), bind(ws, y, 'youtrack-new')]);
+      expect([rx.ok, ry.ok].filter(Boolean)).toHaveLength(1);
+      const refused = rx.ok ? ry : rx;
+      expect(refused).toMatchObject({ ok: false, code: 'check', error: expect.stringContaining('youtrack-new') });
+      const loser = rx.ok ? y : x;
+      expect(await docOf(ws, loser.workspaceId)).toEqual(loser);
+      expect(await rev(ws, loser.workspaceId)).toBe(1);
+    });
+
+    it('two concurrent bindings of one reference to the same tracker both succeed', async () => {
+      const { ws } = open();
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://a.example', null);
+      const y = at('ws-bbbbbbbbbbbb', 'Y', 'https://a.example/', null);
+      await ws.create(x);
+      await ws.create(y);
+      const [rx, ry] = await Promise.all([bind(ws, x, 'youtrack-shared'), bind(ws, y, 'youtrack-shared')]);
+      expect(rx).toMatchObject({ ok: true, revisions: { [x.workspaceId]: 2 } });
+      expect(ry).toMatchObject({ ok: true, revisions: { [y.workspaceId]: 2 } });
+    });
+
+    it('a stale edit cannot bind through the merge: the tracker it was made against has moved; nothing changes', async () => {
+      const { ws } = open();
+      const owner = at('ws-cccccccccccc', 'Owner', 'https://a.example', 'youtrack-a');
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://a.example', null);
+      await ws.create(owner);
+      await ws.create(x);
+      const staleBase = (await docOf(ws, x.workspaceId))!;
+      // Meanwhile X moves to another server.
+      await ws.editWorkspaces([x.workspaceId], (cur) => [{ base: cur.get(x.workspaceId)!, edited: { ...cur.get(x.workspaceId)!, backend: { kind: 'youtrack', serverUrl: 'https://b.example', credentialRef: null } } }], check);
+      const before = await docOf(ws, x.workspaceId);
+      // The stale editor, made on A, picks A's reference: alone it would be fine; merged, it is on B.
+      const r = await ws.editWorkspaces([x.workspaceId], () => [{ base: staleBase, edited: { ...staleBase, backend: { ...staleBase.backend, credentialRef: 'youtrack-a' } } }], check);
+      expect(r).toMatchObject({ ok: false, code: 'check', error: expect.stringContaining('https://b.example') });
+      expect(await docOf(ws, x.workspaceId)).toEqual(before);
+      expect(await rev(ws, x.workspaceId)).toBe(2);
+    });
+
+    it('a create that binds a reference to another tracker is refused in its transaction, and nothing is created', async () => {
+      const { ws } = open();
+      await ws.create(at('ws-cccccccccccc', 'Owner', 'https://a.example', 'youtrack-a'));
+      await expect(ws.create(at('ws-dddddddddddd', 'New', 'https://b.example', 'youtrack-a'), { check })).rejects.toBeInstanceOf(WorkspaceCheckRefusedError);
+      expect(await ws.get('ws-dddddddddddd')).toBeNull();
+      await expect(ws.create(at('ws-eeeeeeeeeeee', 'Shared', 'https://a.example', 'youtrack-a'), { check })).resolves.toBe(1);
+    });
+
+    it('legacy youtrack-1 at the boundary: the Settings server only; unknown is refused', async () => {
+      const { ws } = open();
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://other.example', null);
+      await ws.create(x);
+      expect(await bind(ws, x, 'youtrack-1')).toMatchObject({ ok: false, code: 'check' });
+      const unknown: WorkspaceWriteCheck = (edit, all) => trackerBindingWriteRefusal(edit, all, { youtrack: null, jira: null });
+      const y = at('ws-bbbbbbbbbbbb', 'Y', 'https://youtrack.example.com', null);
+      await ws.create(y);
+      const ry = await ws.editWorkspaces([y.workspaceId], (cur) => [{ base: cur.get(y.workspaceId)!, edited: { ...cur.get(y.workspaceId)!, backend: { ...cur.get(y.workspaceId)!.backend, credentialRef: 'youtrack-1' } } }], unknown);
+      expect(ry).toMatchObject({ ok: false, code: 'check', error: expect.stringContaining('cannot be established') });
+      expect(await bind(ws, y, 'youtrack-1')).toMatchObject({ ok: true });
+    });
+
+    // Final A1 correction: a stale editor's reference, bound to nothing yet, never lands on another tracker.
+    const moveTo = (ws: WorkspaceStore, id: string, serverUrl: string, credentialRef: string | null = null) =>
+      ws.editWorkspaces([id], (cur) => [{ base: cur.get(id)!, edited: { ...cur.get(id)!, backend: { kind: 'youtrack', serverUrl, credentialRef } } }], check);
+
+    it('a stale editor selecting a reference bound to nothing, after a concurrent move, is refused; document and revision unchanged', async () => {
+      const { ws } = open();
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://a.example', null);
+      await ws.create(x);
+      const staleBase = (await docOf(ws, x.workspaceId))!;
+      // Deterministic order: the concurrent move commits first, then the stale editor saves.
+      expect(await moveTo(ws, x.workspaceId, 'https://b.example')).toMatchObject({ ok: true });
+      const before = await docOf(ws, x.workspaceId);
+      // "youtrack-fresh" is bound to nothing on this computer: only the editor's intent says A.
+      const r = await ws.editWorkspaces([x.workspaceId], () => [{ base: staleBase, edited: { ...staleBase, backend: { ...staleBase.backend, credentialRef: 'youtrack-fresh' } } }], check);
+      expect(r).toMatchObject({ ok: false, code: 'check', error: expect.stringMatching(/youtrack-fresh[\s\S]*[Rr]eopen/) });
+      expect(await docOf(ws, x.workspaceId)).toEqual(before);
+      expect(await rev(ws, x.workspaceId)).toBe(2);
+    });
+
+    it('an unrelated stale rename still merges onto the concurrent move; a deliberate move with its reference is allowed', async () => {
+      const { ws } = open();
+      const x = at('ws-aaaaaaaaaaaa', 'X', 'https://a.example', null);
+      await ws.create(x);
+      const staleBase = (await docOf(ws, x.workspaceId))!;
+      expect(await moveTo(ws, x.workspaceId, 'https://b.example')).toMatchObject({ ok: true });
+      const renamed = await ws.editWorkspaces([x.workspaceId], () => [{ base: staleBase, edited: { ...staleBase, name: 'Renamed' } }], check);
+      expect(renamed).toMatchObject({ ok: true, revisions: { [x.workspaceId]: 3 } });
+      expect(await docOf(ws, x.workspaceId)).toMatchObject({ name: 'Renamed', backend: { serverUrl: 'https://b.example', credentialRef: null } });
+      // Reopened on the current tracker, the reference is deliberately chosen for B.
+      expect(await bind(ws, x, 'youtrack-fresh')).toMatchObject({ ok: true, revisions: { [x.workspaceId]: 4 } });
+      // A deliberate change of tracker and reference together.
+      expect(await moveTo(ws, x.workspaceId, 'https://c.example', 'youtrack-c')).toMatchObject({ ok: true, revisions: { [x.workspaceId]: 5 } });
+    });
+
+    it('Settings identity freshness: the identity is read inside the write gate turn, after a Settings change queued ahead of it', async () => {
+      const { ws } = open();
+      const onA = at('ws-aaaaaaaaaaaa', 'On A', 'https://a.example', null);
+      await ws.create(onA);
+      const gate = new ApplicationWriteGate(() => ({ lockState: () => ({ state: 'unlocked' as const }) }));
+      let settingsServer = 'https://a.example';
+      const identities = async (): Promise<LegacyTrackerIdentities> => ({ youtrack: settingsServer, jira: null });
+      let release!: () => void;
+      const held = new Promise<void>((r) => { release = r; });
+      // Another write holds the gate; a Settings save (moving the Settings server to B) queues behind it,
+      // and then the youtrack-1 binding for A queues behind that: no sleeps, only queue order.
+      const holder = gate.run(() => held, 'none');
+      const settingsSave = gate.run(() => { settingsServer = 'https://b.example'; }, 'none');
+      const write = withFreshBindingCheck(gate, { workspaces: [onA.workspaceId] }, identities, (c) =>
+        ws.editWorkspaces([onA.workspaceId], (cur) => [{ base: cur.get(onA.workspaceId)!, edited: { ...cur.get(onA.workspaceId)!, backend: { ...cur.get(onA.workspaceId)!.backend, credentialRef: 'youtrack-1' } } }], c));
+      release();
+      await holder;
+      await settingsSave;
+      // When the write runs, youtrack-1 belongs to B: binding it on A is refused, and nothing changes.
+      expect(await write).toMatchObject({ ok: false, code: 'check', error: expect.stringContaining('youtrack-1') });
+      expect(await rev(ws, onA.workspaceId)).toBe(1);
+      // Positive control: the same binding for the current Settings server is allowed.
+      const onB = at('ws-bbbbbbbbbbbb', 'On B', 'https://b.example', null);
+      await ws.create(onB);
+      expect(await withFreshBindingCheck(gate, { workspaces: [onB.workspaceId] }, identities, (c) => bind2(ws, onB, 'youtrack-1', c))).toMatchObject({ ok: true });
+    });
+    const bind2 = (ws: WorkspaceStore, d: WorkspaceDocument, ref: string, c: WorkspaceWriteCheck) =>
+      ws.editWorkspaces([d.workspaceId], (cur) => [{ base: cur.get(d.workspaceId)!, edited: { ...cur.get(d.workspaceId)!, backend: { ...cur.get(d.workspaceId)!.backend, credentialRef: ref } } }], c);
   });
 
   it("the lock's own operation may write its workspace", async () => {

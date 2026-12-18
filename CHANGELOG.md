@@ -253,6 +253,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A workspace whose YouTrack credential does not resolve is no longer shown as empty**
+  (VERM-233). Under per-workspace storage, when the active workspace's credential reference did
+  not resolve on this computer, its project list, searches and several board reads (Priority
+  Desk, Daily Review, focus) answered with nothing, so the workspace looked as if it had no
+  projects. Those reads now fail with a typed credential failure that names the reference, never
+  its value, command or file path, and no other credential is tried. The connection banner, the
+  rail, the Add projects picker, the Priority Desk and Settings say why, show where the reference
+  reads its token on this computer, and offer to store a token when nothing configured outranks
+  a stored one. A Jira workspace, which has no YouTrack projects, still shows none without a
+  warning.
+
+  Every project-list failure is now named for what it is: a reference that is missing here or
+  names none, a configured source that failed, a rejected token (401), an account not permitted to
+  list projects (403), no answer, or a tracker server error (5xx). A YouTrack that answers with no
+  projects is not a failure. The banner and Settings identify the workspace and its reference, and
+  the remedy fits the failure: a reference that names none opens the workspace's new tracker
+  credential editor, a rejected token can be replaced for that reference only, and no answer or a
+  server error offers Try again, never a token. Both Priority Desk modes show the failure rather
+  than empty slots or zero candidates, and recover once the connection is back. Add projects
+  refuses to save membership, including through Save and quit, while the project list cannot be
+  read or is being read again; the existing membership and the unsaved ticks are both kept.
+
+  A tracker credential reference is used only for the tracker it belongs to on this computer. The
+  main process refuses, when a workspace is saved and again before any connection, a reference
+  bound here to another YouTrack server, to a Jira site, or to Anthropic, or one that is the other
+  tracker's Settings credential, so that credential is never read or sent. Sharing a reference
+  between workspaces on the same tracker, and binding a new one, are still allowed. The tracker
+  credential editor shows which tracker the reference is for, and is also available under
+  machine-local storage, where it saves to this computer's state database only. The reconnect
+  advice follows the source the reference actually reads: one read from OpenBao is repaired there,
+  and a token that would not be used is never offered. Add projects also refuses to save while a
+  fresh read of the project list is still in progress over a cached one.
+
+  The binding is checked where the workspace is written: inside the state database's transaction
+  under machine-local storage, and in the serialized article write under per-workspace storage,
+  against the merged document and the workspaces as stored at that moment. Two edits made at the
+  same time can no longer each bind one unused reference to a different tracker, and an edit made
+  before the workspace moved to another server cannot bind a reference through the merge. Edits
+  binding one reference on one tracker still both save. A reference is saved only for the tracker
+  the editor chose it for: if the workspace's tracker or reference was changed elsewhere while it
+  was being edited, the save is refused, even for a reference no workspace uses yet, and the
+  editor is reopened to choose again. An unrelated change made meanwhile, such as a rename, still
+  merges. Under machine-local storage the Settings YouTrack server used for this check is read
+  when the write takes its turn, so a Settings change made just before is always respected. Under
+  per-workspace storage, writes are ordered within this application only; this is not a
+  transaction shared with other computers, and every connection checks the binding again.
+
+  The Settings credentials are used only where their tracker is known. `youtrack-1` belongs to the
+  Settings YouTrack server; when that server is not known, the reference is reported as
+  unresolved rather than used. Under per-workspace storage, `jira-1` belongs to the site in the
+  Settings Jira profile, and a workspace on another site, or with no profile recorded, is refused
+  before its credential is read. Under machine-local storage the Settings Jira site is not
+  recorded on the computer, so `jira-1` is reported as unresolved and Vermilian does not read a
+  configuration article to find it. Workspaces that already use `jira-1` for that site do not
+  count as evidence. To recover, bind a site-specific reference in Manage workspaces (Tracker
+  credential…). Legacy storage handles `jira-1` as before.
+
 - **Runway: a ticket with an open prerequisite no longer reads as Blocked** (VERM-267). A ticket moved
   from BLOCKED to In Progress looked stuck, however often the Runway was refreshed, because an open
   prerequisite and a blocked status shared one word. Each Runway row now shows the ticket's own

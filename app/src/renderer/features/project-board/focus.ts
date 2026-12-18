@@ -140,6 +140,10 @@ export function useActiveWorkspaceProjectShortNames(): string[] {
 export function useWorkspaceFocusRankHolders(): {
   byRank: Map<FocusRank, FocusRankHolder[]>;
   isLoading: boolean;
+  /** A project's issues could not be read: the holders are unknown, not absent (VERM-233). */
+  error: unknown;
+  /** Reads every project's issues again. */
+  refetch: () => void;
 } {
   const projectShortNames = useActiveWorkspaceProjectShortNames();
   const results = useQueries({
@@ -158,6 +162,8 @@ export function useWorkspaceFocusRankHolders(): {
   return {
     byRank,
     isLoading: projectShortNames.length > 0 && results.every((r) => !r.data),
+    error: results.find((r) => r.isError)?.error ?? null,
+    refetch: () => { for (const r of results) void r.refetch(); },
   };
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  checkImportedCredentialRef, credentialRefBindings, exportViolations, matchMembership,
+  checkImportedCredentialRef, checkTrackerCredentialBinding, credentialRefBindings, trackerBindingChanged, trackerBindingWriteRefusal, exportViolations, matchMembership,
   normaliseTrackerServer, sameTracker, trackerIdentityOf, type TrackerIdentity,
 } from './trackerIdentity';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceBackend, type WorkspaceDocument } from './workspaceSchema';
@@ -168,5 +168,198 @@ describe('export screening (VERM-248, ADR-0015 D5)', () => {
   it('each place is reported once', () => {
     const v = exportViolations({ credentialSources: { youtrack: { command: 'echo perm:abcd.ZWxsbw==.abcdefghijklmnop' } } });
     expect(v).toEqual([expect.objectContaining({ path: 'credentialSources', code: 'credential-source' })]);
+  });
+});
+
+describe('trackerBindingWriteRefusal: the write-boundary check (VERM-233 review, A1)', () => {
+  const yt = (id: string, server: string, ref: string | null) =>
+    ({ ...doc(id, { kind: 'youtrack', serverUrl: server, credentialRef: ref }), ai: { credentialRef: 'anthropic-home' } });
+  const legacy = { youtrack: 'https://youtrack.a.example', jira: null };
+  const A = 'https://youtrack.a.example';
+  const B = 'https://youtrack.b.example';
+  // An edit with no concurrent change: the editor's document is the merged one.
+  const boundAsEdited = (stored: WorkspaceDocument, merged: WorkspaceDocument) => ({ stored, merged, edited: merged });
+
+  it('the second of two competing bindings of one reference to different trackers is refused against the stored first', () => {
+    const x = yt('wx', A, null);
+    const y = yt('wy', B, null);
+    // First write: nothing binds "youtrack-new" yet.
+    expect(trackerBindingWriteRefusal(boundAsEdited(x, { ...x, backend: { ...x.backend, credentialRef: 'youtrack-new' } }), [x, y], legacy)).toBeNull();
+    const afterFirst = [{ ...x, backend: { ...x.backend, credentialRef: 'youtrack-new' } }, y];
+    expect(trackerBindingWriteRefusal(boundAsEdited(y, { ...y, backend: { ...y.backend, credentialRef: 'youtrack-new' } }), afterFirst, legacy)).toMatch(/youtrack-new/);
+  });
+
+  it('two bindings of one reference to the same tracker are both allowed', () => {
+    const x = yt('wx', A, null);
+    const y = yt('wy', `${A}/`, null);
+    const afterFirst = [{ ...x, backend: { ...x.backend, credentialRef: 'youtrack-new' } }, y];
+    expect(trackerBindingWriteRefusal(boundAsEdited(y, { ...y, backend: { ...y.backend, credentialRef: 'youtrack-new' } }), afterFirst, legacy)).toBeNull();
+  });
+
+  it('a stale edit is checked as merged: the tracker it was made against has since changed', () => {
+    // Stored now: wx moved to B. The stale edit adds "youtrack-a", bound to A by wz.
+    const stored = yt('wx', B, null);
+    const merged = yt('wx', B, 'youtrack-a');
+    // As merged, against the other workspaces (the editor saw B, so only the binding rule decides).
+    expect(trackerBindingWriteRefusal({ stored, merged, edited: merged }, [stored, yt('wz', A, 'youtrack-a')], legacy)).toMatch(/not YouTrack https:\/\/youtrack\.b\.example/);
+  });
+
+  it('a write that leaves the reference and tracker as stored is never held up', () => {
+    const stored = yt('wx', B, 'youtrack-a');
+    expect(trackerBindingWriteRefusal({ stored, merged: { ...stored, name: 'Renamed' }, edited: { ...yt('wx', A, 'youtrack-a'), name: 'Renamed' } }, [stored, yt('wz', A, 'youtrack-a')], legacy)).toBeNull();
+  });
+
+  // Final A1 correction: the binding the editor chose is the one written, or nothing is.
+  it('a stale editor binding a reference bound to nothing, after a concurrent move, is refused: the editor chose it for A', () => {
+    const stored = yt('wx', B, null);
+    const edited = yt('wx', A, 'youtrack-fresh');
+    const merged = yt('wx', B, 'youtrack-fresh');
+    const r = trackerBindingWriteRefusal({ stored, merged, edited }, [stored], legacy);
+    expect(r).toMatch(/youtrack-fresh/);
+    expect(r).toMatch(/https:\/\/youtrack\.b\.example/);
+    expect(r).toMatch(/[Rr]eopen/);
+    expect(r).toMatch(/Nothing was saved/);
+  });
+
+  it('a stale editor that moves the tracker under a reference chosen meanwhile is refused too', () => {
+    // Meanwhile another edit bound "youtrack-fresh" for A; this editor, unaware, moves to B.
+    const stored = yt('wx', A, 'youtrack-fresh');
+    const edited = yt('wx', B, null);
+    const merged = yt('wx', B, 'youtrack-fresh');
+    expect(trackerBindingWriteRefusal({ stored, merged, edited }, [stored], legacy)).toMatch(/youtrack-fresh/);
+  });
+
+  it('a deliberate change of tracker and reference together is allowed, and so is clearing the reference', () => {
+    const stored = yt('wx', A, null);
+    const moved = yt('wx', B, 'youtrack-fresh');
+    expect(trackerBindingWriteRefusal({ stored, merged: moved, edited: moved }, [stored], legacy)).toBeNull();
+    // Clearing a reference binds nothing, whatever moved meanwhile.
+    expect(trackerBindingWriteRefusal({ stored: yt('wx', B, 'youtrack-fresh'), merged: yt('wx', B, null), edited: yt('wx', A, null) }, [], legacy)).toBeNull();
+  });
+
+  it('an unrelated rename merged onto a concurrent move and binding passes', () => {
+    const stored = yt('wx', B, 'youtrack-fresh');
+    const merged = { ...stored, name: 'Renamed' };
+    expect(trackerBindingWriteRefusal({ stored, merged, edited: { ...yt('wx', A, null), name: 'Renamed' } }, [stored], legacy)).toBeNull();
+  });
+});
+
+describe('checkTrackerCredentialBinding (VERM-233 review)', () => {
+  const yt = (id: string, server: string, ref: string | null, ai: string | null = 'anthropic-home') =>
+    ({ ...doc(id, { kind: 'youtrack', serverUrl: server, credentialRef: ref }), ai: { credentialRef: ai } });
+  const jira = (id: string, site: string, ref: string | null) =>
+    doc(id, { kind: 'jira', siteUrl: site, email: 'user@example.com', cloudId: '', credentialRef: ref });
+  const ctx = (workspaces: WorkspaceDocument[], youtrack: string | null = null, jira: string | null = null) => ({ workspaces, legacy: { youtrack, jira } });
+  const A = 'https://youtrack.a.example';
+  const B = 'https://youtrack.b.example';
+
+  it('no reference sends nothing and is allowed', () => {
+    expect(checkTrackerCredentialBinding(yt('w1', A, null), ctx([]))).toMatchObject({ ok: true, binding: 'none' });
+  });
+
+  it('a reference bound to nothing is the user\'s deliberate new binding', () => {
+    expect(checkTrackerCredentialBinding(yt('w1', A, 'youtrack-new'), ctx([yt('w2', B, 'youtrack-b')]))).toMatchObject({ ok: true, binding: 'explicit', tracker: YT_A });
+  });
+
+  it('a reference shared with workspaces on the same tracker is allowed, however the URL is written', () => {
+    const peers = [yt('w2', `${A}/`, 'youtrack-shared'), yt('w3', 'https://YOUTRACK.a.example', 'youtrack-shared')];
+    expect(checkTrackerCredentialBinding(yt('w1', A, 'youtrack-shared'), ctx(peers))).toMatchObject({ ok: true, binding: 'existing' });
+  });
+
+  it('the workspace\'s own stored copy never counts as a binding', () => {
+    expect(checkTrackerCredentialBinding(yt('w1', A, 'youtrack-own'), ctx([yt('w1', B, 'youtrack-own')]))).toMatchObject({ ok: true });
+  });
+
+  it('a reference bound to another YouTrack instance is refused, naming both servers', () => {
+    const r = checkTrackerCredentialBinding(yt('w1', A, 'youtrack-b'), ctx([yt('w2', B, 'youtrack-b')]));
+    expect(r).toMatchObject({ ok: false, code: 'mismatch', ref: 'youtrack-b' });
+    expect(!r.ok && r.message).toContain(B);
+    expect(!r.ok && r.message).toContain(A);
+  });
+
+  it('a reference bound to this tracker and another is ambiguous and refused', () => {
+    const r = checkTrackerCredentialBinding(yt('w1', A, 'youtrack-x'), ctx([yt('w2', A, 'youtrack-x'), yt('w3', B, 'youtrack-x')]));
+    expect(r).toMatchObject({ ok: false, code: 'ambiguous' });
+  });
+
+  it("a Jira workspace's reference is never used for YouTrack, nor the reverse", () => {
+    expect(checkTrackerCredentialBinding(yt('w1', A, 'jira-work'), ctx([jira('w2', 'https://a.atlassian.net', 'jira-work')])))
+      .toMatchObject({ ok: false, code: 'mismatch' });
+    expect(checkTrackerCredentialBinding(jira('w1', 'https://a.atlassian.net', 'youtrack-home'), ctx([yt('w2', A, 'youtrack-home')])))
+      .toMatchObject({ ok: false, code: 'mismatch' });
+  });
+
+  it('an Anthropic reference, any workspace\'s or the legacy one, is never a tracker credential', () => {
+    expect(checkTrackerCredentialBinding(yt('w1', A, 'anthropic-home'), ctx([yt('w2', B, 'youtrack-b', 'anthropic-home')])))
+      .toMatchObject({ ok: false, code: 'other-service' });
+    expect(checkTrackerCredentialBinding(yt('w1', A, 'anthropic-mine', 'anthropic-mine'), ctx([]))).toMatchObject({ ok: false, code: 'other-service' });
+    expect(checkTrackerCredentialBinding(yt('w1', A, 'anthropic-1', null), ctx([]))).toMatchObject({ ok: false, code: 'other-service' });
+  });
+
+  it('the legacy references keep to their own kind', () => {
+    expect(checkTrackerCredentialBinding(yt('w1', A, 'jira-1'), ctx([], A, 'https://a.atlassian.net'))).toMatchObject({ ok: false, code: 'other-service' });
+    expect(checkTrackerCredentialBinding(jira('w1', 'https://a.atlassian.net', 'youtrack-1'), ctx([], A, 'https://a.atlassian.net'))).toMatchObject({ ok: false, code: 'other-service' });
+  });
+
+  describe('legacy identity (VERM-233 review, A2)', () => {
+    it('youtrack-1: matching the Settings server is allowed, another server is refused, an unknown Settings server is unresolved', () => {
+      expect(checkTrackerCredentialBinding(yt('w1', A, 'youtrack-1'), ctx([], `${A}/`))).toMatchObject({ ok: true, binding: 'existing' });
+      expect(checkTrackerCredentialBinding(yt('w1', B, 'youtrack-1'), ctx([], A))).toMatchObject({ ok: false, code: 'mismatch' });
+      const unknown = checkTrackerCredentialBinding(yt('w1', B, 'youtrack-1'), ctx([]));
+      expect(unknown).toMatchObject({ ok: false, code: 'unresolved' });
+      expect(!unknown.ok && unknown.message).toMatch(/cannot be established/);
+      expect(checkTrackerCredentialBinding(yt('w1', A, 'youtrack-1'), ctx([], 'not a url'))).toMatchObject({ ok: false, code: 'unresolved' });
+    });
+
+    it('youtrack-1: other workspaces never stand in for the Settings server', () => {
+      // Every stored workspace agrees on B, but the Settings server is unknown: still unresolved.
+      expect(checkTrackerCredentialBinding(yt('w1', B, 'youtrack-1'), ctx([yt('w2', B, 'youtrack-1'), yt('w3', B, 'youtrack-1')]))).toMatchObject({ ok: false, code: 'unresolved' });
+      // And with it known as A, B's stored agreement is a mismatch.
+      expect(checkTrackerCredentialBinding(yt('w1', B, 'youtrack-1'), ctx([yt('w2', B, 'youtrack-1')], A))).toMatchObject({ ok: false, code: 'mismatch' });
+    });
+
+    it('jira-1: matching the Settings Jira site is allowed, another site is refused, an unknown site is unresolved', () => {
+      const site = 'https://a.atlassian.net';
+      expect(checkTrackerCredentialBinding(jira('w1', `${site}/`, 'jira-1'), ctx([], A, site))).toMatchObject({ ok: true, binding: 'existing' });
+      expect(checkTrackerCredentialBinding(jira('w1', 'https://b.atlassian.net', 'jira-1'), ctx([], A, site))).toMatchObject({ ok: false, code: 'mismatch' });
+      const unknown = checkTrackerCredentialBinding(jira('w1', site, 'jira-1'), { workspaces: [jira('w2', site, 'jira-1')], legacy: { youtrack: A, jira: null, jiraUnknownBecause: 'Under machine-local storage the Settings Jira site is not recorded on this computer.' } });
+      expect(unknown).toMatchObject({ ok: false, code: 'unresolved' });
+      expect(!unknown.ok && unknown.message).toMatch(/machine-local/);
+    });
+
+    it('legacy storage keeps jira-1 as before: bound only by the workspaces that hold it', () => {
+      const legacy = { youtrack: A, jira: null, jiraUnchecked: true };
+      expect(checkTrackerCredentialBinding(jira('w1', 'https://a.atlassian.net', 'jira-1'), { workspaces: [], legacy })).toMatchObject({ ok: true, binding: 'explicit' });
+      expect(checkTrackerCredentialBinding(jira('w1', 'https://b.atlassian.net', 'jira-1'), { workspaces: [jira('w2', 'https://a.atlassian.net', 'jira-1')], legacy })).toMatchObject({ ok: false, code: 'mismatch' });
+    });
+
+    it('a site-specific reference is the deliberate binding that recovers an unresolved jira-1 workspace', () => {
+      const site = 'https://a.atlassian.net';
+      expect(checkTrackerCredentialBinding(jira('w1', site, 'jira-a'), ctx([jira('w2', site, 'jira-1')]))).toMatchObject({ ok: true, binding: 'explicit' });
+    });
+
+    it('moving a youtrack-1 workspace onto the Settings server is allowed: the Settings server alone is its binding', () => {
+      expect(checkTrackerCredentialBinding(yt('w1', A, 'youtrack-1'), { ...ctx([], A), previous: yt('w1', B, 'youtrack-1').backend })).toMatchObject({ ok: true });
+    });
+  });
+
+  it('moving a workspace to another server keeps its old binding until the reference changes', () => {
+    const moved = yt('w1', B, 'youtrack-a');
+    expect(checkTrackerCredentialBinding(moved, { ...ctx([]), previous: yt('w1', A, 'youtrack-a').backend })).toMatchObject({ ok: false, code: 'mismatch' });
+    expect(checkTrackerCredentialBinding(yt('w1', B, 'youtrack-b2'), { ...ctx([]), previous: yt('w1', A, 'youtrack-a').backend })).toMatchObject({ ok: true });
+  });
+
+  it('a workspace with no usable server URL uses no reference', () => {
+    expect(checkTrackerCredentialBinding(yt('w1', 'not a url', 'youtrack-a'), ctx([]))).toMatchObject({ ok: false, code: 'no-tracker' });
+  });
+
+  it('trackerBindingChanged: only the reference or the tracker', () => {
+    const base = yt('w1', A, 'youtrack-a');
+    const renamed: WorkspaceDocument = { ...base, name: 'Renamed' };
+    expect(trackerBindingChanged(base, renamed)).toBe(false);
+    expect(trackerBindingChanged(base, yt('w1', `${A}/`, 'youtrack-a'))).toBe(false);
+    expect(trackerBindingChanged(base, yt('w1', A, 'youtrack-b'))).toBe(true);
+    expect(trackerBindingChanged(base, yt('w1', B, 'youtrack-a'))).toBe(true);
+    expect(trackerBindingChanged(null, base)).toBe(true);
   });
 });

@@ -71,6 +71,11 @@ export interface ReconnectAdvice {
  * again: an unknown reference might read from a command, a file or Settings.
  */
 export function jiraReconnectAdvice(lookup: CredentialStatusLookup, credentialRef: string | null): ReconnectAdvice {
+  return credentialFixAdvice(lookup, credentialRef, 'Jira');
+}
+
+/** The same advice for either tracker's credential reference (VERM-233). */
+export function credentialFixAdvice(lookup: CredentialStatusLookup, credentialRef: string | null, tracker: 'Jira' | 'YouTrack'): ReconnectAdvice {
   const advice = (text: string, canEnterToken = false, statusUnavailable = false): ReconnectAdvice => ({ canEnterToken, statusUnavailable, text });
   if (!credentialRef) return advice('This workspace names no credential reference. Edit the workspace to choose one.');
   if (lookup.state === 'loading') return advice(`Checking how "${credentialRef}" reads its token on this host…`);
@@ -81,15 +86,24 @@ export function jiraReconnectAdvice(lookup: CredentialStatusLookup, credentialRe
   if (status.credentialRef !== credentialRef) {
     return advice(`Could not check how "${credentialRef}" reads its token on this host.`, false, true);
   }
-  if (status.legacy) return advice(`"${credentialRef}" is the Jira token from Settings. Replace it there, then try again.`);
+  // The resolver's own selection, in its order: OpenBao outranks every local
+  // source, so nothing stored here would be used (VERM-233 review).
+  if (status.selected === 'openbao') {
+    return advice(
+      `"${credentialRef}" is read from OpenBao for this workspace, so a token stored here would not be used. ` +
+        'Repair it in Settings under OpenBao (sign in again, or have the server unsealed or the access policy or stored value fixed), then try again.',
+    );
+  }
+  if (status.legacy) return advice(`"${credentialRef}" is the ${tracker} token from Settings. Replace it there, then try again.`);
   if (status.commandConfigured) {
     return advice(`"${credentialRef}" reads its token from a command on this host. Update what that command returns, then try again.`);
   }
   if (status.fileConfigured) {
     return advice(`"${credentialRef}" reads its token from a file on this host. Put the new token in that file, then try again.`);
   }
-  return advice(
-    `Create a new Jira API token for this account and enter it here; it is stored encrypted on this host as "${credentialRef}".`,
-    true,
-  );
+  if (status.selected !== null && status.selected !== 'safeStorage') {
+    return advice(`Could not tell how "${credentialRef}" reads its token on this host.`, false, true);
+  }
+  const what = tracker === 'Jira' ? 'a new Jira API token for this account' : 'a YouTrack permanent token for this account';
+  return advice(`Create ${what} and enter it here; it is stored encrypted on this host as "${credentialRef}".`, true);
 }

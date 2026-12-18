@@ -12,7 +12,7 @@ export const credentialRefStatusQueryKey = (credentialRef: string) => ['credenti
 // remounts this view, and the reason must still be shown (VERM-248).
 export const credentialRefSaveErrorQueryKey = (credentialRef: string) => ['credential-ref-save-error', credentialRef] as const;
 
-const WRITE_FAILURES: Record<Exclude<CredentialRefWriteResult, { ok: true }>['reason'], string> = {
+export const WRITE_FAILURES: Record<Exclude<CredentialRefWriteResult, { ok: true }>['reason'], string> = {
   'invalid-reference': 'The credential reference is not valid.',
   'legacy-reference': 'A legacy credential is replaced in Settings.',
   'invalid-value': 'That does not look like a single token. Paste just the token.',

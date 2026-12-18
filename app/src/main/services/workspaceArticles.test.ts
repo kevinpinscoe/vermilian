@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { defaultBoardConfig } from '../../shared/boardConfig';
 import { WORKSPACE_SCHEMA_VERSION, serialiseNewWorkspaceDocument, type WorkspaceDocument } from '../../shared/workspaceSchema';
 import { workspaceArticleTitle } from '../../shared/workspaceArticle';
+import { trackerBindingWriteRefusal } from '../../shared/trackerIdentity';
 import {
   MAX_WRITE_ATTEMPTS,
   createWorkspaceArticle,
@@ -528,5 +529,72 @@ describe('results cross IPC as plain data', () => {
       expect(structuredClone(r)).toEqual(r);
       expect(JSON.stringify(r)).not.toContain('source');
     }
+  });
+});
+
+describe('the write check runs on the merged document before the write (VERM-233 review, A1)', () => {
+  it('sees what the article holds now merged with the edit, and a refusal writes nothing', async () => {
+    await createWorkspaceArticle(yt, doc(A));
+    const stale = (await readWorkspaceArticle(yt, A));
+    if (!stale.ok || stale.entry.status !== 'ok') throw new Error('unreadable');
+    const base = stale.entry.document;
+    // Another machine moves the workspace to another server.
+    const moved = await updateWorkspaceArticle(yt, base, { ...base, backend: { kind: 'youtrack', serverUrl: 'https://other.example.com', credentialRef: 'youtrack-1' } });
+    expect(moved.ok).toBe(true);
+    const updatesBefore = yt.calls.update;
+    const seen: Array<{ stored: WorkspaceDocument | null; merged: WorkspaceDocument }> = [];
+    const r = await updateWorkspaceArticle(yt, base, { ...base, backend: { ...base.backend, credentialRef: 'youtrack-2' } }, async (edit) => {
+      seen.push(edit);
+      return 'refused for the test';
+    });
+    expect(r).toMatchObject({ ok: false, reason: 'invalid-edit', message: 'refused for the test' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].stored?.backend).toEqual({ kind: 'youtrack', serverUrl: 'https://other.example.com', credentialRef: 'youtrack-1' });
+    expect(seen[0].merged.backend).toEqual({ kind: 'youtrack', serverUrl: 'https://other.example.com', credentialRef: 'youtrack-2' });
+    expect(yt.calls.update).toBe(updatesBefore);
+  });
+
+  it('a create is checked before anything is created', async () => {
+    const r = await createWorkspaceArticle(yt, doc(B), async (edit) => (edit.stored === null ? 'no' : null));
+    expect(r).toMatchObject({ ok: false, reason: 'invalid-edit' });
+    expect(yt.calls.create).toBe(0);
+    expect(await createWorkspaceArticle(yt, doc(B), async () => null)).toMatchObject({ ok: true, created: true });
+  });
+
+  // Final A1 correction: the editor's own document reaches the check, so its intended tracker is kept.
+  it('a stale editor selecting a reference bound to nothing, after a move elsewhere, is refused; an unrelated rename still merges', async () => {
+    await createWorkspaceArticle(yt, doc(A, { backend: { kind: 'youtrack', serverUrl: 'https://youtrack.example.com', credentialRef: null } }));
+    const stale = await readWorkspaceArticle(yt, A);
+    if (!stale.ok || stale.entry.status !== 'ok') throw new Error('unreadable');
+    const base = stale.entry.document;
+    // Another computer moves the workspace to another server, with no reference.
+    expect((await updateWorkspaceArticle(yt, base, { ...base, backend: { kind: 'youtrack', serverUrl: 'https://other.example.com', credentialRef: null } })).ok).toBe(true);
+    const before = await readWorkspaceArticle(yt, A);
+    const updatesBefore = yt.calls.update;
+    const legacy = { youtrack: null, jira: null };
+    const check = async (edit: Parameters<NonNullable<Parameters<typeof updateWorkspaceArticle>[3]>>[0]) => trackerBindingWriteRefusal(edit, [], legacy);
+    const r = await updateWorkspaceArticle(yt, base, { ...base, backend: { ...base.backend, credentialRef: 'youtrack-fresh' } }, check);
+    expect(r).toMatchObject({ ok: false, reason: 'invalid-edit', message: expect.stringMatching(/youtrack-fresh[\s\S]*[Rr]eopen/) });
+    expect(yt.calls.update).toBe(updatesBefore);
+    expect(await readWorkspaceArticle(yt, A)).toEqual(before);
+    // The same stale editor renaming only merges onto the move.
+    const renamed = await updateWorkspaceArticle(yt, base, { ...base, name: 'Renamed' }, check);
+    expect(renamed).toMatchObject({ ok: true, document: { name: 'Renamed', backend: { serverUrl: 'https://other.example.com', credentialRef: null } } });
+    // Reopened on the current tracker, the reference is deliberately chosen for it.
+    const fresh = await readWorkspaceArticle(yt, A);
+    if (!fresh.ok || fresh.entry.status !== 'ok') throw new Error('unreadable');
+    const cur = fresh.entry.document;
+    expect(await updateWorkspaceArticle(yt, cur, { ...cur, backend: { ...cur.backend, credentialRef: 'youtrack-fresh' } }, check)).toMatchObject({ ok: true });
+  });
+
+  it("the check receives the editor's own document", async () => {
+    await createWorkspaceArticle(yt, doc(A));
+    const read = await readWorkspaceArticle(yt, A);
+    if (!read.ok || read.entry.status !== 'ok') throw new Error('unreadable');
+    const edited = { ...read.entry.document, name: 'Seen' };
+    const seen: unknown[] = [];
+    await updateWorkspaceArticle(yt, read.entry.document, edited, async (e) => { seen.push(e.edited); return null; });
+    await createWorkspaceArticle(yt, doc(B), async (e) => { seen.push(e.edited); return null; });
+    expect(seen).toEqual([edited, doc(B)]);
   });
 });

@@ -41,7 +41,7 @@ const WORKSPACES: Record<string, StandupWorkspace> = {
 const TOKENS: Record<string, WorkspaceYouTrackConnection> = {
   'ws-home': { ok: true, url: 'https://yt.example.com', token: 'fictional-home-token' },
   'ws-work': { ok: true, url: 'https://yt.example.com', token: 'fictional-work-token' },
-  'ws-broken': { ok: false, error: 'YouTrack is unavailable for this workspace: The command for credential youtrack-broken (workspace ws-broken) failed to run or exited with an error.' },
+  'ws-broken': { ok: false, error: 'YouTrack is unavailable for this workspace: The command for credential youtrack-broken (workspace ws-broken) failed to run or exited with an error.', code: 'credential' },
 };
 
 function deps(activeId: string, over: Partial<WorkspaceStandupDeps> = {}) {
@@ -143,7 +143,7 @@ describe('generateWorkspaceStandup — legacy storage (before VERM-53)', () => {
   });
 
   it('is refused when YouTrack is not configured', async () => {
-    const { d } = deps('ws-work', { storage: 'legacy', legacyConnection: async () => ({ ok: false, error: 'YouTrack not configured.' }) });
+    const { d } = deps('ws-work', { storage: 'legacy', legacyConnection: async () => ({ ok: false, error: 'YouTrack not configured.', code: 'credential' as const }) });
     await expect(generateWorkspaceStandup(d)).resolves.toEqual({ ok: false, error: 'YouTrack not configured.' });
   });
 });

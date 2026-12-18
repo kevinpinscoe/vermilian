@@ -165,6 +165,16 @@ export type CredentialFailureReason =
   | 'invalid' // the source produced something that is not a single credential
   | `openbao-${OpenBaoFailureReason}`;
 
+/**
+ * Whether a failure means the reference is missing here — none chosen,
+ * malformed, or nothing configured for it — or that its configured source
+ * failed (VERM-233). Fixed differently: bind or configure the reference, or
+ * repair the source that outranks everything below it.
+ */
+export function credentialFailureKind(reason: CredentialFailureReason): 'missing' | 'source-failed' {
+  return reason === 'not-selected' || reason === 'invalid-reference' || reason === 'no-source' ? 'missing' : 'source-failed';
+}
+
 export interface CredentialFailure {
   workspaceId: string;
   credentialRef: string | null;
