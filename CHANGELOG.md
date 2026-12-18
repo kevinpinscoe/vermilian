@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Move workspaces to this computer: preflight, migration source and preview** (VERM-251,
+  ADR-0015 D8 steps 1–4, I4a). Settings ▸ Workspace storage ▸ *Preview moving workspaces to this
+  computer*:
+  - The preflight refuses, changing nothing, while a timer worklog is held or uncertain, the state
+    database is not healthy or has unfinished operations, the configuration YouTrack cannot be read,
+    or the storage file is unreadable.
+  - The migration source, `migration-sources/migration-source-<installation>-<UTC>/`, is written in
+    one turn of the application write gate. It holds every configuration article as read, plus
+    `app-config.json`, `workspace-storage.json`, `active-workspace.json`, the legacy
+    `workspace-config.json` cache, and verified copies of both databases.
+    - It is private (directory 0700, files 0600).
+    - A manifest records each file's SHA-256, size, mode and modification time, and records a file
+      that does not exist as absent. The manifest is sealed by its own SHA-256.
+    - The source is flushed, renamed into place and then verified by reading it back: checksums,
+      recorded absences, database integrity, and no unexpected files.
+    - Credential stores are never copied.
+  - The preview is built from that source, not a second live read. It lists every workspace,
+    selected, unselected and invalid. Each row shows:
+    - its backend and connection;
+    - its credential status, separate from the project count;
+    - its Runway, Desk, dismissal and preference data on this computer;
+    - why it is or is not pre-selected.
+  - Workspaces using `jira-1` are marked with the manual binding they will need. The active
+    workspace is always selected. An invalid or missing active workspace stops the move before
+    anything is written, and the preview offers repair or a deliberate switch. Invalid workspaces
+    cannot be selected.
+  - Applying a selection is VERM-252; this build writes nothing but the migration source.
+
 - **Rollback compatibility checks, build inventory and retirement procedure** (VERM-250, ADR-0015
   D10, R2). New scripts, run by Kevin and tested only on fixtures (`pnpm test:rollback`, also run by
   `pnpm test`):

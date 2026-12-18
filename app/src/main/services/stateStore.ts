@@ -570,21 +570,27 @@ export class StateStore {
  * (`timer-recovery-*.json` files in the data directory, VERM-168/206/207).
  * A restore never touches the tracker, so it never reverses a submitted worklog.
  */
+/**
+ * Why time from an earlier run may still be logged, held or uncertain: the
+ * timer recovery records in the data directory (VERM-168/206/207). Empty when
+ * there are none. Shared by restore and the migration preflight (ADR-0015 D10).
+ */
+export function timerWorklogBlockers(dataDir: string, action = 'restoring'): string[] {
+  let pending: string[];
+  try {
+    pending = readdirSync(dataDir).filter((n) => /^timer-recovery-.+\.json$/.test(n));
+  } catch {
+    return ['The timer recovery records cannot be read, so held or uncertain worklogs cannot be ruled out'];
+  }
+  return pending.length > 0 ? [`${pending.length} recovered timer worklog(s) are held or uncertain; resolve them before ${action}`] : [];
+}
+
 export function timerSafeguardParticipant(dataDir: string): RestoreParticipant {
   return {
     name: 'timer-worklogs',
     inspect() {
-      let pending: string[];
-      try {
-        pending = readdirSync(dataDir).filter((n) => /^timer-recovery-.+\.json$/.test(n));
-      } catch {
-        return { blockers: ['The timer recovery records cannot be read, so held or uncertain worklogs cannot be ruled out'] };
-      }
-      if (pending.length > 0) {
-        return {
-          blockers: [`${pending.length} recovered timer worklog(s) are held or uncertain; resolve them before restoring`],
-        };
-      }
+      const blockers = timerWorklogBlockers(dataDir);
+      if (blockers.length > 0) return { blockers };
       return {
         notes: [
           'Worklogs submitted since this backup was taken are recorded in the tracker, not locally; a restore never reverses them.',

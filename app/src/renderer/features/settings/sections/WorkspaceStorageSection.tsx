@@ -10,6 +10,7 @@ import type { WorkspaceMigrationResult } from '../../../../shared/workspaceMigra
 import { ACTIVE_WORKSPACE_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY } from '../../workspace-nav/api';
 import { STORAGE_STATUS_QUERY_KEY, previewAllowsActivation, previewLines, storageSummary } from '../storageStatus';
 import styles from '../SettingsView.module.css';
+import { WorkspaceMoveSection } from './WorkspaceMoveSection';
 import modalLayout from '../../../components/ModalLayout.module.css';
 
 type Outcome = { tone: 'positive' | 'negative'; title: string; text: string } | null;
@@ -108,6 +109,8 @@ export function WorkspaceStorageSection() {
         <AttentionBox data-testid="storage-summary" type={summary.tone} title={summary.title} text={summary.text} />
       )}
       {outcome && <AttentionBox data-testid="storage-outcome" type={outcome.tone} title={outcome.title} text={outcome.text} />}
+
+      {v && v.mode !== 'machine-local' && !v.localCorrupt && <WorkspaceMoveSection />}
 
       {canActivate && !joining && (
         <>

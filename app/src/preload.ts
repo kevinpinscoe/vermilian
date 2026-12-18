@@ -233,6 +233,7 @@ const api: VermilianAPI = {
   getStorageStatus: () => ipcRenderer.invoke(IPC.getStorageStatus),
   activateWorkspaceStorage: (args: { confirmed: boolean; jiraWorkspaceName?: string | null }) =>
     ipcRenderer.invoke(IPC.activateWorkspaceStorage, args),
+  previewWorkspaceMove: () => ipcRenderer.invoke(IPC.previewWorkspaceMove),
   returnToLegacyStorage: (args: { confirmed: boolean }) => ipcRenderer.invoke(IPC.returnToLegacyStorage, args),
   enableSharedMembership: (args: { confirmed: boolean }) => ipcRenderer.invoke(IPC.enableSharedMembership, args),
   disableSharedMembership: (args: { confirmed: boolean }) => ipcRenderer.invoke(IPC.disableSharedMembership, args),
