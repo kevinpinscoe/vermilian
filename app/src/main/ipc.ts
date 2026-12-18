@@ -38,7 +38,7 @@ import { inImmediateTransaction } from './services/sqliteStore';
 import { WorkspaceStore, WorkspaceCheckRefusedError, getWorkspaceIn, insertWorkspaceDocumentIn, type LocalEditResult, type LocalWorkspaceEdit, type WorkspaceRead, type WorkspaceState, type WorkspaceWriteCheck } from './services/workspaceStore';
 import { planLayoutWrites, planWorkspaceDelete } from '../shared/workspaceLayout';
 import { e2eFakeCredentialAllowed } from '../shared/e2eFakeCredentials';
-import type { ConfigSyncStatus } from '../shared/ipc';
+import type { ConfigSyncStatus, WorkspaceMovePreviewResult } from '../shared/ipc';
 import {
   IPC,
   type CredentialStatus,
@@ -106,7 +106,9 @@ import type { AppConfig } from '../shared/config';
 import { pruneStaleProjectIds, type VermilianConfig } from '../shared/workspace';
 import { planBoardSave } from '../shared/boardSave';
 import { applyWorkspaceSettings } from '../shared/workspaceSettings';
-import { readConfig, recoverSettings, setSettingsDamageNotifier, settingsDamage, writeConfig } from './services/config';
+import { readConfig, recoverSettings, setSettingsDamageNotifier, settingsDamage, WORKSPACE_KEYED, writeConfig } from './services/config';
+import { buildMigrationPreview, type MigrationCredentialStatus, type MigrationSourceManifest, type PreflightRefusal } from '../shared/machineLocalMigration';
+import { captureMigrationSource, discoverSourceWorkspaces, localDataByWorkspace, migrationPreflight, readArticles, readSourceArticles } from './services/migrationSource';
 import type { SettingsDamage, SettingsRecoveryAction, SettingsRecoveryResult } from '../shared/settingsRecovery';
 import {
   saveSecret,
@@ -232,7 +234,7 @@ import { jiraIssueUrl, toJiraIssueRow, youtrackIssueUrl } from '../shared/jiraIs
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openRunwayDb, RUNWAY_DB_FILENAME } from './services/runwayDb';
-import { StateStore, timerSafeguardParticipant } from './services/stateStore';
+import { StateStore, timerSafeguardParticipant, timerWorklogBlockers } from './services/stateStore';
 import { applicationWriteGate, setWriteGateLockSource, WorkspaceWriteRefusedError, type WriteScope } from './services/applicationWriteGate';
 import { withFreshBindingCheck } from './services/localBindingWrite';
 import { OperationJournal } from './services/operationJournal';
@@ -2478,6 +2480,95 @@ export function registerIpc(): void {
       newGeneration: () => randomUUID(),
     };
   }
+
+  // ─── Move workspaces to this computer: preflight, source, preview (VERM-251) ───
+
+  /** Credential status for one workspace (D5), from its reference, binding and source. Never a secret. */
+  async function moveCredentialStatus(doc: WorkspaceDocument, docs: WorkspaceDocument[], cfg: AppConfig, deps: ActivationDeps): Promise<MigrationCredentialStatus> {
+    const ref = doc.backend.credentialRef;
+    if (ref === null) return { state: 'unresolved', credentialRef: null, message: 'No credential reference is selected for this workspace.' };
+    const binding = checkTrackerCredentialBinding(doc, { workspaces: docs, legacy: await legacyTrackerIdentities(ref, cfg), previous: null });
+    if (!binding.ok) return { state: 'unresolved', credentialRef: ref, message: binding.message };
+    const r = await deps.checkCredential(doc.workspaceId, ref);
+    if (r.ok) return { state: 'resolved', credentialRef: ref };
+    if (r.reason === 'openbao-forbidden') return { state: 'permission-denied', credentialRef: ref, message: r.message };
+    if (r.reason === 'openbao-unreachable' || r.reason === 'openbao-sealed') return { state: 'unavailable', credentialRef: ref, message: r.message };
+    return { state: 'unresolved', credentialRef: ref, message: r.message };
+  }
+
+  ipcMain.handle(IPC.previewWorkspaceMove, async (): Promise<WorkspaceMovePreviewResult> => {
+    const dataDir = app.getPath('userData');
+    const client = await storageClient();
+    const cfg = await readConfig();
+    // Preflight and the source are taken in one turn of the write gate, so no
+    // local write lands between the checks, the article read and the copies.
+    const captured = await applicationWriteGate.run(async (): Promise<{ ok: false; refusals: PreflightRefusal[] } | { ok: true; dir: string; manifest: MigrationSourceManifest }> => {
+      const local = readLocalStorageState();
+      const status = stateStore?.status();
+      const refusals = migrationPreflight({
+        local: { mode: local.state.mode, corrupt: local.corrupt },
+        timerBlockers: timerWorklogBlockers(dataDir, 'moving workspaces'),
+        journal: !status ? { state: 'closed', detail: 'The state database is not open.' } : status.state === 'ready' ? { state: 'ready' } : { state: status.state, detail: status.detail },
+        unfinished: stateStore ? stateStore.unfinishedState() : { state: 'unknown', reason: 'The state database is not open.' },
+        youtrackConfigured: client !== null,
+      });
+      if (refusals.length || !client || !stateStore || local.state.mode === 'machine-local') return { ok: false, refusals };
+      const mode = local.state.mode;
+      const read = await readSourceArticles(client, mode);
+      if (!read.ok) return { ok: false, refusals: [{ code: 'youtrack-unreadable', message: read.message }] };
+      const stored = await readStoredActiveWorkspaceId();
+      const r = captureMigrationSource({
+        dataDir,
+        installationId: stateStore.installationId ?? 'unknown',
+        storageMode: mode,
+        serverUrl: cfg.youtrackUrl,
+        activeWorkspaceId: stored || null,
+        articles: read.articles,
+        now: new Date(),
+      });
+      return r.ok ? r : { ok: false, refusals: [{ code: 'backup-failed', message: r.message }] };
+    }, 'all');
+    if (!captured.ok) return captured;
+
+    // Everything below reads the verified source, never the live files.
+    const { dir, manifest } = captured;
+    const articles = readArticles(dir) ?? [];
+    const found = await discoverSourceWorkspaces(manifest.storageMode, articles, manifest.serverUrl);
+    if (!found.ok) return { ok: false, refusals: [{ code: 'youtrack-unreadable', message: found.message }] };
+    const docs = found.workspaces.flatMap((w) => (w.document ? [w.document] : []));
+    const notes = [...found.notes];
+    let activeWorkspaceId = manifest.activeWorkspaceId;
+    if (activeWorkspaceId === null) {
+      // Never stored on this computer: the workspace Vermilian shows is the active one.
+      const config = articles.find((a) => a.role === 'config');
+      let hint: string;
+      try {
+        const v = config ? (JSON.parse(config.content) as { activeWorkspaceId?: unknown }) : null;
+        hint = typeof v?.activeWorkspaceId === 'string' ? v.activeWorkspaceId : '';
+      } catch {
+        hint = '';
+      }
+      const shown = resolveActiveWorkspace(docs.map((d) => ({ id: d.workspaceId, order: d.order })), '', hint).id;
+      if (shown) {
+        activeWorkspaceId = shown;
+        notes.push(`No active workspace was stored on this computer; ${shown}, the workspace Vermilian shows, is treated as active.`);
+      }
+    }
+    const deps = activationDeps(client!, cfg.youtrackUrl);
+    const credentials: Record<string, MigrationCredentialStatus> = {};
+    for (const d of docs) credentials[d.workspaceId] = await moveCredentialStatus(d, docs, cfg, deps);
+    const preview = buildMigrationPreview({
+      sourceId: manifest.sourceId,
+      createdAt: manifest.createdAt,
+      storageMode: manifest.storageMode,
+      activeWorkspaceId,
+      workspaces: found.workspaces,
+      local: localDataByWorkspace(dir, manifest, WORKSPACE_KEYED),
+      credentials,
+      notes,
+    });
+    return { ok: true, preview };
+  });
 
   function notifyStorageChanged(): void {
     for (const win of BrowserWindow.getAllWindows()) {

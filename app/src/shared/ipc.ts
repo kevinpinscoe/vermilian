@@ -18,6 +18,7 @@ import type {
 import type { CreateFieldOptions } from './createFieldOptions';
 import type { ProjectFieldValues } from './projectFieldValues';
 import type { ActivationResult, RollbackResult, SharedMembershipResult, StorageStatusView } from './storageActivation';
+import type { MigrationPreview, PreflightRefusal } from './machineLocalMigration';
 import type { WorkspaceMigrationOptions, WorkspaceMigrationResult } from './workspaceMigration';
 import type {
   CredentialFailure,
@@ -132,6 +133,7 @@ export const IPC = {
   // VERM-53: migration runs only inside activation; there is no standalone apply.
   getStorageStatus: 'workspaceStorage:status',
   activateWorkspaceStorage: 'workspaceStorage:activate',
+  previewWorkspaceMove: 'workspaceMove:preview',
   returnToLegacyStorage: 'workspaceStorage:returnToLegacy',
   enableSharedMembership: 'workspaceStorage:enableSharedMembership',
   disableSharedMembership: 'workspaceStorage:disableSharedMembership',
@@ -1279,6 +1281,10 @@ export interface VermilianAPI {
   // `confirmed: true`; nothing activates on startup or install.
   getStorageStatus(): Promise<StorageStatusView>;
   activateWorkspaceStorage(args: { confirmed: boolean; jiraWorkspaceName?: string | null }): Promise<ActivationResult>;
+  // Move workspaces to this computer (ADR-0015 D8, VERM-251): the preflight,
+  // a verified migration source, and the preview built from it. Writes only
+  // the migration source; applying a selection is VERM-252.
+  previewWorkspaceMove(): Promise<WorkspaceMovePreviewResult>;
   returnToLegacyStorage(args: { confirmed: boolean }): Promise<RollbackResult>;
   /** Shared project membership on or off (VERM-134); both need confirmed: true. */
   enableSharedMembership(args: { confirmed: boolean }): Promise<SharedMembershipResult>;
@@ -1473,3 +1479,8 @@ export interface StateSalvageResultView {
   markedAppliedUnverified: string[];
   quarantined: string[];
 }
+
+/** The move preview, or every reason it refused (nothing changed). */
+export type WorkspaceMovePreviewResult =
+  | { ok: true; preview: MigrationPreview }
+  | { ok: false; refusals: PreflightRefusal[] };

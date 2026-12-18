@@ -147,7 +147,7 @@ type ConfigChange = (current: AppConfig) => Partial<AppConfig> | null;
 // serializes them with every other local write.
 
 /** The settings kept per workspace, by workspace ID (ADR-0015 D13 preferences). */
-const WORKSPACE_KEYED = ['defaultAssignees', 'allTasksSorts', 'kanbanSorts', 'runwayHostFilters', 'openbaoScopes'] as const;
+export const WORKSPACE_KEYED = ['defaultAssignees', 'allTasksSorts', 'kanbanSorts', 'runwayHostFilters', 'openbaoScopes'] as const;
 
 /**
  * The workspaces whose own settings entries differ between `before` and
