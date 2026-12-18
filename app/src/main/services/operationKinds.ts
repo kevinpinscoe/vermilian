@@ -40,6 +40,14 @@ export interface OperationKindSpec {
    * or Leave unresolved, with its locks kept.
    */
   coordinated?: boolean;
+  /**
+   * The owner finishes it (VERM-252): an interrupted operation whose every
+   * step is recorded as applied is NOT settled `completed` from the records
+   * alone, because its last transaction does more than mark it (migration:
+   * the workspaces flip to `ready` with the completion). It is left
+   * `applied-unverified`, locks kept, for its owner to verify and finish.
+   */
+  ownerFinish?: boolean;
 }
 
 const KIND = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
@@ -94,7 +102,7 @@ const LOCAL_EVIDENCE =
  * every step writes recorded values and checks its marker first.
  */
 export const LOCAL_OPERATION_KINDS: readonly OperationKindSpec[] = [
-  { kind: 'local.workspace-migration', owner: 'workspace', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true },
+  { kind: 'local.workspace-migration', owner: 'workspace', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true, ownerFinish: true },
   { kind: 'local.workspace-import', owner: 'workspace', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true },
   { kind: 'local.workspace-delete', owner: 'workspace', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true },
   { kind: 'local.membership-change', owner: 'membership', idempotent: true, recognition: 'observable', recognizedBy: LOCAL_EVIDENCE, coordinated: true },

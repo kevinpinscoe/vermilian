@@ -18,7 +18,15 @@ import type {
 import type { CreateFieldOptions } from './createFieldOptions';
 import type { ProjectFieldValues } from './projectFieldValues';
 import type { ActivationResult, RollbackResult, SharedMembershipResult, StorageStatusView } from './storageActivation';
-import type { MigrationPreview, PreflightRefusal } from './machineLocalMigration';
+import type {
+  MigrationApplyRequest,
+  MigrationApplyResult,
+  MigrationPreview,
+  MigrationRecoveryAction,
+  MigrationRecoveryResult,
+  MigrationRecoveryStatus,
+  PreflightRefusal,
+} from './machineLocalMigration';
 import type { WorkspaceMigrationOptions, WorkspaceMigrationResult } from './workspaceMigration';
 import type {
   CredentialFailure,
@@ -134,6 +142,9 @@ export const IPC = {
   getStorageStatus: 'workspaceStorage:status',
   activateWorkspaceStorage: 'workspaceStorage:activate',
   previewWorkspaceMove: 'workspaceMove:preview',
+  applyWorkspaceMove: 'workspaceMove:apply',
+  getWorkspaceMoveRecovery: 'workspaceMove:recovery',
+  decideWorkspaceMoveRecovery: 'workspaceMove:recoveryDecide',
   returnToLegacyStorage: 'workspaceStorage:returnToLegacy',
   enableSharedMembership: 'workspaceStorage:enableSharedMembership',
   disableSharedMembership: 'workspaceStorage:disableSharedMembership',
@@ -1285,6 +1296,11 @@ export interface VermilianAPI {
   // a verified migration source, and the preview built from it. Writes only
   // the migration source; applying a selection is VERM-252.
   previewWorkspaceMove(): Promise<WorkspaceMovePreviewResult>;
+  /** Applies Kevin's selection from the migration source the preview was built from (VERM-252). */
+  applyWorkspaceMove(request: MigrationApplyRequest): Promise<MigrationApplyResult>;
+  /** An interrupted move, as startup found it (VERM-252, D13). */
+  getWorkspaceMoveRecovery(): Promise<MigrationRecoveryStatus>;
+  decideWorkspaceMoveRecovery(operationId: string, action: MigrationRecoveryAction): Promise<MigrationRecoveryResult>;
   returnToLegacyStorage(args: { confirmed: boolean }): Promise<RollbackResult>;
   /** Shared project membership on or off (VERM-134); both need confirmed: true. */
   enableSharedMembership(args: { confirmed: boolean }): Promise<SharedMembershipResult>;

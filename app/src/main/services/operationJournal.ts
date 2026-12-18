@@ -273,6 +273,12 @@ export interface BeginInput {
    * records it. A rejection means the operation does not start.
    */
   protect?: (operationId: string) => Promise<void>;
+  /**
+   * The operation's ID, when its owner must name it in what its steps write
+   * (VERM-252: the migration's commit point records it). A fresh UUID;
+   * an ID already in the journal is refused.
+   */
+  operationId?: string;
 }
 
 export interface BackupRecord {
@@ -375,11 +381,15 @@ export class OperationJournal {
     assertNoCredential(input.trackerContext, 'trackerContext');
 
     const installationId = this.store.installationId;
-    const operationId = randomUUID();
+    if (input.operationId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(input.operationId)) {
+      throw new JournalRefusedError('invalid', 'A preset operation ID must be a UUID. Nothing was written.');
+    }
+    const operationId = input.operationId ?? randomUUID();
     const purpose = `The ${input.kind} operation`;
 
     await this.write(purpose, (db, at) => {
       if (!installationId) throw new JournalRefusedError('invalid', 'This installation has no readable installation ID. Nothing was written.');
+      if (readOperation(db, operationId)) throw new JournalRefusedError('invalid', `Operation ${operationId} already exists. Nothing was written.`);
       let repeatOf: OperationIntent['repeatOf'];
       let takeOver: string | null = null;
       if (input.repeatOf) {
@@ -547,7 +557,9 @@ export class OperationJournal {
           const statuses = readOperation(db, operation_id)?.steps.map((s) => s.status) ?? [];
           const coordinated = Boolean(operationKind(op.kind)?.coordinated);
           const decided = coordinated ? decideCoordinated(statuses) : decideFromRecords(statuses);
-          if (decided === 'completed') settle('completed', 'every step was recorded as succeeded before the interruption');
+          if (decided === 'completed' && operationKind(op.kind)?.ownerFinish) {
+            settle('applied-unverified', 'interrupted after every step applied, before its owner finished it: the owner verifies and finishes it, or Kevin decides');
+          } else if (decided === 'completed') settle('completed', 'every step was recorded as succeeded before the interruption');
           else if (decided === 'failed') settle('failed', coordinated ? 'no local step applied (recorded) before the interruption' : 'the tracker rejected a step (recorded) and no step is uncertain');
           else if (coordinated) settle('applied-unverified', 'interrupted: some local steps may have applied; Complete, Discard or Leave unresolved is Kevin\'s decision');
           else settle('applied-unverified', 'interrupted: the outcome is not fully recorded; reconcile against the tracker');
@@ -829,7 +841,7 @@ export class OperationHandle {
    * A step not attempted after a rejection is fine; one not attempted
    * otherwise is a caller error (nothing is committed).
    */
-  async finish(): Promise<FinishResult> {
+  async finish(options: { withinCompletion?: (db: DatabaseSync, at: string) => void } = {}): Promise<FinishResult> {
     if (this.finished) throw new Error(`Operation ${this.operationId} is already finished`);
     this.journal._fault('before-final', this.operationId);
     const status = await this.journal._write('Finishing an operation', (db, at) => {
@@ -847,6 +859,8 @@ export class OperationHandle {
             : to === 'failed'
               ? 'no local step applied'
               : 'a local step did not apply after others did; Complete, Discard or Leave unresolved is Kevin\'s decision';
+        // The owner's last writes (VERM-252), in the transaction that completes it.
+        if (to === 'completed') options.withinCompletion?.(db, at);
         transitionOperation(db, this.operationId, to, at, note);
         if (to !== 'applied-unverified') releaseLocks(db, this.operationId);
         return to;

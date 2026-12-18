@@ -340,6 +340,20 @@ export interface CoordinatedBeginInput {
   /** SHA-256 of the staged input (an import file), checked again before Complete. */
   stagedInputSha256?: string;
   steps: CoordinatedStepPlan[];
+  /** A preset operation ID (a fresh UUID), when a step's values must name it (VERM-252). */
+  operationId?: string;
+}
+
+/**
+ * An owner's hooks into a run or a Complete (VERM-252). `beforeStep` runs
+ * before a step changes anything (a throw stops there: the operation keeps
+ * its locks for recovery). `withinCompletion` runs inside the one state
+ * transaction that marks the operation completed and releases its locks; a
+ * throw writes nothing, and the operation stays unfinished.
+ */
+export interface CoordinatedHooks {
+  beforeStep?: (stepNo: number) => void | Promise<void>;
+  withinCompletion?: (db: DatabaseSync, at: string) => void;
 }
 
 export type CoordinatedFaultPoint = 'before-apply' | 'after-apply' | 'recovery-recorded' | 'recovery-before-apply' | 'recovery-after-apply' | 'recovery-before-final';
@@ -489,6 +503,7 @@ export class CoordinatedOperations {
     const runway = steps.some((s) => s.store === 'runway');
 
     const handle = await this.journal.begin({
+      operationId: input.operationId,
       kind: input.kind,
       workspaceIds: workspaces,
       trackerContext: null,
@@ -722,7 +737,7 @@ export class CoordinatedOperations {
    * releases them (state items) or immediately before it (others, which the
    * locks and the serialization keep unchanged).
    */
-  recover(operationId: string, kind: RecoveryKind, options: { stagedInputSha256?: string } = {}): Promise<{ actionId: string; status: OperationStatus }> {
+  recover(operationId: string, kind: RecoveryKind, options: { stagedInputSha256?: string; hooks?: CoordinatedHooks } = {}): Promise<{ actionId: string; status: OperationStatus }> {
     return this.serial(() => this.recoverSerialized(operationId, kind, options));
   }
 
@@ -740,7 +755,7 @@ export class CoordinatedOperations {
     return next;
   }
 
-  private async recoverSerialized(operationId: string, kind: RecoveryKind, options: { stagedInputSha256?: string }): Promise<{ actionId: string; status: OperationStatus }> {
+  private async recoverSerialized(operationId: string, kind: RecoveryKind, options: { stagedInputSha256?: string; hooks?: CoordinatedHooks }): Promise<{ actionId: string; status: OperationStatus }> {
     const label = kind === 'complete' ? 'Complete' : 'Discard';
     const inspection = await this.inspect(operationId, options.stagedInputSha256);
     const option = kind === 'complete' ? inspection.options.complete : inspection.options.discard;
@@ -779,6 +794,7 @@ export class CoordinatedOperations {
 
     const order = kind === 'discard' ? [...inspection.steps].reverse() : inspection.steps;
     for (const step of order) {
+      if (kind === 'complete') await options.hooks?.beforeStep?.(step.stepNo);
       await this.recoverStep(operationId, actionId, kind, step, images.filter((i) => i.step_no === step.stepNo));
     }
 
@@ -808,6 +824,7 @@ export class CoordinatedOperations {
         );
       }
       insert(db, 'recovery_action', { ...a, status: 'completed', updated_at: at });
+      if (kind === 'complete') options.hooks?.withinCompletion?.(db, at);
       transitionOperation(
         db,
         operationId,
@@ -1013,9 +1030,25 @@ export class CoordinatedHandle {
    * (nothing applied) or `applied-unverified` with its locks kept, for
    * Kevin's recovery decision. Never retried.
    */
-  async run(): Promise<{ operationId: string; status: OperationStatus }> {
-    for (let i = 0; i < this.steps.length; i++) await this.runStep(i + 1);
-    const result = await this.handle.finish();
+  async run(hooks: CoordinatedHooks = {}): Promise<{ operationId: string; status: OperationStatus }> {
+    for (let i = 0; i < this.steps.length; i++) {
+      if (hooks.beforeStep) {
+        try {
+          await hooks.beforeStep(i + 1);
+        } catch (err) {
+          // Stopped before this step changed anything: what applied keeps its locks.
+          let status: OperationStatus = 'applying';
+          try {
+            status = (await this.handle.finish()).status;
+          } catch {
+            // The journal failed: settled at the next start.
+          }
+          throw new CoordinatedStepError(`Stopped before step ${i + 1}: ${(err as Error)?.message ?? String(err)}. Nothing is retried.`, this.operationId, status);
+        }
+      }
+      await this.runStep(i + 1);
+    }
+    const result = await this.handle.finish({ withinCompletion: hooks.withinCompletion });
     return { operationId: this.operationId, status: result.status };
   }
 

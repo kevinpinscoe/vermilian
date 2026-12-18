@@ -369,3 +369,74 @@ export function localDataLabel(l: WorkspaceLocalData, youtrackDismissals: number
   if (l.preferences.length) parts.push(`preferences: ${l.preferences.join(', ')}`);
   return parts.length ? parts.join('; ') : 'none on this computer';
 }
+
+// ─── Apply and recovery (VERM-252, ADR-0015 D8 step 5, D13) ──────────────────
+
+/** Kevin's selection, applied from the migration source the preview was built from. */
+export interface MigrationApplyRequest {
+  sourceId: string;
+  selected: string[];
+}
+
+export interface MigrationCounts {
+  selected: number;
+  preserved: number;
+  quarantined: number;
+}
+
+export type MigrationApplyResult =
+  | { ok: true; operationId: string; counts: MigrationCounts; message: string }
+  | {
+      ok: false;
+      message: string;
+      refusals?: PreflightRefusal[];
+      /** Set when the operation started and now waits for Kevin's recovery decision. */
+      operationId?: string;
+    };
+
+export interface MigrationRecoveryStep {
+  stepNo: number;
+  description: string;
+  /** From the step's own evidence; null when it cannot be read. */
+  applied: boolean | null;
+  evidence: string;
+}
+
+export interface MigrationRecoveryOption {
+  offered: boolean;
+  reasons: string[];
+}
+
+export type MigrationRecoveryAction = 'complete' | 'discard' | 'leave';
+
+/**
+ * What startup found about an interrupted move.
+ * - `finished`: interrupted after the commit point; the rows were verified
+ *   against the migration source and the bookkeeping finished (never replayed).
+ * - `needs-decision`: Kevin decides. Before the commit point this computer is
+ *   still in its old mode; after it, only Leave unresolved is offered when the
+ *   verification fails, and configuration writes stay refused.
+ */
+export type MigrationRecoveryStatus =
+  | { state: 'none' }
+  | { state: 'unavailable'; message: string }
+  | { state: 'finished'; operationId: string; message: string }
+  | {
+      state: 'needs-decision';
+      operationId: string;
+      committed: boolean;
+      workspaces: string[];
+      steps: MigrationRecoveryStep[];
+      problems: string[];
+      unfinishedAction: { kind: 'complete' | 'discard'; appliedSteps: number[] } | null;
+      options: Record<MigrationRecoveryAction, MigrationRecoveryOption>;
+    };
+
+export type MigrationRecoveryResult = { ok: true; status: MigrationRecoveryStatus; message: string } | { ok: false; message: string; status: MigrationRecoveryStatus };
+
+/** What the recovery dialog says before the commit point. */
+export const RECOVERY_BEFORE_COMMIT =
+  'Moving workspaces to this computer was interrupted before it finished. This computer still uses its old workspace storage, and the moved workspaces are hidden and locked until you decide.';
+/** What the recovery dialog says after the commit point. */
+export const RECOVERY_AFTER_COMMIT =
+  'Moving workspaces to this computer was interrupted after this computer switched to its own storage, and the moved workspaces could not be verified. Configuration changes are refused until this is resolved.';

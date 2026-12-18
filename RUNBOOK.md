@@ -1193,6 +1193,48 @@ Every local write passes one in-process gate, which extends the Runway write gat
   discard an interrupted operation on its markers alone: the actual preference images are
   revalidated first, and a conflicting image keeps its locks and is reported for resolution.
 
+### Moving workspaces to this computer: apply and recovery (VERM-252)
+
+ADR-0015 D8 step 5 and D13. Code: `app/src/main/services/workspaceMigrationApply.ts`. The move is
+the coordinated operation `local.workspace-migration`, applied from the verified migration source
+the preview saved (VERM-251), inside the application write gate's exclusive turn:
+
+1. Intent, before-images ("absent from this computer"), after-images and one `workspace_lock` per
+   selected workspace, then the boundary backup. Nothing starts unless these verify. A selected
+   workspace already in the state database is refused.
+2. **Rows:** the selected workspaces are written `migrating` (hidden, locked).
+3. **Verification:** every row is read back and compared with the source's document.
+4. **Commit point:** `workspace-storage.json` is replaced atomically (0600) with schema 2,
+   `machine-local`, `minimum_build` and the `operationId`.
+5. **Finish:** one state transaction flips the rows to `ready`, quarantines invalid documents
+   (source `migration`), raises the database's minimum build, marks the operation `completed` and
+   releases the locks.
+
+Apply also refuses, changing nothing, when the preflight fails again, the source does not verify
+or belongs to another installation, or `workspace-storage.json` or `active-workspace.json`
+changed since the preview (preview again).
+
+**After an interruption** the next start checks the move before any workspace is shown, and a
+banner above every view says what it found:
+
+| Where it stopped | What the computer is in | What is offered |
+|---|---|---|
+| Before the commit point (the storage file does not name the move) | Its old mode; moved rows hidden and locked | Complete (only steps without evidence; rows verified before the commit point), Discard (rows removed; storage file untouched), Leave unresolved |
+| After it, every step evidenced and the rows verify | Machine-local | Nothing to decide: verified and finished, reported once ("nothing was applied again") |
+| After it, verification fails | Machine-local; moved workspaces hidden and locked, so configuration writes are refused | Leave unresolved only; Discard is never offered after the commit point (the way back is Restore to before migration, VERM-253) |
+
+Complete is offered only when the source's seal still matches the one recorded, the images verify
+and no item holds a value the move did not write or start from. Kevin's Complete or Discard is
+recorded before it runs and is itself recoverable (VERM-244). The decision reads the actual
+`workspace-storage.json` and rows, never markers alone; a conflicting value keeps the locks and is
+shown. `app-config.json` (preferences) is not touched by the move.
+
+`local.workspace-migration` is *owner-finished*: an interrupted move whose steps are all recorded
+as applied is settled `applied-unverified`, not `completed`, so its final transaction is never
+skipped. **What to do:** follow the banner; never edit `workspace-storage.json` or the state
+database by hand. A move left unresolved is shown again at every start and recorded as a
+`coordinated-operation` finding.
+
 ## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
 
 **No released version has this.** [ADR-0015](docs/adr/0015-machine-local-workspaces.md) is accepted
