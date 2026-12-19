@@ -7,19 +7,21 @@
 import { BrowserWindow, app, dialog } from 'electron';
 import { rmSync } from 'node:fs';
 import path from 'node:path';
+import { BACKUP_UNENCRYPTED_WARNING } from '../shared/backupArchive';
 import { hasUnsaved } from '../shared/quitGuard';
 import { currentUnsavedState, getUnsavedState, isQuitProtected, restorePorts } from './ipc';
+import { beginLocalDataOperation } from './localDataOperation';
 import {
   RESTORE_STAGING_DIRNAME,
+  STORAGE_FILE,
   applyRestore,
+  describeRestoreFailure,
   discardOpenedBackup,
   openBackupArchive,
   prepareRestore,
   type OpenedBackup,
   type RestorePlan,
 } from './services/backupRestore';
-
-let running = false;
 
 function parentWindow(): BrowserWindow | null {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null;
@@ -50,6 +52,7 @@ export function confirmationDetail(plan: RestorePlan): string {
   const files = plan.files.filter((f) => f.action !== 'unchanged').map((f) => `${f.name} ${FILE_ACTIONS[f.action]}`);
   lines.push(`This replaces ${replaced.join(' and ')}${files.length ? `; settings files: ${files.join(', ')}` : ''}.`);
   if (plan.runway === 'keep') lines.push('The backup has no Runway database, so this computer\'s Runway data is kept.');
+  lines.push(`This computer's workspace storage setting (${STORAGE_FILE}, ${plan.storageMode}) is kept as it is: a restore never changes it.`);
   if (p.workspaces.length > 0) lines.push(`Workspaces in the backup: ${p.workspaces.map((w) => w.name || w.id).join(', ')}.`);
   if (p.foreign) lines.push('The backup was made by another installation of Vermilian.');
   const quarantined = p.unfinishedOperations.filter((o) => o.becomes === 'quarantined');
@@ -58,6 +61,7 @@ export function confirmationDetail(plan: RestorePlan): string {
   lines.push(...p.notes);
   lines.push('Credentials are never in a backup: the tokens set on this computer stay as they are. Nothing is sent to a tracker.');
   lines.push('The current data is kept first (a state database backup, a Runway backup, and a .pre-restore copy of each settings file). Vermilian restarts when the restore is done.');
+  lines.push(BACKUP_UNENCRYPTED_WARNING);
   return lines.join('\n\n');
 }
 
@@ -79,10 +83,17 @@ async function refusalBeforeStart(hooks: RestoreActionHooks): Promise<string | n
   return null;
 }
 
-/** The whole Restore… action. Never throws; a second request while one runs is ignored. */
+/**
+ * The whole Restore… action. Never throws. Holds the one Backup…/Restore…
+ * slot from the first dialog to the last, so a second Restore… or a Backup…
+ * meanwhile is refused with a message rather than interleaved.
+ */
 export async function runRestoreAction(hooks: RestoreActionHooks): Promise<void> {
-  if (running) return;
-  running = true;
+  const slot = beginLocalDataOperation('restore');
+  if (!slot.ok) {
+    await report('error', 'The restore was not started.', slot.message).catch(() => undefined);
+    return;
+  }
   let opened: OpenedBackup | null = null;
   let stagingRoot: string | null = null;
   try {
@@ -160,14 +171,15 @@ export async function runRestoreAction(hooks: RestoreActionHooks): Promise<void>
       hooks.restart();
       return;
     }
-    await report('error', 'The restore did not complete.', outcome.message);
-    // If an earlier step could not be put back, the stores no longer match what is in memory.
-    if (!outcome.rolledBack) hooks.restart();
+    const failed = describeRestoreFailure(outcome);
+    await report('error', failed.message, failed.detail);
+    // If anything could not be put back, what is in memory no longer matches the disk.
+    if (outcome.changed) hooks.restart();
   } catch (err) {
     console.error(`[vermilian] restore: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
     discardOpenedBackup(opened);
     if (stagingRoot) rmSync(stagingRoot, { recursive: true, force: true });
-    running = false;
+    slot.end();
   }
 }

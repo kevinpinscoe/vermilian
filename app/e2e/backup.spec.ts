@@ -121,6 +121,9 @@ test.describe('File ▸ Backup…', () => {
     expect(msg.detail).toContain(`Saved to ${dest}`);
     // Before the move to this computer, the message says what is not in it.
     expect(msg.detail).toContain('Workspace configuration held in YouTrack');
+    // Kevin, 2026-12-19: the archive is not encrypted and may hold credential-source commands.
+    expect(msg.detail).toContain('Backups are not encrypted');
+    expect(msg.detail).toMatch(/commands and file paths set up to fetch credentials/);
     expect(fs.readdirSync(outDir)).toEqual(['vermilian-backup.zip']);
 
     const raw = fs.readFileSync(dest);

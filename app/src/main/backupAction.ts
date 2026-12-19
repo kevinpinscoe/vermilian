@@ -7,13 +7,12 @@
 import { BrowserWindow, app, dialog } from 'electron';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { backupArchiveFileName } from '../shared/backupArchive';
+import { BACKUP_UNENCRYPTED_WARNING, backupArchiveFileName } from '../shared/backupArchive';
 import { backupSources } from './ipc';
+import { beginLocalDataOperation } from './localDataOperation';
 import { workspaceStorageMode } from './services/activeWorkspace';
 import { applicationWriteGate } from './services/applicationWriteGate';
 import { createBackupArchive, type CreateBackupResult } from './services/backupArchive';
-
-let running = false;
 
 function parentWindow(): BrowserWindow | null {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null;
@@ -32,10 +31,13 @@ function withZipExtension(chosen: string): string | null {
   return existsSync(withExt) ? null : withExt;
 }
 
-/** The whole Backup… action. Never throws; a second request while one runs is ignored. */
+/** The whole Backup… action. Never throws; refused, with a message, while another Backup… or a Restore… runs. */
 export async function runBackupAction(): Promise<void> {
-  if (running) return;
-  running = true;
+  const slot = beginLocalDataOperation('backup');
+  if (!slot.ok) {
+    await report('error', 'The backup was not started.', slot.message).catch(() => undefined);
+    return;
+  }
   try {
     const now = new Date();
     const options: Electron.SaveDialogOptions = {
@@ -74,7 +76,7 @@ export async function runBackupAction(): Promise<void> {
     if (result.ok) {
       const lines = [`Saved to ${result.path}`];
       lines.push(...result.manifest.notes);
-      lines.push('Credentials (tokens and keys) are never included in a backup.');
+      lines.push(BACKUP_UNENCRYPTED_WARNING);
       await report('info', 'Backup complete.', lines.join('\n\n'));
     } else {
       await report('error', 'The backup was not saved.', result.message);
@@ -82,6 +84,6 @@ export async function runBackupAction(): Promise<void> {
   } catch (err) {
     console.error(`[vermilian] backup: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
-    running = false;
+    slot.end();
   }
 }

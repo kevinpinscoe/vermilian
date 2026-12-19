@@ -4108,10 +4108,13 @@ export function backupSources(): BackupSources {
 // store's restore path (VERM-175; it takes the application write gate itself
 // and keeps a pre-recovery backup) and the Runway snapshot import (VERM-51;
 // run here in one exclusive gate turn, keeping its automatic pre-import backup
-// and every Clear Runway recovery backup). Throws, with a reason to show,
-// when the state database is not open.
+// and every Clear Runway recovery backup). `checkWritable` is the gate's own
+// lock check for every workspace, run in a turn and failing closed: it refuses
+// while an unfinished coordinated operation or migration holds a lock, or
+// while the locks cannot be read. Throws, with a reason to show, when the
+// state database is not open.
 
-export function restorePorts(): Pick<RestoreDeps, 'dataDir' | 'state' | 'replaceRunway' | 'exclusive'> {
+export function restorePorts(): Omit<RestoreDeps, 'beforeStep'> {
   if (!stateStore) throw new Error('The state database is not open, so nothing can be restored.');
   const store = stateStore;
   const dataDir = app.getPath('userData');
@@ -4140,5 +4143,6 @@ export function restorePorts(): Pick<RestoreDeps, 'dataDir' | 'state' | 'replace
       }
     },
     exclusive: (work) => applicationWriteGate.exclusive(work),
+    checkWritable: () => applicationWriteGate.run(() => undefined, 'all'),
   };
 }

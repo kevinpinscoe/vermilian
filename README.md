@@ -171,7 +171,9 @@ against its spec and shipping as of v1.0.0 (see [Status](#status)):
   headings and notes between them, on this computer. See [Workspace Runways](#workspace-runways).
 - **Backup and restore** — **File ▸ Backup…** saves Vermilian's local data (both databases,
   settings and workspace files) to one portable ZIP, and **File ▸ Restore…** puts it back after
-  checking it. Credentials are never included. See
+  checking it. Credentials are never included. **Backups are not encrypted**: they can contain
+  sensitive configuration, such as the commands and file paths set up to fetch credentials (never
+  the secrets themselves), so keep them somewhere private. See
   [Backup and restore](RUNBOOK.md#backup-and-restore-verm-270).
 
 ## Workspace Runways

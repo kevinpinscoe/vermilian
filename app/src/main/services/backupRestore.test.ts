@@ -11,6 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BACKUP_FILES, BACKUP_MANIFEST_ENTRY, type BackupManifest } from '../../shared/backupArchive';
+import { rawZip } from './backupZipFixture';
+import { StateRecoveryError } from './stateRecovery';
 import { MACHINE_LOCAL_STORAGE_STATE_SCHEMA } from '../../shared/storageActivation';
 import { ApplicationWriteGate } from './applicationWriteGate';
 import { createBackupArchive } from './backupArchive';
@@ -18,10 +20,12 @@ import {
   PRE_RESTORE_LABEL,
   RESTORE_STAGING_DIRNAME,
   applyRestore,
+  describeRestoreFailure,
   entryProblem,
   openBackupArchive,
   prepareRestore,
   type RestoreDeps,
+  type RestoreFailure,
 } from './backupRestore';
 import { importRunwaySnapshot, stageRunwaySnapshot, discardStagedSnapshot } from './runwayImport';
 import { RUNWAY_DB_FILENAME, openRunwayDb } from './runwayDb';
@@ -37,9 +41,14 @@ let outDir: string;
 let zipPath: string;
 let srcState: StateStore;
 let srcRunway: DatabaseSync;
+let sourceStorageMode: 'legacy' | 'machine-local' = 'legacy';
+
+const machineLocal = (operationId: string) =>
+  JSON.stringify({ schema: MACHINE_LOCAL_STORAGE_STATE_SCHEMA, mode: 'machine-local', generation: null, changedAt: '2026-12-19T10:00:00Z', backupFile: null, operationId, minimum_build: 1 });
 
 async function makeBackup(): Promise<void> {
   srcDir = tempDataDir();
+  if (sourceStorageMode === 'machine-local') writeFileSync(join(srcDir, 'workspace-storage.json'), machineLocal('op-source-migration'));
   srcState = new StateStore({ dataDir: srcDir });
   if (srcState.open().state !== 'ready') throw new Error('source state not ready');
   const db = srcState.requireJournal('seed');
@@ -59,7 +68,7 @@ async function makeBackup(): Promise<void> {
     destination: zipPath,
     sources: { state: db, runway: srcRunway },
     appVersion: '1.9.0',
-    storageMode: 'per-workspace',
+    storageMode: sourceStorageMode,
     computerName: 'source-host',
   });
   if (!r.ok) throw new Error(r.message);
@@ -108,6 +117,7 @@ function deps(extra: Partial<RestoreDeps> = {}): RestoreDeps {
       }
     },
     exclusive: (work) => gate.exclusive(work),
+    checkWritable: () => Promise.resolve(),
     ...extra,
   };
 }
@@ -191,6 +201,14 @@ async function expectRefusedUnchanged(zip: string, pattern: RegExp): Promise<voi
   expect(destinationImage()).toBe(before);
 }
 
+async function prepared(): Promise<{ plan: Extract<Awaited<ReturnType<typeof prepareRestore>>, { ok: true }>['plan'] }> {
+  const o = openBackupArchive(zipPath, stagingRoot);
+  if (!o.ok) throw new Error(o.problem);
+  const p = await prepareRestore(o.backup, deps());
+  if (!p.ok) throw new Error(p.problem);
+  return { plan: p.plan };
+}
+
 // ─── Validation ─────────────────────────────────────────────────────────────
 
 describe('openBackupArchive', () => {
@@ -222,11 +240,11 @@ describe('openBackupArchive', () => {
   it('refuses a file that is not a ZIP, and a truncated one', async () => {
     const junk = join(outDir, 'junk.zip');
     writeFileSync(junk, 'not a zip at all');
-    await expectRefusedUnchanged(junk, /not a readable ZIP|no manifest/);
+    await expectRefusedUnchanged(junk, /not a ZIP archive/);
     const cut = join(outDir, 'cut.zip');
     const raw = readFileSync(zipPath);
     writeFileSync(cut, raw.subarray(0, Math.floor(raw.length / 2)));
-    await expectRefusedUnchanged(cut, /not a readable ZIP|no manifest/);
+    await expectRefusedUnchanged(cut, /not a ZIP archive/);
   });
 
   it('refuses a missing file', async () => {
@@ -234,7 +252,8 @@ describe('openBackupArchive', () => {
   });
 
   it('refuses a checksum mismatch', async () => {
-    await expectRefusedUnchanged(rezip((e) => void (e['app-config.json'] = strToU8('{"youtrackUrl":"https://evil.example"}')), true), /app-config\.json does not match its checksum/);
+    // Same length, different bytes: only the checksum can tell.
+    await expectRefusedUnchanged(rezip((e) => void (e['app-config.json'] = strToU8(new TextDecoder().decode(e['app-config.json']).replace('source', 'evilxx'))), true), /app-config\.json does not match its checksum/);
   });
 
   it('refuses path traversal, absolute names, folders and unknown entries', async () => {
@@ -282,11 +301,11 @@ describe('openBackupArchive', () => {
   });
 
   it('entryProblem accepts the file types fflate and standard tools write', () => {
-    expect(entryProblem({ name: 'app-config.json', attrs: 0, originalSize: 1 })).toBeNull();
-    expect(entryProblem({ name: 'app-config.json', attrs: 0o100644 * 65536, originalSize: 1 })).toBeNull();
-    expect(entryProblem({ name: 'app-config.json', attrs: 0o40755 * 65536, originalSize: 1 })).toMatch(/not a regular file/);
-    expect(entryProblem({ name: 'app-config.json', attrs: 0x10, originalSize: 1 })).toMatch(/not a regular file/);
-    expect(entryProblem({ name: 'C:evil', attrs: 0, originalSize: 1 })).toMatch(/outside/);
+    expect(entryProblem({ name: 'app-config.json', attrs: 0, size: 1 })).toBeNull();
+    expect(entryProblem({ name: 'app-config.json', attrs: 0o100644 * 65536, size: 1 })).toBeNull();
+    expect(entryProblem({ name: 'app-config.json', attrs: 0o40755 * 65536, size: 1 })).toMatch(/not a regular file/);
+    expect(entryProblem({ name: 'app-config.json', attrs: 0x10, size: 1 })).toMatch(/not a regular file/);
+    expect(entryProblem({ name: 'C:evil', attrs: 0, size: 1 })).toMatch(/outside/);
   });
 });
 
@@ -300,7 +319,6 @@ describe('restoring into a second installation', () => {
     if (!prepared.ok) throw new Error(prepared.problem);
     expect(prepared.plan.files).toEqual([
       { name: 'app-config.json', action: 'replace' },
-      { name: 'workspace-storage.json', action: 'unchanged' },
       { name: 'active-workspace.json', action: 'create' },
       { name: 'workspace-config.json', action: 'create' },
       { name: 'field-identity.json', action: 'remove' },
@@ -308,7 +326,7 @@ describe('restoring into a second installation', () => {
     const before = { app: readFileSync(join(dstDir, 'app-config.json')), field: readFileSync(join(dstDir, 'field-identity.json')) };
 
     const out = await applyRestore(prepared.plan, deps());
-    if (!out.ok) throw new Error(out.message);
+    if (!out.ok) throw new Error(out.reason);
 
     // State database: the source's operations, the destination's own gone.
     const ops = (dstState.requireJournal('read').prepare('SELECT operation_id FROM operation ORDER BY operation_id').all() as Array<{ operation_id: string }>).map((r) => r.operation_id);
@@ -338,46 +356,91 @@ describe('restoring into a second installation', () => {
     await expectRefusedUnchanged(zipPath, /cannot go ahead: .*(held|uncertain|logged)/i);
   });
 
-  it('a failure in a later step puts everything back', async () => {
+  it('a failure in a later step puts everything back, and says exactly what was applied and put back', async () => {
     const before = destinationImage();
-    const o = openBackupArchive(zipPath, stagingRoot);
-    if (!o.ok) throw new Error(o.problem);
-    const prepared = await prepareRestore(o.backup, deps());
-    if (!prepared.ok) throw new Error(prepared.problem);
+    const { plan } = await prepared();
     const out = await applyRestore(
-      prepared.plan,
+      plan,
       deps({
         beforeStep: (step) => {
           if (step === 'file:workspace-config.json') throw new Error('disk full');
         },
       }),
     );
-    expect(out).toMatchObject({ ok: false, rolledBack: true, message: expect.stringMatching(/settings files: disk full\. Everything was put back/) });
+    if (out.ok) throw new Error('expected a failure');
+    expect(out.reason).toMatch(/settings files: disk full/);
+    expect(out.applied).toEqual(['the state database', 'the Runway database', 'app-config.json', 'active-workspace.json']);
+    expect(out.rolledBack).toEqual(out.applied);
+    expect(out.notRolledBack).toEqual([]);
+    expect(out.changed).toBe(false);
+    expect(out.kept.map((k) => k.split(':')[0])).toEqual(['State database', 'Runway data', 'Settings']);
+    const d = describeRestoreFailure(out);
+    expect(d.message).toBe('The restore did not complete. What it had changed was put back.');
+    expect(d.detail).toMatch(/put back as it was: the state database, the Runway database, app-config\.json, active-workspace\.json/);
+    expect(d.detail).not.toMatch(/restart/);
     expect(destinationImage()).toBe(before);
     expect(dstState.status().state).toBe('ready');
   });
 
   it('a Runway failure puts the state database back', async () => {
     const before = destinationImage();
-    const o = openBackupArchive(zipPath, stagingRoot);
-    if (!o.ok) throw new Error(o.problem);
-    const prepared = await prepareRestore(o.backup, deps());
-    if (!prepared.ok) throw new Error(prepared.problem);
-    const out = await applyRestore(prepared.plan, deps({ replaceRunway: () => Promise.reject(new Error('the Runway database is busy')) }));
-    expect(out).toMatchObject({ ok: false, rolledBack: true });
+    const { plan } = await prepared();
+    const out = await applyRestore(plan, deps({ replaceRunway: () => Promise.reject(new Error('the Runway database is busy')) }));
+    expect(out).toMatchObject({ ok: false, applied: ['the state database'], rolledBack: ['the state database'], notRolledBack: [], changed: false });
     expect(destinationImage()).toBe(before);
   });
 
-  it('a refused state restore changes nothing', async () => {
+  it('a failed put-back is reported as not put back, never as a clean rollback', async () => {
+    const { plan } = await prepared();
+    let calls = 0;
+    const real = deps().replaceRunway;
+    const out = await applyRestore(
+      plan,
+      deps({
+        // The import succeeds; putting the earlier Runway back fails.
+        replaceRunway: (p) => (++calls === 1 ? real(p) : Promise.reject(new Error('the Runway backup is unreadable'))),
+        beforeStep: (step) => {
+          if (step === 'file:app-config.json') throw new Error('disk full');
+        },
+      }),
+    );
+    if (out.ok) throw new Error('expected a failure');
+    expect(out.rolledBack).toEqual(['the state database']);
+    expect(out.notRolledBack).toEqual([{ what: 'the Runway database', problem: 'the Runway backup is unreadable' }]);
+    expect(out.changed).toBe(true);
+    const d = describeRestoreFailure(out);
+    expect(d.message).toBe('The restore did not complete, and not everything could be put back.');
+    expect(d.detail).toMatch(/Not put back:\n• the Runway database: the Runway backup is unreadable/);
+    expect(d.detail).toMatch(/Runway data: .*runway-backups/);
+    expect(d.detail).toMatch(/will restart/);
+  });
+
+  it('a state replacement that may have happened is reported as uncertain, not as nothing changed', async () => {
+    const { plan } = await prepared();
+    const out = await applyRestore(
+      plan,
+      deps({
+        state: {
+          ...deps().state,
+          apply: () => Promise.reject(new StateRecoveryError('replacement-failed', 'The restore replaced the state database, but the replacement could not be made durable')),
+        },
+      }),
+    );
+    if (out.ok) throw new Error('expected a failure');
+    expect(out.applied).toEqual([]);
+    expect(out.notRolledBack).toEqual([{ what: 'the state database', problem: expect.stringMatching(/may already have been replaced/) }]);
+    expect(out.changed).toBe(true);
+    expect(describeRestoreFailure(out).message).toMatch(/not everything could be put back/);
+  });
+
+  it('a refused state restore changes nothing, and says so', async () => {
     const before = destinationImage();
-    const o = openBackupArchive(zipPath, stagingRoot);
-    if (!o.ok) throw new Error(o.problem);
-    const prepared = await prepareRestore(o.backup, deps());
-    if (!prepared.ok) throw new Error(prepared.problem);
+    const { plan: p } = await prepared();
     // The confirmation no longer matches the preview.
-    const plan = { ...prepared.plan, statePreview: { ...prepared.plan.statePreview, backup: { ...prepared.plan.statePreview.backup, sha256: 'f'.repeat(64) } } };
+    const plan = { ...p, statePreview: { ...p.statePreview, backup: { ...p.statePreview.backup, sha256: 'f'.repeat(64) } } };
     const out = await applyRestore(plan, deps());
-    expect(out).toMatchObject({ ok: false, rolledBack: true, message: expect.stringMatching(/did not start: .*Nothing was changed/) });
+    expect(out).toMatchObject({ ok: false, applied: [], rolledBack: [], notRolledBack: [], changed: false });
+    expect(describeRestoreFailure(out as RestoreFailure)).toMatchObject({ message: 'Nothing was restored.', detail: expect.stringMatching(/could not be restored: .*Nothing was changed\./s) });
     expect(destinationImage()).toBe(before);
   });
 
@@ -392,5 +455,174 @@ describe('restoring into a second installation', () => {
     expect(out.ok).toBe(true);
     // The local credential store is untouched: a backup never carries one.
     expect(readFileSync(join(dstDir, 'credentials', 'youtrack.token.bin'), 'utf8')).toBe('local secret blob');
+  });
+});
+
+// ─── VERM-272 corrections (Kevin, 2026-12-19) ───────────────────────────────
+
+/** The real backup's entries, rewritten byte by byte so the central directory can lie. */
+function rawVariant(change: (list: Array<{ name: string; data: Uint8Array; declaredSize?: number; rawData?: Uint8Array }>) => void): string {
+  const list = Object.entries(entries()).map(([name, data]) => ({ name, data }) as { name: string; data: Uint8Array; declaredSize?: number; rawData?: Uint8Array });
+  change(list);
+  const p = join(outDir, `raw-${Math.random().toString(16).slice(2)}.zip`);
+  writeFileSync(p, rawZip(list));
+  return p;
+}
+
+const NOT_DEFLATE = Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+
+describe('ZIP checks before anything is decompressed', () => {
+  it('reads the byte-built copy of a real backup (the fixture is faithful)', () => {
+    expect(openBackupArchive(rawVariant(() => undefined), stagingRoot).ok).toBe(true);
+  });
+
+  it('refuses a duplicate entry name, exact or after normalization, before decompressing', async () => {
+    // The duplicates' data is not even deflate: a decompress would fail with a different message.
+    await expectRefusedUnchanged(rawVariant((l) => void l.push({ name: 'app-config.json', data: strToU8('{}'), rawData: NOT_DEFLATE })), /entry "app-config\.json" appears more than once/);
+    await expectRefusedUnchanged(rawVariant((l) => void l.push({ name: 'App-Config.JSON', data: strToU8('{}'), rawData: NOT_DEFLATE })), /entry "App-Config\.JSON" appears more than once/);
+    await expectRefusedUnchanged(rawVariant((l) => void l.push({ name: 'manifest.json.', data: strToU8('{}'), rawData: NOT_DEFLATE })), /appears more than once/);
+  });
+
+  it('refuses more entries than a backup can hold', async () => {
+    const many = rawVariant((l) => {
+      for (let i = 0; i < 4; i++) l.push({ name: `extra-${i}.json`, data: strToU8('{}') });
+    });
+    await expectRefusedUnchanged(many, /holds 10 entries; a Vermilian backup holds at most 8/);
+  });
+
+  it('refuses a total declared size above the limit without decompressing anything', async () => {
+    const huge = rawVariant((l) => {
+      for (const e of l) if (e.name !== BACKUP_MANIFEST_ENTRY) Object.assign(e, { declaredSize: 400 * 1024 * 1024, rawData: NOT_DEFLATE });
+    });
+    await expectRefusedUnchanged(huge, /would expand beyond the size limit/);
+  });
+
+  it('refuses one entry declaring more than the per-entry limit, and a large manifest', async () => {
+    await expectRefusedUnchanged(rawVariant((l) => void Object.assign(l.find((e) => e.name === 'app-config.json') as object, { declaredSize: 600 * 1024 * 1024, rawData: NOT_DEFLATE })), /app-config\.json is too large/);
+    await expectRefusedUnchanged(rawVariant((l) => void Object.assign(l.find((e) => e.name === BACKUP_MANIFEST_ENTRY) as object, { declaredSize: 2 * 1024 * 1024, rawData: NOT_DEFLATE })), /manifest\.json is too large/);
+  });
+
+  it('refuses entries whose declared sizes differ from the manifest before decompressing them', async () => {
+    await expectRefusedUnchanged(rawVariant((l) => void Object.assign(l.find((e) => e.name === 'app-config.json') as object, { declaredSize: 7, rawData: NOT_DEFLATE })), /app-config\.json is not the size its manifest records/);
+  });
+
+  it('stops an entry that expands beyond its declared size', async () => {
+    const bomb = rawVariant((l) => {
+      const m = l.find((e) => e.name === BACKUP_MANIFEST_ENTRY) as { data: Uint8Array; declaredSize?: number };
+      m.declaredSize = 40; // the real manifest is far longer
+    });
+    await expectRefusedUnchanged(bomb, /manifest\.json" expands beyond its declared size/);
+  });
+});
+
+describe('workspace storage mode', () => {
+  it('refuses a legacy backup on a computer whose workspaces are on this computer', async () => {
+    writeFileSync(join(dstDir, 'workspace-storage.json'), machineLocal('op-dst-migration'));
+    await expectRefusedUnchanged(zipPath, /backup's workspace storage is legacy .* this computer's is on this computer .*never changes how a computer stores/s);
+  });
+
+  it('refuses a machine-local backup on a computer that was never migrated', async () => {
+    sourceStorageMode = 'machine-local';
+    try {
+      await makeBackup();
+    } finally {
+      sourceStorageMode = 'legacy';
+    }
+    await expectRefusedUnchanged(zipPath, /backup's workspace storage is on this computer .* this computer's is legacy/s);
+  });
+
+  it('restores between two machine-local computers and never writes the storage marker', async () => {
+    sourceStorageMode = 'machine-local';
+    try {
+      await makeBackup();
+    } finally {
+      sourceStorageMode = 'legacy';
+    }
+    writeFileSync(join(dstDir, 'workspace-storage.json'), machineLocal('op-dst-migration'));
+    const marker = readFileSync(join(dstDir, 'workspace-storage.json'));
+    const { plan } = await prepared();
+    expect(plan.storageMode).toBe('machine-local');
+    expect(plan.files.map((f) => f.name)).not.toContain('workspace-storage.json');
+    const out = await applyRestore(plan, deps());
+    expect(out.ok).toBe(true);
+    expect(readFileSync(join(dstDir, 'workspace-storage.json')).equals(marker)).toBe(true);
+  });
+
+  it('refuses a backup whose storage file contradicts its manifest', async () => {
+    const lying = rezip((e, m) => void (m.storageMode = 'per-workspace'));
+    await expectRefusedUnchanged(lying, /workspace-storage\.json \(legacy\) does not match its manifest \(per-workspace\)/);
+  });
+});
+
+describe('a stale confirmation', () => {
+  async function expectStale(mutate: (plan: Awaited<ReturnType<typeof prepared>>['plan']) => void, pattern: RegExp, extra: Partial<RestoreDeps> = {}): Promise<void> {
+    const { plan } = await prepared();
+    mutate(plan);
+    const before = destinationImage();
+    const out = await applyRestore(plan, deps(extra));
+    if (out.ok) throw new Error('expected a refusal');
+    expect(out).toMatchObject({ applied: [], rolledBack: [], notRolledBack: [], changed: false });
+    expect(out.reason).toMatch(pattern);
+    expect(describeRestoreFailure(out)).toMatchObject({ message: 'Nothing was restored.', detail: expect.stringMatching(/Choose Restore… again.*Nothing was changed\./s) });
+    expect(destinationImage()).toBe(before);
+    // The state restore's pending preview is gone too.
+    await expect(dstState.recovery.apply(plan.statePreview.token, { sha256: plan.statePreview.backup.sha256, workspaceIds: [], acknowledgeCredentialProblems: true, acknowledgeQuarantine: true })).rejects.toThrow(/no previewed restore/);
+  }
+
+  it('refuses when the backup file changed after it was checked', async () => {
+    await expectStale(() => writeFileSync(zipPath, Buffer.concat([readFileSync(zipPath), Buffer.from('x')])), /backup file changed after it was checked/);
+  });
+
+  it('refuses when the backup file is gone', async () => {
+    await expectStale(() => rmSync(zipPath), /no longer where it was/);
+  });
+
+  it('refuses when the extracted copy changed', async () => {
+    await expectStale((plan) => writeFileSync(plan.backup.paths['app-config.json'] as string, '{"youtrackUrl":"https://evil.example"}'), /extracted copy of the backup changed/);
+  });
+
+  it('refuses when a settings file on this computer changed after the confirmation', async () => {
+    await expectStale(() => writeFileSync(join(dstDir, 'app-config.json'), '{"youtrackUrl":"https://changed.example"}'), /app-config\.json changed after the restore was confirmed/);
+  });
+
+  it('refuses when the storage marker changed after the confirmation', async () => {
+    await expectStale(() => writeFileSync(join(dstDir, 'workspace-storage.json'), machineLocal('op-late')), /workspace-storage\.json changed after the restore was confirmed/);
+  });
+
+  it('refuses when an operation took a workspace lock after the confirmation', async () => {
+    await expectStale(() => undefined, /locked by unfinished operation op-x/, {
+      checkWritable: () => Promise.reject(new Error('This change to every workspace was refused: it is locked by unfinished operation op-x (migration). Finish or resolve that operation first. Nothing was changed.')),
+    });
+  });
+
+  it('a settings file changed while the restore ran is not overwritten, and the rest is put back', async () => {
+    const before = destinationImage();
+    const { plan } = await prepared();
+    const out = await applyRestore(
+      plan,
+      deps({
+        beforeStep: (step) => {
+          if (step === 'file:app-config.json') writeFileSync(join(dstDir, 'app-config.json'), '{"youtrackUrl":"https://edited-meanwhile.example"}');
+        },
+      }),
+    );
+    if (out.ok) throw new Error('expected a failure');
+    expect(out.reason).toMatch(/app-config\.json on this computer changed while the restore ran/);
+    expect(out.rolledBack).toEqual(['the state database', 'the Runway database']);
+    // The edit made meanwhile is still there.
+    expect(readFileSync(join(dstDir, 'app-config.json'), 'utf8')).toContain('edited-meanwhile');
+    expect(JSON.parse(destinationImage()).ops).toEqual(JSON.parse(before).ops);
+  });
+});
+
+describe('unfinished operations', () => {
+  it('refuses to prepare while a workspace lock is held, through the gate\'s own check', async () => {
+    const lockedGate = new ApplicationWriteGate(() => ({ lockState: () => ({ state: 'locked', operationId: 'op-mig', reason: 'moving workspaces to this computer' }) }));
+    const before = destinationImage();
+    const o = openBackupArchive(zipPath, stagingRoot);
+    if (!o.ok) throw new Error(o.problem);
+    const p = await prepareRestore(o.backup, deps({ checkWritable: () => lockedGate.run(() => undefined, 'all') }));
+    expect(p).toMatchObject({ ok: false, problem: expect.stringMatching(/cannot go ahead: .*locked by unfinished operation op-mig .*Nothing was changed\.$/) });
+    expect(destinationImage()).toBe(before);
   });
 });

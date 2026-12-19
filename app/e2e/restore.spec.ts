@@ -5,6 +5,8 @@
  * the e2e seam). After the restore the app quits (the e2e build never
  * relaunches itself); its data then matches the backup, and it starts again
  * on that data. Cancel and an invalid archive leave everything as it was.
+ * While one restore waits for its confirmation, a second Restore… and a
+ * Backup… are refused with a message (VERM-272 corrections).
  */
 
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test';
@@ -32,7 +34,7 @@ async function ready(app: ElectronApplication): Promise<Page> {
 
 // The e2e seam: the save and open dialogs answer with `file` (null = Cancel);
 // a message box is recorded, and a confirmation (type warning) answers
-// `confirm` (0 = Restore, 1 = Cancel).
+// `confirm` (0 = Restore, 1 = Cancel; -1 = wait until `release(app, n)`).
 // Each message is also appended to `log` (when given), which outlives the
 // process: after a restore the app quits straight after its last message.
 async function stubDialogs(app: ElectronApplication, file: string | null, confirm = 0, log = ''): Promise<void> {
@@ -47,6 +49,11 @@ async function stubDialogs(app: ElectronApplication, file: string | null, confir
       const entry = { type: opts.type, message: opts.message, detail: opts.detail };
       g.__shown.push(entry);
       if (logFile) fsm.appendFileSync(logFile, `${JSON.stringify(entry)}\n`);
+      if (opts.type === 'warning' && answer === -1) {
+        return new Promise((resolve) => {
+          (g as unknown as { __release: (n: number) => void }).__release = (n: number) => resolve({ response: n, checkboxChecked: false });
+        });
+      }
       return { response: opts.type === 'warning' ? answer : 0, checkboxChecked: false };
     };
     const d = dialog as unknown as Record<string, unknown>;
@@ -54,6 +61,10 @@ async function stubDialogs(app: ElectronApplication, file: string | null, confir
     d.showOpenDialog = open;
     d.showMessageBox = box;
   }, [file, confirm, log] as const);
+}
+
+async function release(app: ElectronApplication, response: number): Promise<void> {
+  await app.evaluate((_e, n) => (globalThis as unknown as { __release: (n: number) => void }).__release(n), response);
 }
 
 async function shown(app: ElectronApplication): Promise<Shown[]> {
@@ -122,6 +133,7 @@ test.describe('File ▸ Restore…', () => {
     const page = await ready(app);
     const r = await page.evaluate(() => window.vermilian.runwayUpdate({ workspaceId: 'workspace-dest', issueId: 'jira:DST-1', patch: { focus: true } }));
     expect(r.ok).toBe(true);
+    const storageBefore = settingsImage(dir)['workspace-storage.json'];
 
     const log = path.join(outDir, 'shown.jsonl');
     await stubDialogs(app, zip, 0, log);
@@ -136,12 +148,17 @@ test.describe('File ▸ Restore…', () => {
     expect(messages[0].message).toBe('Replace this computer\'s Vermilian data with the backup?');
     expect(messages[0].detail).toMatch(/Backup made .* by Vermilian \d+\.\d+\.\d+ \(linux\); workspace storage: (legacy|per-workspace)\./);
     expect(messages[0].detail).toContain('Workspace configuration held in YouTrack');
+    expect(messages[0].detail).toMatch(/workspace storage setting \(workspace-storage\.json, (legacy|per-workspace)\) is kept as it is/);
+    expect(messages[0].detail).toContain('Backups are not encrypted');
+    expect(messages[0].detail).toContain('credentials');
     expect(messages[1]).toMatchObject({ type: 'info', message: 'Restore complete. Vermilian will now restart.' });
 
     // The data now matches the backup.
     const entries = unzipSync(fs.readFileSync(zip));
     expect(runwayRows(dir)).toEqual(['workspace-source/jira:SRC-1', 'workspace-source/jira:SRC-2', 'workspace-source/jira:SRC-3']);
-    for (const n of SETTINGS_FILES) {
+    // The storage marker is never written by a restore.
+    expect(settingsImage(dir)['workspace-storage.json']).toBe(storageBefore);
+    for (const n of SETTINGS_FILES.filter((f) => f !== 'workspace-storage.json')) {
       const p = path.join(dir, n);
       if (entries[n]) expect(fs.readFileSync(p).equals(Buffer.from(entries[n])), n).toBe(true);
       else expect(fs.existsSync(p), n).toBe(false);
@@ -209,5 +226,41 @@ test.describe('File ▸ Restore…', () => {
     expect(msg.detail).toMatch(/Nothing was changed/);
     expect(runwayRows(dir)).toEqual(before.rows);
     expect(settingsImage(dir)).toEqual(before.settings);
+  });
+
+  test('while a restore waits for its confirmation, a second Restore… and a Backup… are refused with a message', async () => {
+    const dir = freshUserDataDir();
+    app = await launchAppWithUserDataDir(dir);
+    const page = await ready(app);
+    await page.evaluate(() => window.vermilian.runwayUpdate({ workspaceId: 'workspace-dest', issueId: 'jira:DST-1', patch: { focus: true } }));
+    const before = { rows: runwayRows(dir), settings: settingsImage(dir), zip: createHash('sha256').update(fs.readFileSync(zip)).digest('hex') };
+
+    await stubDialogs(app, zip, -1);
+    await choose(app, 'file-restore');
+    await expect.poll(async () => (await shown(app!)).map((s) => s.type), { timeout: 15_000 }).toEqual(['warning']);
+
+    // The first restore is waiting on its confirmation.
+    await choose(app, 'file-backup');
+    await choose(app, 'file-restore');
+    await expect.poll(async () => (await shown(app!)).length, { timeout: 15_000 }).toBe(3);
+    const refusals = (await shown(app)).slice(1).sort((x, y) => x.message.localeCompare(y.message));
+    expect(refusals).toEqual([
+      { type: 'error', message: 'The backup was not started.', detail: expect.stringMatching(/restore is in progress/) },
+      { type: 'error', message: 'The restore was not started.', detail: expect.stringMatching(/restore is in progress/) },
+    ]);
+
+    await release(app, 1); // Cancel the first
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await shown(app)).length).toBe(3);
+    expect(runwayRows(dir)).toEqual(before.rows);
+    expect(settingsImage(dir)).toEqual(before.settings);
+    // The refused backup did not write over the chosen file.
+    expect(createHash('sha256').update(fs.readFileSync(zip)).digest('hex')).toBe(before.zip);
+
+    // Once it has finished, Restore… can be chosen again.
+    await stubDialogs(app, null);
+    await choose(app, 'file-restore');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(await shown(app)).toEqual([]);
   });
 });
