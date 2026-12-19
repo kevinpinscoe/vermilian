@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   depth 4, and a fenced block with the info string `vermilian-note` (optionally `depth=N`, 0–4)
   is one note holding exactly its lines, never read as a ticket, heading or list. Every other
   Markdown file imports exactly as before.
+- **File ▸ Backup…: Vermilian's local application state in one ZIP** (VERM-271, VERM-270).
+  A new File menu (the Edit, View and Window menus are unchanged) saves a timestamped
+  `vermilian-backup-YYYYMMDD-HHMMSS.zip` through the native Save As dialog. It holds both SQLite
+  databases, copied with the existing online-backup functions and verified (`integrity_check`,
+  journal read-back, Runway snapshot checks), the settings and workspace files on a fixed
+  allowlist, and a `manifest.json` with every file's SHA-256. Credential secrets are never
+  included. Before workspaces move to this computer, the manifest and the success message say
+  that workspace configuration held in YouTrack is not in the backup. The ZIP is written to a
+  temporary file, read back and checked, then renamed into place, so a failure or Cancel leaves
+  no partial file and never damages an existing one. Works with a broken tracker connection.
+  New dependency: `fflate` 0.8.4 (pure JavaScript, no dependencies, no install scripts).
 
 - **Move workspaces to this computer: apply, commit point and crash recovery** (VERM-252,
   ADR-0015 D8 step 5 and D13, I4b). After the preview, *Move selected workspaces…* asks for
