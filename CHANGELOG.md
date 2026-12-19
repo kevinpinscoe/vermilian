@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Rename a workspace** (VERM-283). Manage workspaces has a *Rename* action for each workspace
+  (clicking the name still works too). Only the display name changes: the workspace keeps its
+  ID, projects, Runway and its order, tracker connection, credential references and other
+  settings. The new name shows straight away in the rail, the switcher, Manage workspaces,
+  Stand-up and the Runway heading, and is saved through the existing workspace write path of
+  each storage mode (per-workspace articles, machine-local in the application write gate, or the
+  legacy shared layout). An empty or whitespace-only name, or one another workspace already
+  has (ignoring case and surrounding spaces), is refused with a message, and nothing is saved;
+  the main process checks again before writing. Covered by `e2e/workspace-rename.spec.ts`,
+  including a relaunch.
+
 - **Move workspaces to this computer: apply, commit point and crash recovery** (VERM-252,
   ADR-0015 D8 step 5 and D13, I4b). After the preview, *Move selected workspaces…* asks for
   confirmation, then applies the selection from the saved migration source, never from a second
