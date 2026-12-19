@@ -4,6 +4,7 @@
 // in the renderer→main direction beyond the save calls.
 
 import type { RunwayAddByReferenceArgs } from './shared/runwayAdd';
+import type { RunwayLocateArgs } from './shared/runwayLocate';
 import type { RunwayImportApplyArgs, RunwayImportIdentifyArgs, RunwayImportMatchArgs } from './shared/runwayImport';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
@@ -158,6 +159,7 @@ const api: VermilianAPI = {
   runwayClearRecovery: (args: RunwayItemsListArgs) => ipcRenderer.invoke(IPC.runwayClearRecovery, args),
   runwayClearRestore: (args: RunwayClearRestoreArgs) => ipcRenderer.invoke(IPC.runwayClearRestore, args),
   runwayClearDismiss: (args: RunwayItemsListArgs) => ipcRenderer.invoke(IPC.runwayClearDismiss, args),
+  runwayLocate: (args: RunwayLocateArgs) => ipcRenderer.invoke(IPC.runwayLocate, args),
   runwayItemsResolve: (args: RunwayItemsResolveArgs) => ipcRenderer.invoke(IPC.runwayItemsResolve, args),
   youtrackPriorityOrders: (args: YouTrackPriorityOrdersArgs) => ipcRenderer.invoke(IPC.youtrackPriorityOrders, args),
   workspaceLinkTypes: (workspaceId: string) => ipcRenderer.invoke(IPC.workspaceLinkTypes, workspaceId),

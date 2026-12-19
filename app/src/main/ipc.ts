@@ -277,6 +277,7 @@ import {
 import { createRunwayItemStore, type RunwayItemStore } from './services/runwayItemStore';
 import { createRunwayItemHandlers } from './services/runwayItemIpc';
 import { createRunwayClearRecoveryStore } from './services/runwayClear';
+import { locateTicketOnRunways } from './services/runwayLocate';
 import { createRunwayAddByReference } from './services/runwayAddByReference';
 import { createRunwayImportIdentify, createRunwayImportMatch, type RunwayImportConnection } from './services/runwayImportMatch';
 import { readRunwayMarkdownFile } from './services/runwayMarkdownFile';
@@ -3533,6 +3534,42 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.runwayClearRecovery, (_e, args) => runwayItems.clearRecovery(args));
   ipcMain.handle(IPC.runwayClearRestore, (_e, args) => runwayItems.clearRestore(args));
   ipcMain.handle(IPC.runwayClearDismiss, (_e, args) => runwayItems.clearDismiss(args));
+
+  // Find on Runways (VERM-281): every Runway on this computer holding a
+  // ticket, from the local workspace list and the local Runway database only
+  // (services/runwayLocate.ts). Read-only; no tracker request.
+  const locateStateWhy: Record<WorkspaceState, string> = {
+    ready: '',
+    importing: 'This workspace is still being imported on this computer, so it cannot be opened.',
+    migrating: 'This workspace is being moved to this computer, so it cannot be opened yet.',
+    quarantined: 'This workspace is quarantined on this computer, so it cannot be opened.',
+  };
+  ipcMain.handle(IPC.runwayLocate, (_e, args) =>
+    locateTicketOnRunways(
+      {
+        workspaces: async () => {
+          const { choices, listingOk } = await workspaceChoices();
+          const other: Array<{ id: string; name: string | null; why: string }> = [];
+          if (workspaceStorageMode() === 'machine-local') {
+            const list = localWorkspaceList();
+            for (const r of list ? await list().catch(() => []) : []) {
+              if (r.ok && r.workspace.state !== 'ready') other.push({ id: r.workspace.id, name: r.workspace.document.name, why: locateStateWhy[r.workspace.state] });
+              if (!r.ok) other.push({ id: r.invalid.id, name: null, why: 'This workspace is not valid on this computer, so it cannot be opened.' });
+            }
+          } else {
+            const listed = await workspaceListing();
+            for (const e of listed.ok ? listed.workspaces : []) if (e.status !== 'ok') other.push({ id: e.workspaceId, name: null, why: e.message });
+          }
+          return { listed: choices, other, listingError: listingOk ? null : 'The workspace list could not be read, so only the Runways stored on this computer were checked, without their names.' };
+        },
+        store: openRunwayItemStore,
+        runwayWorkspaceIds: () =>
+          (openJiraRunwayStore().db.prepare('SELECT DISTINCT workspace_id FROM runway_item ORDER BY workspace_id').all() as Array<{ workspace_id: string }>).map((r) => r.workspace_id),
+        gate: applicationWriteGate,
+      },
+      args,
+    ),
+  );
 
   // Work in ConTower (VERM-126): the optional ConTower API client. The
   // workspace's tracker and instance are resolved here from its configuration

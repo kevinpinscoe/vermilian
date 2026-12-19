@@ -1,0 +1,109 @@
+/* Find on Runways (VERM-281). */
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.jump {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--link-color, #1f76c2);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.tracker {
+  font-size: 12px;
+  color: var(--secondary-text-color, #676879);
+}
+
+.where {
+  font-size: 13px;
+}
+
+.note,
+.gap {
+  font-size: 12px;
+  color: var(--secondary-text-color, #676879);
+}
+
+.note {
+  flex-basis: 100%;
+}
+
+.gaps {
+  border-top: 1px solid var(--layout-border-color, #d0d4e4);
+  padding-top: 6px;
+}
+
+.form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font: inherit;
+  border: 1px solid var(--ui-border-color, #c3c6d4);
+  border-radius: 4px;
+  background: var(--primary-background-color, #fff);
+  color: var(--primary-text-color, #323338);
+}
+
+.error {
+  color: var(--negative-color, #d83a52);
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+
+.section {
+  margin-top: 8px;
+}
+
+.sectionTitle {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--secondary-text-color, #676879);
+  margin: 0 0 4px;
+}
+
+.focusNotice {
+  margin: 8px 24px 0;
+  padding: 8px 12px;
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  border-radius: 4px;
+  background: var(--primary-selected-color, #cce5ff);
+  font-size: 13px;
+}

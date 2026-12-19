@@ -469,6 +469,29 @@ between computers; finished snapshots may be copied.
 - [ ] Replace never changes tracker issues, workspace project membership, other workspaces'
       Runways, the Jira Desk, Focus, dismissals, stand-up data or unrelated configuration.
 
+### Find on Runways (VERM-281)
+
+- [ ] **Find on Runways** in the top bar (and Ctrl+Shift+F, Cmd+Shift+F on macOS) takes a ticket
+      key (YouTrack or Jira), a YouTrack internal ID or a ticket link on the tracker of a workspace
+      on this computer, and lists every workspace whose Runway holds it: workspace, tracker,
+      Runway # and the headings it sits under. None is a plain "not on any Runway" result.
+- [ ] Rows keep their `yt:` / `jira:` prefix: a key typed alone is looked for on both trackers and
+      each result names its tracker; a link looks only on its own tracker. Keys match
+      case-insensitively; an internal ID matches a row stored by it.
+- [ ] Choosing a result switches to that workspace through the usual switch (a running timer
+      asks first), opens its Runway and scrolls to and highlights the row. A row hidden there by
+      the Affected host filter is reported, in the result and after the jump, and the filter is
+      not changed.
+- [ ] Task detail (YouTrack and Jira) shows the same list as **On Runways** for the ticket shown,
+      by its keys and internal ID.
+- [ ] Read-only and local: the workspace list and the Runway database on this computer; no
+      tracker request; no Runway, filter or sort is changed. Each Runway is read under the
+      application write gate; a workspace held by an unfinished operation is named as not checked.
+- [ ] Nothing is skipped silently: Runways of quarantined, invalid or unlisted workspaces are
+      still searched and their results marked as not openable; rows stored by YouTrack internal ID
+      (which a key cannot match without the tracker) and malformed references are counted per
+      workspace; an unreadable workspace list is reported.
+
 ### ConTower boundary
 
 - [x] Adding, removing, moving, sorting or importing tickets never starts an agent (such as

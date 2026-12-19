@@ -202,6 +202,10 @@ the workspace.
   workspace, its list items become numbered tickets, `###` headings become sections and paragraphs
   become notes. Nothing is written until **Apply**, which backs up the Runway database first.
   Importing again into a Runway that already has rows only appends what is missing.
+- **Find on Runways** (top bar, Ctrl+Shift+F / Cmd+Shift+F) answers "which Runways is this ticket
+  on?": type a key or paste a ticket link, and every workspace's Runway holding it is listed with
+  its Runway # and section. Choosing one opens that Runway at the row. Task detail shows the same
+  list as **On Runways**. It reads only this computer's data and changes nothing.
 
 A synthetic schedule:
 

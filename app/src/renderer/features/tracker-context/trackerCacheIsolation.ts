@@ -50,6 +50,7 @@ export const LOCAL_DATA_ROOTS = [
   'tracker-context', 'config', 'cred-status', 'settings-damage', 'openbao-state', 'board-config',
   'credential-ref-status', 'credential-ref-save-error', 'runway-items', 'runway-clear-recovery',
   'priorityDesk', 'save-workspace-config', 'saveConfig', 'move-recovery',
+  'runway-locate', // Find on Runways (VERM-281): local Runway rows only
 ] as const;
 
 /**
