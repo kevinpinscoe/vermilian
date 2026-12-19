@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Runway Markdown export engine** (VERM-278, parent VERM-269). A workspace's whole Runway can
+  be written as a Markdown schedule that the Runway Markdown importer reads back as the same
+  rows: sections at every depth, tickets as links on the workspace's own tracker (YouTrack
+  `/issue/`, Jira `/browse/`), and notes verbatim and in position. Read-only and offline: it reads
+  the Runway under the application write gate, is refused while an unfinished operation holds
+  the workspace, and calls no tracker. Only the rows, the workspace name and the tracker's public
+  base URL go into the file, and a secret-shaped result is withheld. Tracker priority, tracker
+  dependencies and project associations are not Runway data and are named as omitted. The
+  *Export Markdown…* action that uses it is VERM-279.
+- **Runway Markdown grammar: two backward-compatible additions** (VERM-278, authorized by Kevin
+  on 2026-12-17) so every stored row has a written form: `#######` (seven `#`) is a section at
+  depth 4, and a fenced block with the info string `vermilian-note` (optionally `depth=N`, 0–4)
+  is one note holding exactly its lines, never read as a ticket, heading or list. Every other
+  Markdown file imports exactly as before.
+
 - **Move workspaces to this computer: apply, commit point and crash recovery** (VERM-252,
   ADR-0015 D8 step 5 and D13, I4b). After the preview, *Move selected workspaces…* asks for
   confirmation, then applies the selection from the saved migration source, never from a second

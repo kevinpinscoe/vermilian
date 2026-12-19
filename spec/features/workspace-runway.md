@@ -419,6 +419,14 @@ between computers; finished snapshots may be copied.
       "replaced by", are listed under **References**, unticked. Ticking one schedules it (VERM-100, VERM-103).
 - [x] Prose paragraphs, non-ticket checklist items and fenced blocks become **note** rows at their
       position (VERM-100).
+- [ ] **Two additions for the Markdown export** (VERM-278, Kevin's authorized minimal amendment,
+      2026-12-17). `#######` (seven `#`) is a **section at depth 4**; eight or more stay a
+      paragraph. A top-level fenced block whose info string is `vermilian-note`, optionally
+      followed by `depth=N` (0 to 4), is **one note row** at that depth holding exactly the lines
+      between its fences — no dedent, no trimming — and nothing in it is scheduled or becomes a
+      heading or list; keys in it are code References. Any other info string, a depth outside
+      0–4, or such a block inside a list item is ordinary code. Every other file imports exactly
+      as before.
 - [x] **Repeated headings and notes are preserved.** A heading or note whose text appears more
       than once in the file — two `### Later` sections, or the same note under two headings —
       becomes one row per occurrence, each at its original location. Matching text is never
