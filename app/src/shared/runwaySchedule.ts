@@ -32,6 +32,19 @@
 //     ticket becomes an indented note without opening a list level.
 //   - A fence closes only on a fence indented at most 3 columns into its
 //     container; a fence straight after a list marker makes that item code.
+//
+// Two additions for the Runway Markdown export (VERM-278, the minimal
+// backward-compatible amendment Kevin authorized on 2026-12-17), so every
+// stored Runway row has a written form that imports as that row again:
+//   - `#######` (seven) is a section at depth 4, the store's deepest indent.
+//     CommonMark has no seventh level, so such a line used to be a paragraph
+//     note; eight or more `#` still are.
+//   - A top-level fenced block whose info string is `vermilian-note`,
+//     optionally followed by `depth=N` (0 to 4), is one note row at depth N
+//     (0 when absent) holding exactly the lines between its fences: no
+//     dedent, no trimming, and nothing inside it is ever a ticket, heading or
+//     list. Keys inside it are code references, as in any fenced block. Any
+//     other info string, or one indented into a list item, is ordinary code.
 
 export interface ScheduleTicket {
   /** The key as written, or as it appears in the link's path. Not normalised. */
@@ -197,7 +210,10 @@ const identity = (t: ScheduleTicket) => `${t.host ?? ''} ${t.key.toUpperCase()}`
 // ---------------------------------------------------------------------------
 // Block structure
 
-const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+// Levels 1-6 as CommonMark; level 7 is the VERM-278 depth-4 section.
+const HEADING_RE = /^ {0,3}(#{1,7})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+/** The info string of a VERM-278 note block: `vermilian-note`, optionally `depth=0`..`depth=4`. */
+const NOTE_BLOCK_INFO_RE = /^vermilian-note(?:[ \t]+depth=([0-4]))?[ \t]*$/;
 const FENCE_RE = /^( *)(`{3,}|~{3,})(.*)$/;
 
 /**
@@ -387,6 +403,17 @@ export function parseRunwaySchedule(markdown: string): ParsedSchedule {
       closeLeaf();
       const depth = nestAt(indent);
       const end = fenceEnd(i, marker, depth ? items[depth - 1].contentCol : 0);
+      const noteBlock = depth === 0 ? NOTE_BLOCK_INFO_RE.exec(raw.trimStart().slice(marker.length).trim()) : null;
+      if (noteBlock) {
+        // A VERM-278 note block: its lines exactly, less the opening fence's own indent (CommonMark).
+        const closed = end > i && new RegExp(`^ *${marker[0] === '`' ? '`' : '~'}{${marker.length},}[ \\t]*$`).test(lines[end]);
+        const body = lines.slice(i + 1, closed ? end : end + 1).map((l) => l.slice(Math.min(indent, indentOf(l))));
+        note(lineNo, body.join('\n'), Number(noteBlock[1] ?? 0), 'code');
+        codeReferences(i, end);
+        i = end;
+        lastWasBlank = false;
+        continue;
+      }
       note(lineNo, dedent(lines.slice(i, end + 1)), depth, 'code');
       codeReferences(i, end);
       i = end;

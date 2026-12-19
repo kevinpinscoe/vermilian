@@ -459,3 +459,39 @@ describe('review fixes, round 2', () => {
     expect(p.groups.map(codeRefs)).toEqual([['READ-1 L3']]);
   });
 });
+
+describe('parseRunwaySchedule — the VERM-278 export amendment', () => {
+  it('seven # make a section at depth 4; eight or more stay a paragraph', () => {
+    const g = parseRunwaySchedule(md('## W', '', '###### Three', '', '####### Four', '', '######## Eight', '', '#######', '', '####### Closed #######')).groups[0];
+    expect(outline(g)).toEqual(['section 3 Three', 'section 4 Four', 'note 0 paragraph: ######## Eight', 'section 4 ', 'section 4 Closed']);
+  });
+
+  it('a vermilian-note block is one note holding its lines exactly, at the depth it names', () => {
+    const g = parseRunwaySchedule(
+      md('## W', '', '```vermilian-note', '- [ ] READ-1 not a ticket', '# not a heading', '  indented   ', '', 'after a blank', '```', '', '````vermilian-note depth=3', '```', 'inner fence', '```', '````'),
+    ).groups[0];
+    expect(g.rows).toEqual([
+      { kind: 'note', text: '- [ ] READ-1 not a ticket\n# not a heading\n  indented   \n\nafter a blank', depth: 0, source: 'code', line: 3 },
+      { kind: 'note', text: '```\ninner fence\n```', depth: 3, source: 'code', line: 11 },
+    ]);
+    // Keys in it are references from code, never scheduled tickets.
+    expect(refs(g)).toEqual(['READ-1 code L4']);
+  });
+
+  it('a tilde block works too; an unclosed block runs to the end of the file', () => {
+    const g = parseRunwaySchedule(md('## W', '~~~vermilian-note depth=1', 'tilde', '~~~', '', '```vermilian-note', 'never closed', '')).groups[0];
+    expect(outline(g)).toEqual(['note 1 code: tilde', 'note 0 code: never closed\n']);
+  });
+
+  it('any other info string, a depth outside 0–4, or a block inside a list item is ordinary code', () => {
+    const g = parseRunwaySchedule(
+      md('## W', '', '```vermilian-note depth=5', 'x', '```', '', '```vermilian-notes', 'y', '```', '', '- item', '  ```vermilian-note', '  z', '  ```'),
+    ).groups[0];
+    expect(outline(g)).toEqual([
+      'note 0 code: ```vermilian-note depth=5\nx\n```',
+      'note 0 code: ```vermilian-notes\ny\n```',
+      'note 0 item: - item',
+      'note 1 code: ```vermilian-note\nz\n```',
+    ]);
+  });
+});
