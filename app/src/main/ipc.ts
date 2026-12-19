@@ -38,6 +38,7 @@ import { listLocalWorkspaces, readLocalWorkspace } from './services/machineLocal
 import { inImmediateTransaction } from './services/sqliteStore';
 import { WorkspaceStore, WorkspaceCheckRefusedError, getWorkspaceIn, insertWorkspaceDocumentIn, type LocalEditResult, type LocalWorkspaceEdit, type WorkspaceRead, type WorkspaceState, type WorkspaceWriteCheck } from './services/workspaceStore';
 import { planLayoutWrites, planWorkspaceDelete } from '../shared/workspaceLayout';
+import { layoutRenameRefusal } from '../shared/workspaceName';
 import { e2eFakeCredentialAllowed } from '../shared/e2eFakeCredentials';
 import type { ConfigSyncStatus, WorkspaceMovePreviewResult } from '../shared/ipc';
 import {
@@ -1511,6 +1512,9 @@ export function registerIpc(): void {
         const r = await savePerWorkspaceLayout(config, base);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
+      // A rename must leave a name no other workspace has (VERM-283).
+      const renameRefused = layoutRenameRefusal(config, base);
+      if (renameRefused) return { ok: false, error: renameRefused };
       return saveLegacyWorkspaceConfig(config);
     },
   );
