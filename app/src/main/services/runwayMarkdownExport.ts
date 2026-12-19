@@ -19,8 +19,11 @@
 // result that still looks like it holds a secret.
 
 import type { ActiveBackendContext } from '../../shared/activeWorkspace';
+import path from 'node:path';
 import {
   RUNWAY_EXPORT_MAX_KNOWN,
+  runwayExportFileName,
+  type RunwayMarkdownExportResult,
   RUNWAY_EXPORT_MAX_SUMMARY,
   serializeRunwayMarkdown,
   type RunwayExportRow,
@@ -130,4 +133,67 @@ export async function readRunwayMarkdownExport(deps: RunwayMarkdownExportDeps, a
     }
     return { ok: false, code: 'read-failed', error: `The Runway could not be read: ${(err as Error)?.message ?? String(err)}` };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Export Markdown… (VERM-279): read, ask where, write.
+
+export interface RunwayMarkdownSaveDeps extends RunwayMarkdownExportDeps {
+  /**
+   * The native Save As, suggesting `suggestedName`; the chosen absolute path,
+   * or null when cancelled. Replacing an existing file is confirmed there.
+   * e2e answers it in the main process, so no real dialog appears in tests.
+   */
+  chooseFile: (suggestedName: string) => Promise<string | null>;
+  /** Writes the file through a temporary file and a rename (atomicFile.writeFileAtomic). */
+  write: (file: string, text: string) => Promise<void>;
+  now?: () => Date;
+}
+
+/** Why a write failed, in words, without any of the file's content. */
+function writeFailureReason(e: unknown): string {
+  switch ((e as NodeJS.ErrnoException)?.code) {
+    case 'EACCES':
+    case 'EPERM':
+    case 'EROFS':
+      return 'permission denied: the folder cannot be written to';
+    case 'ENOSPC':
+      return 'the disk is full';
+    case 'EDQUOT':
+      return 'the disk quota is exceeded';
+    case 'ENOENT':
+      return 'the folder does not exist';
+    case 'EISDIR':
+      return 'a folder has that name';
+    default:
+      return (e as NodeJS.ErrnoException)?.code ?? ((e as Error)?.message || 'it could not be written');
+  }
+}
+
+/**
+ * Export Markdown…: the Runway is read and written as Markdown first, so a
+ * refusal (a locked workspace, a secret-shaped result) comes before any
+ * dialog. Then Save As; cancelling writes nothing. The file is written to a
+ * temporary file beside the destination and renamed over it, so a failed
+ * write leaves no partial file and any existing file unchanged.
+ */
+export async function exportRunwayMarkdownToFile(deps: RunwayMarkdownSaveDeps, args: unknown): Promise<RunwayMarkdownExportResult> {
+  const read = await readRunwayMarkdownExport(deps, args);
+  if (!read.ok) return read;
+  let file: string | null;
+  try {
+    file = await deps.chooseFile(runwayExportFileName(read.workspaceName, (deps.now ?? (() => new Date()))()));
+  } catch (err) {
+    return { ok: false, code: 'write-failed', error: `The Save dialog could not be shown: ${(err as Error)?.message ?? String(err)}` };
+  }
+  if (!file) return { ok: true, canceled: true };
+  // A name typed without an extension gets .md; one the person chose is kept.
+  if (!path.extname(path.basename(file))) file = `${file}.md`;
+  try {
+    await deps.write(file, read.document.markdown);
+  } catch (err) {
+    return { ok: false, code: 'write-failed', error: `${path.basename(file)} was not written: ${writeFailureReason(err)}. Any file already there is unchanged.` };
+  }
+  const { counts, omitted, issues, exceedsImportLimit } = read.document;
+  return { ok: true, canceled: false, path: file, counts, omitted, issues, exceedsImportLimit };
 }

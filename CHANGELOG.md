@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   base URL go into the file, and a secret-shaped result is withheld. Tracker priority, tracker
   dependencies and project associations are not Runway data and are named as omitted. The
   *Export Markdown…* action that uses it is VERM-279.
+- **Export Markdown…** (VERM-279, parent VERM-269), beside *Import from Markdown…* in the Runway
+  view: the workspace's whole Runway, whatever filter is active, saved through the native Save As
+  (`<workspace>-runway-YYYYMMDD-HHMMSS.md`, replacement confirmed) and written through a temporary
+  file and a rename, so a failed write leaves any existing file intact. The result shows the path,
+  the ticket, section and note counts and the field kinds the format leaves out; cancelling writes
+  nothing. Summaries the Runway view has already read go into the file; nothing is fetched for it.
 - **Runway Markdown grammar: two backward-compatible additions** (VERM-278, authorized by Kevin
   on 2026-12-17) so every stored row has a written form: `#######` (seven `#`) is a section at
   depth 4, and a fenced block with the info string `vermilian-note` (optionally `depth=N`, 0–4)

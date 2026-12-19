@@ -477,6 +477,38 @@ between computers; finished snapshots may be copied.
 - [ ] Replace never changes tracker issues, workspace project membership, other workspaces'
       Runways, the Jira Desk, Focus, dismissals, stand-up data or unrelated configuration.
 
+### Markdown export (VERM-269: VERM-278 engine, VERM-279 action)
+
+- [ ] **Export Markdown…** sits beside **Import from Markdown…** and writes the selected
+      workspace's complete Runway — every section, ticket and note in Runway order, whatever filter
+      is active — as a UTF-8 Markdown `.md` file that the Markdown import above reads back as the
+      same rows (kind, order, depth, text and ticket identity). Not JSON, a database snapshot or a
+      workspace backup.
+- [ ] The file: `## <workspace name>`; sections `###`–`######` for depth 0–3 and `#######` for
+      depth 4; tickets as `- [ ] <ticket URL>` on the workspace's tracker (`[x]` only when resolved
+      state is known locally), with a summary only when it is already known locally, its keys and
+      links escaped so they add no References; notes as written when they read back as the same
+      note, otherwise as a `vermilian-note` block (above). An empty Runway is the heading alone and
+      imports as an empty Runway, with no note.
+- [ ] Only stored identities: a ticket whose link cannot be built from stored data is written by
+      its key (no tracker URL configured) or by its stored ID (a YouTrack internal ID, or a ticket
+      from the other tracker), never with an invented link, and the result names it.
+- [ ] Not represented, and named in the result and the documentation (D1 option (a)): tracker
+      priority, tracker dependencies and project associations. Anything else that would not import
+      back exactly is named in the result; nothing is lost silently.
+- [ ] Read-only and offline: the rows are read from `runway_item` under the application write gate
+      (VERM-247), refused while the workspace is locked by an unfinished coordinated operation or
+      when that cannot be established; nothing is written to Vermilian state, and no tracker
+      request is made.
+- [ ] Only the rows, the workspace name and the tracker's public base URL go into the file. No
+      credential, fingerprint, credential source, OpenBao location or file path; a result that
+      looks like it holds a secret is withheld (`exportViolations`).
+- [ ] A native Save As suggests `<workspace>-runway-YYYYMMDD-HHMMSS.md` (local time,
+      filesystem-safe) and confirms a replacement. The file is written to a temporary file and
+      renamed, so a failed write leaves any existing file unchanged and the reason is shown.
+      Cancel writes nothing and is not an error. Success shows the path and the counts of tickets,
+      sections and notes.
+
 ### ConTower boundary
 
 - [x] Adding, removing, moving, sorting or importing tickets never starts an agent (such as
