@@ -8,7 +8,8 @@ import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsFor
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type WorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
 import {
   activateWorkspaceStorage,
@@ -107,8 +108,20 @@ import { pruneStaleProjectIds, type VermilianConfig } from '../shared/workspace'
 import { planBoardSave } from '../shared/boardSave';
 import { applyWorkspaceSettings } from '../shared/workspaceSettings';
 import { readConfig, recoverSettings, setSettingsDamageNotifier, settingsDamage, WORKSPACE_KEYED, writeConfig } from './services/config';
-import { buildMigrationPreview, type MigrationCredentialStatus, type MigrationSourceManifest, type PreflightRefusal } from '../shared/machineLocalMigration';
-import { captureMigrationSource, discoverSourceWorkspaces, localDataByWorkspace, migrationPreflight, readArticles, readSourceArticles } from './services/migrationSource';
+import {
+  buildMigrationPreview,
+  resolveMigrationSelection,
+  type MigrationApplyRequest,
+  type MigrationApplyResult,
+  type MigrationCredentialStatus,
+  type MigrationRecoveryAction,
+  type MigrationRecoveryResult,
+  type MigrationRecoveryStatus,
+  type MigrationSourceManifest,
+  type PreflightRefusal,
+  type SourceArticle,
+} from '../shared/machineLocalMigration';
+import { captureMigrationSource, discoverSourceWorkspaces, localDataByWorkspace, migrationPreflight, readArticles, readSourceArticles, verifyMigrationSource } from './services/migrationSource';
 import type { SettingsDamage, SettingsRecoveryAction, SettingsRecoveryResult } from '../shared/settingsRecovery';
 import {
   saveSecret,
@@ -138,7 +151,9 @@ import {
   writeLocalStorageState,
   writeActivationBackup,
   readActivationBackup,
+  resetLocalStorageStateCache,
 } from './services/activeWorkspace';
+import { MIGRATION_KILL_POINTS, WorkspaceMigration, migrationSourceDir, readPrecommitFacts, type MigrationKillPoint, type MigrationSourceView } from './services/workspaceMigrationApply';
 import {
   backendContextOf,
   buildActiveContext,
@@ -598,6 +613,97 @@ export function openStateStore(): void {
 /** The one operation journal (VERM-176), over the state store. */
 let operationJournal: OperationJournal | null = null;
 
+// ─── Moving workspaces to this computer: apply and recovery (VERM-252) ───────
+
+/** What startup found about an interrupted move; settled once the journal is checked. */
+let moveStartup: Promise<MigrationRecoveryStatus> | null = null;
+let resolveMoveStartup: (() => void) | null = null;
+const moveStartupChecked = new Promise<void>((resolve) => {
+  resolveMoveStartup = resolve;
+});
+
+// e2e only: kills the process (no clean shutdown) at one step boundary of a
+// move, so the isolated e2e suite can show the next start's recovery.
+// Compiled out of every non-e2e package.
+function e2eMoveKill(): ((point: MigrationKillPoint) => void) | undefined {
+  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E)) return undefined;
+  const at = process.env.VERMILIAN_E2E_MIGRATION_KILL as MigrationKillPoint | undefined;
+  if (!at || !(MIGRATION_KILL_POINTS as readonly string[]).includes(at)) return undefined;
+  return (point) => {
+    if (point === at) process.kill(process.pid, 'SIGKILL');
+  };
+}
+
+/** A verified migration source and the workspaces it holds (the preview's own discovery). */
+async function loadMoveSource(dir: string): Promise<{ ok: true; view: MigrationSourceView } | { ok: false; message: string }> {
+  const v = verifyMigrationSource(dir);
+  if (!v.ok) return { ok: false, message: `The migration source does not verify (${v.problems.join('; ')}). Nothing was changed.` };
+  const articles = readArticles(dir) ?? [];
+  const found = await discoverSourceWorkspaces(v.manifest.storageMode, articles, v.manifest.serverUrl);
+  if (!found.ok) return { ok: false, message: found.message };
+  return { ok: true, view: { dir, manifest: v.manifest, articles, workspaces: found.workspaces } };
+}
+
+function moveService(): WorkspaceMigration | null {
+  if (!stateStore || stateStore.status().state !== 'ready' || !operationJournal) return null;
+  const dataDir = app.getPath('userData');
+  const store = stateStore;
+  return new WorkspaceMigration({
+    store,
+    // Complete before the commit point: the move's preflight, read now; the
+    // window's timer protection says whether a timer is running.
+    precommitFacts: async (view) => readPrecommitFacts(dataDir, store, view, quitProtected),
+    journal: operationJournal,
+    dataDir,
+    storageFile: path.join(dataDir, 'workspace-storage.json'),
+    onStorageWritten: resetLocalStorageStateCache,
+    loadSource: loadMoveSource,
+    kill: e2eMoveKill(),
+  });
+}
+
+/**
+ * The active workspace of a migration source: the one stored on this
+ * computer, otherwise the one Vermilian shows (the old shared
+ * configuration's hint), with a note saying so.
+ */
+function moveActiveWorkspaceId(manifest: MigrationSourceManifest, articles: SourceArticle[], docs: WorkspaceDocument[]): { id: string | null; note: string | null } {
+  if (manifest.activeWorkspaceId !== null) return { id: manifest.activeWorkspaceId, note: null };
+  const config = articles.find((a) => a.role === 'config');
+  let hint: string;
+  try {
+    const v = config ? (JSON.parse(config.content) as { activeWorkspaceId?: unknown }) : null;
+    hint = typeof v?.activeWorkspaceId === 'string' ? v.activeWorkspaceId : '';
+  } catch {
+    hint = '';
+  }
+  const shown = resolveActiveWorkspace(docs.map((d) => ({ id: d.workspaceId, order: d.order })), '', hint).id;
+  return shown
+    ? { id: shown, note: `No active workspace was stored on this computer; ${shown}, the workspace Vermilian shows, is treated as active.` }
+    : { id: null, note: null };
+}
+
+/** Files the preview was built from that must be unchanged when the move applies. */
+const MOVE_LIVE_FILES = ['workspace-storage.json', 'active-workspace.json'] as const;
+
+function liveFileChanges(dataDir: string, manifest: MigrationSourceManifest): string[] {
+  const changed: string[] = [];
+  for (const name of MOVE_LIVE_FILES) {
+    const entry = manifest.files.find((f) => f.name === name);
+    let bytes: Buffer | null;
+    try {
+      bytes = readFileSync(path.join(dataDir, name));
+    } catch {
+      bytes = null;
+    }
+    if (!entry) changed.push(name);
+    else if (!entry.present) {
+      if (bytes !== null) changed.push(name);
+    } else if (bytes === null || createHash('sha256').update(bytes).digest('hex') !== entry.sha256) changed.push(name);
+  }
+  return changed;
+}
+
 /** The operation journal, for the components that own consequential operations. */
 export function getOperationJournal(): OperationJournal | null {
   return operationJournal;
@@ -626,7 +732,15 @@ export function runStateMaintenance(): void {
       } catch (e) {
         console.error('Interrupted operations could not be settled:', e);
       }
+      // An interrupted move (VERM-252): verified and finished after its commit
+      // point, otherwise left for Kevin. In the write gate's exclusive turn.
+      const wm = moveService();
+      moveStartup = wm ? applicationWriteGate.exclusive(() => wm.startup()) : Promise.resolve({ state: 'unavailable', message: 'The state database is not open.' });
+      moveStartup.catch((e: unknown) => console.error('An interrupted move could not be checked:', e));
+    } else {
+      moveStartup = Promise.resolve({ state: 'unavailable', message: `The state database is ${store.status().state}.` });
     }
+    resolveMoveStartup?.();
     await store.maintenance();
   })().catch((e: unknown) => console.error('State database maintenance failed:', e));
 }
@@ -2537,23 +2651,10 @@ export function registerIpc(): void {
     if (!found.ok) return { ok: false, refusals: [{ code: 'youtrack-unreadable', message: found.message }] };
     const docs = found.workspaces.flatMap((w) => (w.document ? [w.document] : []));
     const notes = [...found.notes];
-    let activeWorkspaceId = manifest.activeWorkspaceId;
-    if (activeWorkspaceId === null) {
-      // Never stored on this computer: the workspace Vermilian shows is the active one.
-      const config = articles.find((a) => a.role === 'config');
-      let hint: string;
-      try {
-        const v = config ? (JSON.parse(config.content) as { activeWorkspaceId?: unknown }) : null;
-        hint = typeof v?.activeWorkspaceId === 'string' ? v.activeWorkspaceId : '';
-      } catch {
-        hint = '';
-      }
-      const shown = resolveActiveWorkspace(docs.map((d) => ({ id: d.workspaceId, order: d.order })), '', hint).id;
-      if (shown) {
-        activeWorkspaceId = shown;
-        notes.push(`No active workspace was stored on this computer; ${shown}, the workspace Vermilian shows, is treated as active.`);
-      }
-    }
+    // Never stored on this computer: the workspace Vermilian shows is the active one.
+    const active = moveActiveWorkspaceId(manifest, articles, docs);
+    const activeWorkspaceId = active.id;
+    if (active.note) notes.push(active.note);
     const deps = activationDeps(client!, cfg.youtrackUrl);
     const credentials: Record<string, MigrationCredentialStatus> = {};
     for (const d of docs) credentials[d.workspaceId] = await moveCredentialStatus(d, docs, cfg, deps);
@@ -2568,6 +2669,99 @@ export function registerIpc(): void {
       notes,
     });
     return { ok: true, preview };
+  });
+
+  ipcMain.handle(IPC.applyWorkspaceMove, async (_e, request: MigrationApplyRequest): Promise<MigrationApplyResult> => {
+    const dataDir = app.getPath('userData');
+    if (!request || typeof request.sourceId !== 'string' || !Array.isArray(request.selected) || request.selected.some((s) => typeof s !== 'string')) {
+      return { ok: false, message: 'The request names no migration source and selection. Nothing was changed.' };
+    }
+    const dir = migrationSourceDir(dataDir, request.sourceId);
+    if (!dir) return { ok: false, message: 'That is not a migration source. Nothing was changed.' };
+    // Startup's check of an interrupted move comes first.
+    await moveStartupChecked;
+    await moveStartup?.catch(() => undefined);
+    const wm = moveService();
+    if (!wm || !stateStore) return { ok: false, message: 'The state database is not ready, so workspaces cannot be moved. Nothing was changed.' };
+    const store = stateStore;
+    const result = await applicationWriteGate.exclusive(async (): Promise<MigrationApplyResult> => {
+      // Preflight again, now, in the same turn as the move.
+      const local = readLocalStorageState();
+      const status = store.status();
+      const refusals = migrationPreflight({
+        local: { mode: local.state.mode, corrupt: local.corrupt },
+        timerBlockers: timerWorklogBlockers(dataDir, 'moving workspaces'),
+        journal: status.state === 'ready' ? { state: 'ready' } : { state: status.state, detail: status.detail },
+        unfinished: store.unfinishedState(),
+        // The move reads nothing from YouTrack: it applies the saved source.
+        youtrackConfigured: true,
+      });
+      if (refusals.length > 0) return { ok: false, refusals, message: refusals.map((r) => r.message).join(' ') };
+      const loaded = await loadMoveSource(dir);
+      if (!loaded.ok) return { ok: false, message: loaded.message };
+      const { view } = loaded;
+      if (view.manifest.installationId !== store.installationId) return { ok: false, message: 'That migration source was made by another installation. Nothing was changed.' };
+      const changed = liveFileChanges(dataDir, view.manifest);
+      if (changed.length > 0) {
+        return { ok: false, message: `${changed.join(' and ')} changed since the preview was made. Preview again, then move. Nothing was changed.` };
+      }
+      // The preview's rules, again, from the source alone.
+      const docs = view.workspaces.flatMap((w) => (w.document ? [w.document] : []));
+      const active = moveActiveWorkspaceId(view.manifest, view.articles, docs);
+      const preview = buildMigrationPreview({
+        sourceId: view.manifest.sourceId,
+        createdAt: view.manifest.createdAt,
+        storageMode: view.manifest.storageMode,
+        activeWorkspaceId: active.id,
+        workspaces: view.workspaces,
+        local: localDataByWorkspace(view.dir, view.manifest, WORKSPACE_KEYED),
+        credentials: {},
+        notes: [],
+      });
+      const selection = resolveMigrationSelection(preview, request.selected);
+      if (!selection.ok) return { ok: false, message: `${selection.message} Nothing was changed.` };
+      const activeRow = preview.rows.find((r) => r.active);
+      if (!activeRow) return { ok: false, message: 'The migration source has no active workspace. Nothing was changed.' };
+      const operationId = randomUUID();
+      const r = await wm.apply(view, selection.selection, activeRow.workspaceId, operationId);
+      if (!r.ok) return r;
+      const c = r.counts;
+      return {
+        ok: true,
+        operationId,
+        counts: c,
+        message: `Moved to this computer: ${c.selected} selected, ${c.preserved} not selected (preserved, importable later), ${c.quarantined} invalid (quarantined).`,
+      };
+    });
+    resetLocalStorageStateCache();
+    notifyStorageChanged();
+    return result;
+  });
+
+  ipcMain.handle(IPC.getWorkspaceMoveRecovery, async (): Promise<MigrationRecoveryStatus> => {
+    await moveStartupChecked;
+    const startup = await (moveStartup ?? Promise.resolve<MigrationRecoveryStatus>({ state: 'none' })).catch(
+      (e: unknown): MigrationRecoveryStatus => ({ state: 'unavailable', message: (e as Error).message }),
+    );
+    const wm = moveService();
+    if (!wm) return startup.state === 'unavailable' ? startup : { state: 'unavailable', message: 'The state database is not open.' };
+    const now = await applicationWriteGate.exclusive(() => wm.status());
+    // A move finished at startup is reported for this run of the app.
+    return now.state === 'none' && startup.state === 'finished' ? startup : now;
+  });
+
+  ipcMain.handle(IPC.decideWorkspaceMoveRecovery, async (_e, operationId: string, action: MigrationRecoveryAction): Promise<MigrationRecoveryResult> => {
+    await moveStartupChecked;
+    const wm = moveService();
+    const unavailable: MigrationRecoveryStatus = { state: 'unavailable', message: 'The state database is not open.' };
+    if (!wm) return { ok: false, message: 'The state database is not open.', status: unavailable };
+    if (typeof operationId !== 'string' || !['complete', 'discard', 'leave'].includes(action)) {
+      return { ok: false, message: 'That is not a recovery choice.', status: await applicationWriteGate.exclusive(() => wm.status()) };
+    }
+    const r = await applicationWriteGate.exclusive(() => wm.decide(operationId, action));
+    resetLocalStorageStateCache();
+    notifyStorageChanged();
+    return r;
   });
 
   function notifyStorageChanged(): void {

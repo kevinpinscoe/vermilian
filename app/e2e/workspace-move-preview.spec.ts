@@ -129,7 +129,8 @@ test.describe('Move workspaces to this computer: preflight, source and preview (
     await box('ws-c').evaluate((el) => (el as HTMLInputElement).click()); // the wide table may sit outside the viewport
     await expect(section.getByTestId('move-summary')).toHaveText('3 selected, 1 not selected (preserved), 1 invalid (quarantined)');
     await expect(section.getByTestId('move-notes')).toContainText('stay importable later');
-    await expect(section.getByTestId('move-apply-btn')).toBeDisabled();
+    // A valid selection can be moved (VERM-252), after a confirmation.
+    await expect(section.getByTestId('move-apply-btn')).toBeEnabled();
 
     // The migration source: one verified directory, holding the articles and the local files.
     const [id] = sources(userData);

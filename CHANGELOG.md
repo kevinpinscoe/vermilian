@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Move workspaces to this computer: apply, commit point and crash recovery** (VERM-252,
+  ADR-0015 D8 step 5 and D13, I4b). After the preview, *Move selected workspaces…* asks for
+  confirmation, then applies the selection from the saved migration source, never from a second
+  YouTrack read, as one coordinated local operation in the application write gate:
+  - the selected workspaces are written in the hidden, locked `migrating` state with their IDs,
+    memberships, dismissals and unknown fields, and verified against the source;
+  - the commit point is the atomic replacement of `workspace-storage.json` (schema 2,
+    `machine-local`, the minimum build and the operation ID);
+  - one state transaction then flips them to `ready`, quarantines invalid documents, raises the
+    state database's minimum build, completes the operation and releases its locks.
+  - A crash before the commit point leaves the computer in its old mode; the next start shows a
+    recovery banner with Complete, Discard and Leave unresolved, offered only when their evidence
+    verifies. Complete also checks the move's preflight again, in the write gate, before it
+    crosses the commit point: no running timer or held or uncertain worklog, no other unfinished
+    operation (the move's own excepted), `workspace-storage.json` unchanged, and an active
+    workspace the move brings. A refusal says what to do and keeps the journal, locks, source and
+    data. A crash after it is verified against the source and finished, never replayed; if
+    verification fails only Leave unresolved is offered and the moved workspaces stay locked.
+  - No YouTrack article is read by the move or afterwards (except a later explicit import), and
+    none is ever written.
+  - Coordinated local operations are now enabled (`writeGateEnforced`): every local write path
+    checks workspace locks in the write gate (VERM-247).
 - **Move workspaces to this computer: preflight, migration source and preview** (VERM-251,
   ADR-0015 D8 steps 1–4, I4a). Settings ▸ Workspace storage ▸ *Preview moving workspaces to this
   computer*:

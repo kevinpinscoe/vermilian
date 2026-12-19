@@ -116,7 +116,7 @@ export interface LocalStorageState {
 }
 
 /** The schema-2 state migration's commit point writes (ADR-0015 D8, I4b). */
-export function machineLocalStorageState(operationId: string, changedAt: string): LocalStorageState {
+export function machineLocalStorageState(operationId: string, changedAt: string, minimumBuild: number = DATA_BUILD): LocalStorageState {
   return {
     schema: MACHINE_LOCAL_STORAGE_STATE_SCHEMA,
     mode: 'machine-local',
@@ -124,7 +124,7 @@ export function machineLocalStorageState(operationId: string, changedAt: string)
     changedAt,
     backupFile: null,
     operationId,
-    minimum_build: DATA_BUILD,
+    minimum_build: minimumBuild,
   };
 }
 

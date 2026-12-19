@@ -522,6 +522,14 @@ test.describe('A: a tracker credential is bound to its own tracker, checked in t
   });
 
   test('a mismatched binding stored elsewhere is refused before any credential is resolved or sent, to YouTrack or Jira', async () => {
+    // The renderer's own start-up read of the active workspace's projects (Resolving PC,
+    // bound to its own server) is legitimate, and must have answered before the baseline
+    // below is taken; on a slow runner it was once counted after it. Showing the workspace
+    // settles the choice (no more re-checks), and its project rows appear only once the
+    // renderer's read has answered. Nothing after this point reads with a valid binding.
+    await showWorkspace('ws-e2epc1', 'Resolving PC');
+    await expect(tid(page, 'nav-project').first()).toBeVisible();
+
     // Written by "another computer": a reference bound here to another YouTrack server,
     // an Anthropic reference, and that other server's YouTrack reference on a Jira workspace.
     await writeElsewhere('ws-e2epc2', (d) => ({ ...d, backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: 'youtrack-other' } }));

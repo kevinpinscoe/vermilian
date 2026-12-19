@@ -295,13 +295,10 @@ export function createWorkspaceIn(db: DatabaseSync, doc: WorkspaceDocument, at: 
  * as a new workspace, keeping every field this version does not know.
  */
 export function insertWorkspaceDocumentIn(db: DatabaseSync, raw: unknown, at: string, opts: CreateWorkspaceOptions = {}): { id: string; revision: number } {
-  const parsed = parseWorkspaceDocument(raw);
-  if (!parsed.ok) throw new WorkspaceStoreError('invalid', 'The workspace document is not valid. Nothing was written.', parsed.errors);
-  const id = parsed.document.workspaceId;
+  const { id, document, dismissals } = storedFormOf(raw);
   const state = opts.state ?? 'ready';
   stateOk(state);
   if (readRow(db, id)) throw new WorkspaceStoreError('exists', `Workspace ${id} already exists on this computer. Nothing was written.`);
-  const { document, dismissals } = split(serialised(() => serialiseUpdatedWorkspaceDocument(parsed.source, parsed.document)));
   db.prepare('INSERT INTO workspace (id, document, revision, state, origin_operation_id, updated_at) VALUES (?, ?, 1, ?, ?, ?)').run(
     id,
     document,
@@ -311,6 +308,19 @@ export function insertWorkspaceDocumentIn(db: DatabaseSync, raw: unknown, at: st
   );
   writeDismissals(db, id, dismissals);
   return { id, revision: 1 };
+}
+
+/**
+ * The stored form of a document read from elsewhere, exactly as
+ * insertWorkspaceDocumentIn writes it: the serialised document (every field
+ * this version does not know kept) without its dismissals, the dismissals,
+ * and the validated document. Throws WorkspaceStoreError when it is invalid.
+ */
+export function storedFormOf(raw: unknown): { id: string; document: string; dismissals: Dismissals; parsed: WorkspaceDocument } {
+  const parsed = parseWorkspaceDocument(raw);
+  if (!parsed.ok) throw new WorkspaceStoreError('invalid', 'The workspace document is not valid. Nothing was written.', parsed.errors);
+  const { document, dismissals } = split(serialised(() => serialiseUpdatedWorkspaceDocument(parsed.source, parsed.document)));
+  return { id: parsed.document.workspaceId, document, dismissals, parsed: parsed.document };
 }
 
 export interface UpdateWorkspaceOptions {

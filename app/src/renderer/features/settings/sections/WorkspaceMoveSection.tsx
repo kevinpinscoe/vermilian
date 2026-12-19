@@ -1,8 +1,8 @@
 // Settings → Workspace storage → Move workspaces to this computer (ADR-0015
 // D8, VERM-251): the preflight, the saved migration source and the preview,
-// where every workspace is listed and Kevin chooses what moves. Applying the
-// selection is not in this build (VERM-252); nothing here changes the
-// computer's configuration, only saves the migration source.
+// where every workspace is listed and Kevin chooses what moves. The move
+// itself (VERM-252) applies that selection from the saved source, after an
+// explicit confirmation; nothing changes before it.
 
 import { useMemo, useState } from 'react';
 import { AttentionBox, Button, Checkbox } from '@vibe/core';
@@ -13,9 +13,11 @@ import {
   projectCountLabel,
   resolveMigrationSelection,
   selectionSummary,
+  type MigrationApplyResult,
   type MigrationPreview,
   type PreflightRefusal,
 } from '../../../../shared/machineLocalMigration';
+import { useToastStore } from '../../../stores/toast';
 import styles from '../SettingsView.module.css';
 
 export function WorkspaceMoveSection() {
@@ -23,11 +25,16 @@ export function WorkspaceMoveSection() {
   const [refusals, setRefusals] = useState<PreflightRefusal[] | null>(null);
   const [preview, setPreview] = useState<MigrationPreview | null>(null);
   const [chosen, setChosen] = useState<string[]>([]);
+  const [confirming, setConfirming] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [result, setResult] = useState<MigrationApplyResult | null>(null);
 
   async function handlePreview() {
     setBusy(true);
     setRefusals(null);
     setPreview(null);
+    setConfirming(false);
+    setResult(null);
     try {
       const r = await window.vermilian.previewWorkspaceMove();
       if (r.ok) {
@@ -40,6 +47,23 @@ export function WorkspaceMoveSection() {
       setRefusals([{ code: 'backup-failed', message: (e as Error).message }]);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleApply() {
+    if (!preview) return;
+    setApplying(true);
+    setResult(null);
+    try {
+      const r = await window.vermilian.applyWorkspaceMove({ sourceId: preview.sourceId, selected: chosen });
+      setResult(r);
+      // This section closes once the computer keeps its own workspaces, so the outcome is a toast too.
+      if (r.ok) useToastStore.getState().show('positive', r.message, 15_000);
+    } catch (e) {
+      setResult({ ok: false, message: (e as Error).message });
+    } finally {
+      setApplying(false);
+      setConfirming(false);
     }
   }
 
@@ -122,10 +146,46 @@ export function WorkspaceMoveSection() {
           <ul data-testid="move-notes" className={styles.hint}>
             {preview.notes.map((n) => <li key={n}>{n}</li>)}
           </ul>
-          <Button data-testid="move-apply-btn" kind="secondary" disabled>
-            Move selected workspaces…
-          </Button>
-          <p className={styles.hint}>Applying the move is not available in this build yet. The saved migration source is all that changed.</p>
+          {!confirming && !result?.ok && (
+            <Button
+              data-testid="move-apply-btn"
+              kind="secondary"
+              disabled={!selection?.ok || applying}
+              onClick={() => setConfirming(true)}
+            >
+              Move selected workspaces…
+            </Button>
+          )}
+          {confirming && selection?.ok && (
+            <div data-testid="move-confirm">
+              <p className={styles.hint}>
+                Move {selectionSummary(selection.selection)}? This computer then keeps its workspaces itself and no longer reads
+                them from YouTrack. Nothing in YouTrack is changed or deleted. Unselected workspaces stay importable later.
+              </p>
+              <div className={styles.inline}>
+                <Button data-testid="move-confirm-cancel" kind="tertiary" disabled={applying} onClick={() => setConfirming(false)}>
+                  Cancel
+                </Button>
+                <Button data-testid="move-confirm-btn" kind="primary" loading={applying} onClick={() => void handleApply()}>
+                  Yes, move them
+                </Button>
+              </div>
+            </div>
+          )}
+          {result && (
+            <AttentionBox
+              data-testid="move-result"
+              data-ok={String(result.ok)}
+              type={result.ok ? 'positive' : 'negative'}
+              title={result.ok ? 'The workspaces were moved to this computer.' : 'The move did not finish.'}
+              text={result.message}
+            />
+          )}
+          {result && (result.ok || result.operationId) && (
+            <Button data-testid="move-continue-btn" kind="primary" onClick={() => window.location.reload()}>
+              {result.ok ? 'Continue' : 'Show the recovery choices'}
+            </Button>
+          )}
         </div>
       )}
     </div>

@@ -131,6 +131,11 @@ export async function writeLocalStorageState(state: LocalStorageState): Promise<
   storageCache = { state, corrupt: false };
 }
 
+/** Forgets the cached storage state, so the next read sees the file (VERM-252: the move's commit point and recovery). */
+export function resetLocalStorageStateCache(): void {
+  storageCache = null;
+}
+
 /** Which store workspaces are read from on this machine. */
 export function workspaceStorageMode(): WorkspaceStorageMode {
   return readLocalStorageState().state.mode;
