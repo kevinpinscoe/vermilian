@@ -45,6 +45,14 @@ describe('mapJiraIssue — identity and summary', () => {
     }
   });
 
+  it('carries the project Jira reports, never one taken from the key (VERM-145)', () => {
+    expect(mapJiraIssue(jira({ summary: 'x', project: { id: '10010', key: 'OPS', name: 'Operations' } }, 'DEMO-12')).trackerProject).toEqual({ id: '10010', key: 'OPS', name: 'Operations' });
+    expect(mapJiraIssue(jira({ summary: 'x', project: { id: '10010', key: 'OPS' } })).trackerProject).toEqual({ id: '10010', key: 'OPS', name: 'OPS' });
+    for (const project of [undefined, null, {}, { key: 'OPS' }, { id: '10010' }]) {
+      expect(mapJiraIssue(jira({ summary: 'x', project })).trackerProject).toBeUndefined();
+    }
+  });
+
   it('leaves every YouTrack-only field null', () => {
     const b = mapJiraIssue(
       jira({ summary: 'x', status: { name: 'To Do', statusCategory: { key: 'new' } }, priority: { name: 'High' }, duedate: '2026-11-20' }),
