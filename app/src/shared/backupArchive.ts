@@ -56,6 +56,15 @@ export const TRACKER_CONFIGURATION_NOTE =
   'Workspace configuration held in YouTrack (the _vermilian-config and workspace articles) is not in this backup. ' +
   'It stays in YouTrack.';
 
+/**
+ * Shown when a backup is saved and before a restore, and in the README and
+ * RUNBOOK (Kevin, 2026-12-19): the archive is a plain ZIP.
+ */
+export const BACKUP_UNENCRYPTED_WARNING =
+  'Backups are not encrypted. A backup can contain sensitive configuration: the commands and file paths set up to fetch ' +
+  'credentials, tracker addresses, and workspace and Runway data. The secrets themselves (tokens and keys) are never in it. ' +
+  'Keep backup files somewhere private, as you would other personal files.';
+
 export type BackupFileEntry =
   | { name: BackupDatabaseName; type: 'database'; present: true; size: number; sha256: string; schemaVersion: number }
   | { name: BackupPlainFileName; type: 'file'; present: true; size: number; sha256: string }

@@ -11,6 +11,8 @@ import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReport
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { BackupSources } from './services/backupArchive';
+import { RESTORE_STAGING_DIRNAME, type RestoreDeps } from './services/backupRestore';
+import { discardStagedSnapshot, stageRunwaySnapshot } from './services/runwayImport';
 import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type WorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
 import {
   activateWorkspaceStorage,
@@ -4099,4 +4101,48 @@ export function backupSources(): BackupSources {
   const runwayFile = path.join(app.getPath('userData'), RUNWAY_DB_FILENAME);
   const runway = runwayDb || existsSync(runwayFile) ? openJiraRunwayStore().db : null;
   return { state, runway };
+}
+
+// ─── Restore… (VERM-272) ─────────────────────────────────────────────────────
+// What File ▸ Restore… replaces through, each used as it is: the state
+// store's restore path (VERM-175; it takes the application write gate itself
+// and keeps a pre-recovery backup) and the Runway snapshot import (VERM-51;
+// run here in one exclusive gate turn, keeping its automatic pre-import backup
+// and every Clear Runway recovery backup). `checkWritable` is the gate's own
+// lock check for every workspace, run in a turn and failing closed: it refuses
+// while an unfinished coordinated operation or migration holds a lock, or
+// while the locks cannot be read. Throws, with a reason to show, when the
+// state database is not open.
+
+export function restorePorts(): Omit<RestoreDeps, 'beforeStep'> {
+  if (!stateStore) throw new Error('The state database is not open, so nothing can be restored.');
+  const store = stateStore;
+  const dataDir = app.getPath('userData');
+  const backupDir = path.join(dataDir, RUNWAY_BACKUP_DIRNAME);
+  return {
+    dataDir,
+    state: {
+      preview: (p) => store.recovery.preview(p),
+      apply: (token, confirmation) => store.recovery.apply(token, confirmation),
+      cancel: () => store.recovery.cancel(),
+    },
+    replaceRunway: async (snapshot) => {
+      const staged = stageRunwaySnapshot(snapshot, path.join(dataDir, RESTORE_STAGING_DIRNAME, 'runway'));
+      try {
+        const { db } = openJiraRunwayStore();
+        const protectedBackups = createRunwayClearRecoveryStore(dataDir, backupDir).protectedBackups();
+        const result = await applicationWriteGate.exclusive(() =>
+          importRunwaySnapshot(db, staged, {
+            backupDir,
+            pruneBackups: (dir, keep, protect) => pruneRunwayBackups(dir, keep, [...(typeof protect === 'string' ? [protect] : protect ?? []), ...protectedBackups]),
+          }),
+        );
+        return result.backupPath;
+      } finally {
+        discardStagedSnapshot(staged);
+      }
+    },
+    exclusive: (work) => applicationWriteGate.exclusive(work),
+    checkWritable: () => applicationWriteGate.run(() => undefined, 'all'),
+  };
 }
