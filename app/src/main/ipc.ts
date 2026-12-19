@@ -9,7 +9,8 @@ import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitS
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import type { BackupSources } from './services/backupArchive';
 import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type WorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
 import {
   activateWorkspaceStorage,
@@ -4113,4 +4114,20 @@ export function registerIpc(): void {
       // Best-effort — article may be unavailable (offline, no KB access, first run).
     }
   })();
+}
+
+// ─── Backup… (VERM-271) ──────────────────────────────────────────────────────
+// The open connections the File ▸ Backup… ZIP copies from
+// (services/backupArchive.ts), each the one the app itself uses. The state
+// database must be ready: a damaged or unavailable one is refused with the
+// store's own reason, never copied. A Runway database that was never created
+// is recorded in the backup as absent rather than created here.
+
+/** Throws, with a reason to show, when the state database cannot be backed up. */
+export function backupSources(): BackupSources {
+  if (!stateStore) throw new Error('The state database is not open.');
+  const state = stateStore.requireJournal('The backup');
+  const runwayFile = path.join(app.getPath('userData'), RUNWAY_DB_FILENAME);
+  const runway = runwayDb || existsSync(runwayFile) ? openJiraRunwayStore().db : null;
+  return { state, runway };
 }

@@ -394,6 +394,40 @@ change `.github/release-signers` on main in its own reviewed pull request before
 
 ---
 
+## Backup and restore (VERM-270)
+
+A simple, manual backup of this computer's Vermilian data to one ZIP file. Not a
+disaster-recovery system: no schedule, rotation or incremental copies.
+
+### Backup (VERM-271)
+
+**File ▸ Backup…** opens a Save As dialog suggesting `vermilian-backup-YYYYMMDD-HHMMSS.zip` in
+Documents. Vermilian then writes, in one turn of the application write gate:
+
+| Entry | What it is |
+| --- | --- |
+| `manifest.json` | Format, app version, time, storage mode, installation, notes, exclusions, and every file's size and SHA-256 (absent files recorded as absent) |
+| `vermilian-state.sqlite` | The state database: online-backup copy, self-contained (no `-wal`), recorded inside as a `zip-backup`, verified by `integrity_check` and the journal read-back |
+| `runway-metadata.sqlite` | The Runway database as a Runway snapshot (the format the snapshot import restores) |
+| `app-config.json`, `workspace-storage.json`, `active-workspace.json`, `workspace-config.json`, `field-identity.json` | Settings, storage mode, active workspace, workspace layout cache, Affected host field pin, when present |
+
+Never included: credential secrets (the `credentials/` store, tokens, keys; settings keep only the
+reference names and the commands and paths that resolve them), timer recovery files, automatic
+database backups, recovery copies, caches and locks. Before workspaces move to this computer, the
+manifest and the success message say that workspace configuration held in YouTrack is not in the
+backup.
+
+The ZIP is written to a hidden `.…partial` file beside the destination, flushed, read back and
+checked entry by entry against the manifest, and only then renamed into place (mode `0600`).
+Cancel writes nothing; a failure says why and leaves no partial file, and an existing file of the
+same name is only ever replaced through the Save dialog's own confirmation. A state database that
+is damaged or being recovered is refused, not copied. Check a backup by hand with
+`unzip -l <file>` and `unzip -t <file>`.
+
+**Test archive for the macOS check (VERM-277).** On the FLDW, from `app/`:
+`VERMILIAN_E2E_KEEP_BACKUP=<dir> pnpm test:e2e backup` runs the isolated backup spec and copies the
+ZIP it made, from synthetic data only, to `<dir>/vermilian-backup-fedora-e2e.zip`.
+
 ## Runway database, backups and recovery
 
 ### What the Runway database holds

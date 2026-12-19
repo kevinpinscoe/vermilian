@@ -4,7 +4,7 @@ import { appendFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { app, BrowserWindow, dialog } from 'electron';
 import started from 'electron-squirrel-startup';
-import { createWindow, registerQuitProtection, registerTerminationSignals } from './main/window';
+import { createWindow, installApplicationMenu, registerQuitProtection, registerTerminationSignals } from './main/window';
 import { openStateStore, registerIpc, runStateMaintenance } from './main/ipc';
 import { windowCloseQuits } from './main/windowClose';
 import { ensureSettingsBackup } from './main/services/config';
@@ -96,6 +96,7 @@ function initialize(): void {
   void ensureSettingsBackup();
   registerQuitProtection();
   registerTerminationSignals();
+  installApplicationMenu();
   createWindow();
   // Daily backup, retention and compaction, off the start-up path. The isolated
   // e2e suite can hold it longer, to see the window before it runs.
