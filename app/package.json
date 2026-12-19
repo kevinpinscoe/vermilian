@@ -73,6 +73,7 @@
     "@vibe/core": "^4.5.41",
     "@vibe/icons": "^4.2.0",
     "electron-squirrel-startup": "^1.0.1",
+    "fflate": "0.8.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "10.1.0",
