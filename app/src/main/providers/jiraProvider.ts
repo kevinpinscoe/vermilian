@@ -314,14 +314,16 @@ export function createJiraProvider(
       return pending.then((values) => [...values]);
     },
 
+    // Runway reads by key also ask for the issue's project, so an import can
+    // name the project each ticket is in now (VERM-145).
     async getIssuesByKeys(keys) {
       const jql = jiraIssueKeysJql(keys);
       if (!jql) return [];
-      return (await client.searchJql(base, email, token, jql, anyProjectFields(), 1)).map(mapIssue);
+      return (await client.searchJql(base, email, token, jql, [...anyProjectFields(), 'project'], 1)).map(mapIssue);
     },
 
     async getBoardIssue(key) {
-      return mapIssue(await client.getIssue(base, email, token, key, anyProjectFields()));
+      return mapIssue(await client.getIssue(base, email, token, key, [...anyProjectFields(), 'project']));
     },
 
     async getIssueContent(key) {

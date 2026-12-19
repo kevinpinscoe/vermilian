@@ -150,6 +150,7 @@ below).
 | 16 | Repeat import of an unchanged file adds nothing and changes no Runway # | ✅ E2E | `runway-markdown-apply.spec.ts` "spec 16: … Nothing new to add, Apply disabled, rows and backups unchanged" |
 | 17 | Transfer warning: an older snapshot shows the exporting computer and the newer-local-changes warning; a version 1 snapshot shows *Version 1 — will be upgraded*, *Not recorded (version 1 snapshot)* and the cannot-tell warning | ✅ E2E | `runway-snapshot-import.spec.ts` "restores a populated v2 snapshot from another computer, warning first about newer local changes" and "migrates a live v1 database, then imports a v1 snapshot with the cannot-tell warning" |
 | 18 | Repeated headings and notes: two `### Later` sections each with the same note import as two of each; a second import adds nothing | ✅ E2E | `runway-markdown-apply.spec.ts` "spec 18: two Later sections each holding the same note import as two of each, and a second import adds nothing" |
+| VERM-145 | Import matching: each matched ticket carries the project the tracker reports (a moved key its current project, none guessed from a prefix); referenced projects listed once with ticket counts and workspace membership; unverified tickets reported; YouTrack and Jira; read-only | ✅ E2E + 🧪 | `runway-import-projects.spec.ts`; 🧪 `runwayImportProjects.test.ts`, `runwayImportMatch.test.ts` (verified project identity), `youtrack.test.ts`, `jiraBoardIssue.test.ts`, `jiraProvider.test.ts` |
 
 ## workspace-runway.md — ConTower boundary (VERM-106, spec e2e 14)
 

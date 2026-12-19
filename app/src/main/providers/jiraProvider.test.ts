@@ -486,6 +486,19 @@ describe('createJiraProvider — links (VERM-95)', () => {
     expect(resolvedOf(detail.links)).toEqual([['OPS-2', true]]);
   });
 
+  it('Runway reads by key ask for the issue\'s project and carry it (VERM-145)', async () => {
+    const withProject = { ...ISSUE, fields: { ...ISSUE.fields, project: { id: '10000', key: 'DEMO', name: 'Demo' } } };
+    const searchJql = vi.fn(async (..._args: unknown[]) => [withProject]);
+    const getIssue = vi.fn(async (..._args: unknown[]) => withProject);
+    const provider = createJiraProvider(stubClient({ searchJql, getIssue }), CONN);
+    const [byKey] = await provider.getIssuesByKeys([ISSUE.key]);
+    const one = await provider.getBoardIssue(ISSUE.key);
+    expect(searchJql.mock.calls[0][4]).toEqual(expect.arrayContaining(['project']));
+    expect(getIssue.mock.calls[0][4]).toEqual(expect.arrayContaining(['project']));
+    expect(byKey.trackerProject).toEqual({ id: '10000', key: 'DEMO', name: 'Demo' });
+    expect(one.trackerProject).toEqual({ id: '10000', key: 'DEMO', name: 'Demo' });
+  });
+
   it('leaves links absent when the response has no issuelinks', async () => {
     const [issue] = await createJiraProvider(stubClient(), CONN).getIssues('DEMO', false);
     expect(issue.links).toBeUndefined();

@@ -12,6 +12,7 @@
 
 import type { ScheduleGroup, ScheduleReferenceReason } from './runwaySchedule';
 import type { RunwayDestinationRow, RunwaySavedIdentity } from './runwayImportAppend';
+import type { TrackerProjectRef } from './workspace';
 
 export type RunwayImportRole = 'scheduled' | 'reference';
 
@@ -59,6 +60,13 @@ export interface RunwayImportTicket {
    * A repeat import matches saved rows by these.
    */
   aliases?: string[];
+  /**
+   * The project the ticket is in now, from the tracker's own answer on this
+   * connection (VERM-145): YouTrack project ID and short name, Jira project ID
+   * and key. Absent when the tracker did not say: the project is then
+   * unverified, never guessed from the key.
+   */
+  project?: TrackerProjectRef;
 }
 
 interface CandidateBase {
