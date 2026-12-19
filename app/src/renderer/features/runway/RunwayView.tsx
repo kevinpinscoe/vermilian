@@ -48,6 +48,7 @@ import type { SearchScope } from '../search/api';
 import { useRunwayEdit, useRunwayItems, useRunwayTickets, type RunwayEdit } from './api';
 import { RunwayAddBox } from './RunwayAddBox';
 import { RunwayMarkdownImport } from './RunwayMarkdownImport';
+import { useRunwayFocus } from '../runway-locate/useRunwayFocus';
 import { RunwayClearButton, RunwayRestoreNotice } from './RunwayClear';
 import { workspaceListFromQuery, type ImportWorkspaceList } from './importPreview';
 import { useWorkspaceConfig } from '../workspace-nav/api';
@@ -174,6 +175,10 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
   );
   const filtering = hostFilter.applied !== null;
   const shownRows = hostFilter.visible;
+  // Find on Runways (VERM-281): a jump's row, scrolled to and highlighted.
+  const storedIds = useMemo(() => stored.map((r) => r.itemId), [stored]);
+  const shownIds = useMemo(() => shownRows.map((r) => r.itemId), [shownRows]);
+  const runwayFocus = useRunwayFocus(workspaceId, Boolean(items.data?.ok) && !items.isFetching, storedIds, shownIds);
   const prerequisiteTypes = usePrerequisiteTypes(workspaceId, tracker);
   const deskSlots = useDeskSlots(workspaceId, tracker);
   const blockers = useMemo(() => runwayBlockers(rows, prerequisiteTypes), [rows, prerequisiteTypes]);
@@ -319,6 +324,7 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
         </div>
       )}
 
+      {runwayFocus.banner}
       {items.data?.ok && <RunwayRestoreNotice workspaceId={workspaceId} items={stored} ready={!edit.pending} />}
 
       <RunwayAddBox key={workspaceId} workspaceId={workspaceId} tracker={tracker} searchScope={searchScope} />
@@ -384,6 +390,7 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
               <RunwayRowView
                 key={row.itemId}
                 row={row}
+                focused={runwayFocus.focusedItemId === row.itemId}
                 first={index === 0}
                 last={index === shownRows.length - 1}
                 busy={edit.pending}
@@ -414,6 +421,8 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
 
 interface RowProps {
   row: RunwayRow;
+  /** Find on Runways (VERM-281): the row a jump landed on. */
+  focused?: boolean;
   first: boolean;
   last: boolean;
   busy: boolean;
@@ -451,7 +460,7 @@ const own = (fn: () => void) => (e: React.SyntheticEvent) => {
 
 function RunwayRowView({
   row, first, last, busy, reorderLocked, mode, setMode, onEdit, onMoveToTyped, onOpenTicket, onOpenUnreadable, blocker, deskSlot, onAddBlocker, onMovePrerequisiteAbove,
-  affectedHostColumn, affectedHost,
+  affectedHostColumn, affectedHost, focused,
 }: RowProps) {
   // The column's cell, kept in every row so the column lines up (VERM-227).
   const hostCell = affectedHostColumn ? <AffectedHostView cell={affectedHost} /> : null;
@@ -478,6 +487,8 @@ function RunwayRowView({
     'data-row-kind': row.kind,
     'data-item-id': row.itemId,
     ...(row.kind === 'ticket' ? { 'data-state': row.state } : {}),
+    // Find on Runways (VERM-281): the row a jump landed on, for a few seconds.
+    ...(focused ? { 'data-runway-focus': 'true' } : {}),
   };
 
   const handle = (

@@ -152,6 +152,17 @@ below).
 | 17 | Transfer warning: an older snapshot shows the exporting computer and the newer-local-changes warning; a version 1 snapshot shows *Version 1 — will be upgraded*, *Not recorded (version 1 snapshot)* and the cannot-tell warning | ✅ E2E | `runway-snapshot-import.spec.ts` "restores a populated v2 snapshot from another computer, warning first about newer local changes" and "migrates a live v1 database, then imports a v1 snapshot with the cannot-tell warning" |
 | 18 | Repeated headings and notes: two `### Later` sections each with the same note import as two of each; a second import adds nothing | ✅ E2E | `runway-markdown-apply.spec.ts` "spec 18: two Later sections each holding the same note import as two of each, and a second import adds nothing" |
 
+## workspace-runway.md — Find on Runways (VERM-281)
+
+| Criterion | Status | How |
+| --- | --- | --- |
+| A YouTrack or Jira key lists every Runway holding it with workspace, tracker, Runway # and section; "not on any Runway" when none | ✅ E2E + Unit | `runway-locate.spec.ts`; both trackers with the same key text, case-insensitivity: `src/shared/runwayLocate.test.ts` |
+| Selecting a result opens that workspace's Runway with the row scrolled into view and highlighted | ✅ E2E | `runway-locate.spec.ts` (switch, `data-runway-focus`, in viewport) |
+| Task detail shows the On Runways list | ✅ E2E | `runway-locate.spec.ts` (YouTrack panel); the Jira panel uses the same component |
+| Filtered-out rows, quarantined or unreadable workspaces, unreadable references reported | ✅ E2E + Unit | filter note and hidden-row jump in `runway-locate.spec.ts`; quarantined, unlisted, locked and malformed in `src/main/services/runwayLocate.test.ts` and `src/shared/runwayLocate.test.ts` |
+| No Runway, filter or sort changed; no tracker read | ✅ E2E + Unit | `runway-locate.spec.ts` (stored rows, `runwayHostFilters`, ticket reads); database byte-identical in `src/main/services/runwayLocate.test.ts` |
+| No agent, tmux or ConTower | ✅ E2E | `runway-process-boundary.spec.ts` step 6 `runwayLocate` |
+
 ## workspace-runway.md — ConTower boundary (VERM-106, spec e2e 14)
 
 | Criterion | Status | How |
@@ -185,6 +196,7 @@ Each handler and the step of `runway-process-boundary.spec.ts` that exercises it
 | `runwayExportSnapshot` | 5. `runwayExportSnapshot` |
 | `runwayImportPreview`, `runwayImportCancel` | 5. `runwayImportPreview and runwayImportCancel` |
 | `runwayImportPreview`, `runwayImportConfirm` | 5. `runwayImportPreview and runwayImportConfirm` |
+| `runwayLocate` — **Find on Runways** (VERM-281) | 6. `runwayLocate` |
 
 The `runway:get` / `runway:update` / `runway:list` handlers are the Jira Priority Desk's `runway_entry` (VERM-37), not the Workspace Runway, and are outside this criterion.
 

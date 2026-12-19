@@ -8,6 +8,7 @@ import type { BoardIssueFields } from '../../../shared/workspace';
 import { FIELD_KEYS, getFieldDef, type FieldKey } from '../../../shared/fields';
 import { STATUS_COLORS, PRIORITY_COLORS, CATEGORY_COLORS, getContrastColor } from '../project-board/colors';
 import { FocusControl } from '../project-board/FocusControl';
+import { OnRunways } from '../runway-locate/OnRunways';
 import { RunwayNumberControl } from '../runway/RunwayNumberControl';
 import { useWorkInContower, WorkInContowerButton, WorkInContowerChoice, WorkInContowerResult } from '../work-in-contower/WorkInContower';
 import { useIssueDetail, usePatchIssue, useDeleteIssue } from './api';
@@ -871,6 +872,9 @@ export function TaskDetailPanel({
               displayKey={issue.idReadable}
             />
           )}
+
+          {/* Every Runway on this computer holding this ticket (VERM-281). */}
+          <OnRunways key={issue.id} ticket={{ tracker: 'youtrack', keys: [issue.idReadable], entityId: issue.id }} />
 
           <div className={styles.fields}>
             {renderFields(issue.fields)}

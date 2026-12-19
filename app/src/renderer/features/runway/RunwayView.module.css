@@ -463,3 +463,10 @@
   color: var(--secondary-text-color, #676879);
   flex-shrink: 0;
 }
+
+/* Find on Runways (VERM-281): the row a jump landed on, for a few seconds. */
+.list [data-runway-focus='true'] {
+  outline: 2px solid var(--primary-color, #0073ea);
+  outline-offset: -2px;
+  background: var(--primary-selected-color, #cce5ff);
+}
