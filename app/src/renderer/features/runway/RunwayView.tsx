@@ -48,6 +48,7 @@ import type { SearchScope } from '../search/api';
 import { useRunwayEdit, useRunwayItems, useRunwayTickets, type RunwayEdit } from './api';
 import { RunwayAddBox } from './RunwayAddBox';
 import { RunwayMarkdownImport } from './RunwayMarkdownImport';
+import { useRunwayMarkdownExport } from './RunwayMarkdownExport';
 import { RunwayClearButton, RunwayRestoreNotice } from './RunwayClear';
 import { workspaceListFromQuery, type ImportWorkspaceList } from './importPreview';
 import { useWorkspaceConfig } from '../workspace-nav/api';
@@ -156,6 +157,9 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
     }
   }
 
+  // Export Markdown… (VERM-279): beside the import action, its result under the header.
+  const markdownExport = useRunwayMarkdownExport(workspaceId, tickets.data);
+
   const itemsError = items.data && !items.data.ok ? items.data.error : items.error ? String(items.error) : null;
   const readError = tickets.data && !tickets.data.ok ? tickets.data.error : tickets.error ? String(tickets.error) : null;
   const stored = useMemo(() => (items.data?.ok ? items.data.items : []), [items.data]);
@@ -256,6 +260,7 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
         >
           Import from Markdown…
         </Button>
+        {markdownExport.button}
         <Button
           size="small"
           kind="tertiary"
@@ -273,6 +278,7 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
           <AttentionBox type="negative" title="The file could not be imported" text={importError} data-testid="runway-import-error" onClose={() => setImportError(null)} />
         </div>
       )}
+      {markdownExport.banner}
       {importFile && (
         <RunwayMarkdownImport
           fileName={importFile.fileName}

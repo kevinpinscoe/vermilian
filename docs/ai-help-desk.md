@@ -54,6 +54,7 @@ relative to `app/src/` unless they start with `app/` or `docs/`, and `tid` means
 | Which link types count as prerequisites | Both | [Choose prerequisite link types](#choose-prerequisite-link-types) |
 | Runway # on a Desk card, Now / Next / Then on a Runway row | Both | [Runway # and Desk slot](#runway--and-desk-slot) |
 | Import a schedule or plan from Markdown | Both | [Import a schedule from Markdown](#import-a-schedule-from-markdown) |
+| Export a Runway as Markdown, share or review it with an AI, move it to another workspace | Both | [Export a Runway as Markdown](#export-a-runway-as-markdown) |
 | Import the same file again, add new tickets to a Runway that has rows | Both | [Import again](#import-again-into-a-runway-that-has-rows) |
 | Not readable, Missing or not readable, on a Runway ticket | Both | [Runway ticket states](#runway-ticket-states) |
 | Back up or restore Runways, Jira ranks, Runway snapshot | Both | [Runway snapshots](#runway-snapshots) |
@@ -635,6 +636,44 @@ its Runway #, so *Already scheduled as #1* refers to READ-20 here.
   be it under an old key. The new ticket shows **#?**, nothing can be applied, and **Retry** reads
   the Runway's tickets again.
 - A ticket saved under an old Jira key (DEMO-101, now DEMO-150) is recognised as the same ticket.
+
+### Export a Runway as Markdown
+
+**Export Markdown…**, beside **Import from Markdown…** in the Runway view's header, writes the
+workspace's whole Runway to a Markdown (`.md`) file through the system's Save dialog, which
+suggests `<workspace>-runway-YYYYMMDD-HHMMSS.md` and asks before replacing a file. The result
+names the file and counts its tickets, sections and notes. Cancelling writes nothing.
+
+- **Everything, in Runway order:** every section, ticket and note, whatever the Affected host filter
+  shows. It is read from the local Runway, so it works with the tracker unreachable and makes no
+  tracker request. It changes nothing in Vermilian or the tracker.
+- **The format is the import format,** so **Import from Markdown…** reads the file back as the same
+  Runway (into the same or another workspace; Replace in the preview makes a Runway exactly the file):
+  - `## <workspace name>` first; sections as `###` (top level) to `######`, and `#######` for the
+    fifth level;
+  - each ticket as `- [ ] <ticket URL>` on the workspace's tracker (`- [x]` when Vermilian already
+    knows it is resolved), followed by its summary when the Runway view had already read it;
+  - notes as they were written when that reads back as the same note, otherwise in a block that
+    keeps the text exactly:
+
+    ````markdown
+    ```vermilian-note depth=2
+    - [ ] READ-12 looks like a ticket, but stays a note
+    ```
+    ````
+
+- **Not in the file:** tracker priority, tracker dependencies and blockers, and the workspace's
+  project associations. They are tracker or workspace settings, not Runway data, and the format
+  has no place for them; the result lists them every time.
+- **Said in the result, never silently lost:** a ticket written by its key alone (no tracker URL is
+  configured), or by its stored ID when an import cannot read it (a YouTrack internal ID, or a
+  ticket from the other tracker), which re-imports as a note; a note that cannot come back exactly
+  (a line starting with a tab, a carriage return); and a file over 1 MiB, the most an import accepts.
+- **Refused, writing nothing:** while an unfinished operation (such as moving workspaces) holds the
+  workspace, and when the Runway text looks like it contains a credential — remove it, then export
+  again. No credential, credential source, file path or setting is ever written to the file.
+- A write that fails (a read-only folder, a full disk) says why and leaves any file already there
+  unchanged.
 
 ### Runway ticket states
 

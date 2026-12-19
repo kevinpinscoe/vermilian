@@ -457,3 +457,56 @@ export type RunwayMarkdownExportReadResult =
 /** Request bounds for locally known ticket details, checked in the main process. */
 export const RUNWAY_EXPORT_MAX_KNOWN = 20000;
 export const RUNWAY_EXPORT_MAX_SUMMARY = 2000;
+
+// ---------------------------------------------------------------------------
+// Export Markdown… (VERM-279): runwayMarkdownExport. The main process reads
+// and writes the export, shows the native Save As, and writes the file
+// through a temporary file and a rename; the Markdown itself never crosses to
+// the renderer.
+
+export interface RunwayMarkdownExportArgs {
+  workspaceId: string;
+  /** Ticket summaries and resolved state the renderer already holds; never fetched for the export. */
+  known?: Record<string, RunwayExportTicketInfo>;
+}
+
+export type RunwayMarkdownExportResult =
+  | { ok: true; canceled: true }
+  | {
+      ok: true;
+      canceled: false;
+      /** The file written: absolute path. */
+      path: string;
+      counts: RunwayExportDocument['counts'];
+      omitted: RunwayExportOmission[];
+      issues: RunwayExportIssue[];
+      exceedsImportLimit: boolean;
+    }
+  /** write-failed: the file could not be written; anything already at the path is unchanged. */
+  | { ok: false; code: RunwayMarkdownExportErrorCode | 'write-failed'; error: string };
+
+/**
+ * The suggested file name: `<workspace>-runway-YYYYMMDD-HHMMSS.md`, in local
+ * time, with the workspace name reduced to letters, digits, `.`, `_` and `-`.
+ */
+export function runwayExportFileName(workspaceName: string, at: Date): string {
+  const safe =
+    workspaceName
+      .normalize('NFC')
+      .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+      .replace(/-{2,}/g, '-')
+      .replace(/^[-.]+|[-.]+$/g, '')
+      .slice(0, 80)
+      .replace(/[-.]+$/, '') || 'workspace';
+  const p = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${at.getFullYear()}${p(at.getMonth() + 1)}${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}${p(at.getSeconds())}`;
+  return `${safe}-runway-${stamp}.md`;
+}
+
+/** What the success message says the file left out (D1 option (a)). */
+export function omittedSentence(omitted: readonly RunwayExportOmission[]): string {
+  if (omitted.length === 0) return '';
+  const labels = omitted.map((o) => RUNWAY_EXPORT_OMISSION_LABEL[o]);
+  const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
+  return `Not included, because the Runway Markdown format has no place for them: ${list}.`;
+}

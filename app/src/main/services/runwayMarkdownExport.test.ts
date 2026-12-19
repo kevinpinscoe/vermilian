@@ -8,7 +8,7 @@
 // workspace or of any credential configuration reaches the file, and no
 // tracker is called. Synthetic keys, names and *.example.test hosts only.
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -26,7 +26,8 @@ import { openRunwayDb } from './runwayDb';
 import { RunwayWriteGate, writeRunwayBackup } from './runwayImport';
 import { createRunwayItemStore, type RunwayItemStore } from './runwayItemStore';
 import { createRunwayMarkdownApply } from './runwayMarkdownApply';
-import { readRunwayMarkdownExport, type RunwayExportWorkspace } from './runwayMarkdownExport';
+import { writeFileAtomic } from './atomicFile';
+import { exportRunwayMarkdownToFile, readRunwayMarkdownExport, type RunwayExportWorkspace, type RunwayMarkdownSaveDeps } from './runwayMarkdownExport';
 import type { WorkspaceLockState } from './stateDb';
 
 const A = 'ws-a';
@@ -389,5 +390,61 @@ describe('credential exclusion', () => {
     fill(A, [['issue', 'yt:READ-1']]);
     const r = await readRunwayMarkdownExport(deps(), { workspaceId: A, known: { 'yt:READ-1': { summary: `leaked ${SECRET}` } } });
     expect(r).toMatchObject({ ok: false, code: 'secret' });
+  });
+});
+
+describe('Export Markdown… to a file (VERM-279)', () => {
+  const save = (over: Partial<RunwayMarkdownSaveDeps> = {}) => ({
+    ...deps(),
+    chooseFile: async (name: string) => join(dir, name),
+    write: (file: string, text: string) => writeFileAtomic(file, text),
+    now: () => new Date(2026, 11, 19, 10, 15, 0),
+    ...over,
+  });
+
+  it('suggests <workspace>-runway-<local time>.md, writes the file and reports counts and omissions', async () => {
+    fill(A, FIXTURES.populated);
+    let suggested = '';
+    const r = await exportRunwayMarkdownToFile(save({ chooseFile: async (n) => ((suggested = n), join(dir, n)) }), { workspaceId: A });
+    expect(suggested).toBe('Alpha-runway-20261219-101500.md');
+    expect(r).toMatchObject({ ok: true, canceled: false, path: join(dir, suggested), counts: { tickets: 3, sections: 3, notes: 3 }, omitted: ['tracker-priority', 'tracker-dependencies', 'project-associations'] });
+    expect(readFileSync(join(dir, suggested), 'utf8')).toBe((await exportOf(A)).markdown);
+  });
+
+  it('cancel writes nothing and is not an error', async () => {
+    fill(A, [['issue', 'yt:READ-1']]);
+    const write = vi.fn();
+    expect(await exportRunwayMarkdownToFile(save({ chooseFile: async () => null, write }), { workspaceId: A })).toEqual({ ok: true, canceled: true });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('a name typed without an extension gets .md', async () => {
+    const r = await exportRunwayMarkdownToFile(save({ chooseFile: async () => join(dir, 'plan') }), { workspaceId: A });
+    expect(r).toMatchObject({ ok: true, path: join(dir, 'plan.md') });
+  });
+
+  it('a failed write leaves the existing file unchanged and says why', async () => {
+    fill(A, [['issue', 'yt:READ-1']]);
+    const ro = join(dir, 'read-only');
+    mkdirSync(ro);
+    const target = join(ro, 'existing.md');
+    writeFileSync(target, 'precious');
+    chmodSync(ro, 0o500);
+    try {
+      const r = await exportRunwayMarkdownToFile(save({ chooseFile: async () => target }), { workspaceId: A });
+      expect(r).toMatchObject({ ok: false, code: 'write-failed' });
+      expect(!r.ok && r.error).toMatch(/existing\.md was not written: permission denied.*unchanged/);
+      expect(readFileSync(target, 'utf8')).toBe('precious');
+      expect(readdirSync(ro)).toEqual(['existing.md']);
+    } finally {
+      chmodSync(ro, 0o700);
+    }
+  });
+
+  it('a refusal comes before any dialog', async () => {
+    lock = { state: 'locked', operationId: 'op-9', reason: 'move' };
+    const chooseFile = vi.fn();
+    expect(await exportRunwayMarkdownToFile(save({ chooseFile }), { workspaceId: A })).toMatchObject({ ok: false, code: 'workspace-locked' });
+    expect(chooseFile).not.toHaveBeenCalled();
   });
 });

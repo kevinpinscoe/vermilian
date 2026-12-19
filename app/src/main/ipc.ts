@@ -280,6 +280,8 @@ import { createRunwayClearRecoveryStore } from './services/runwayClear';
 import { createRunwayAddByReference } from './services/runwayAddByReference';
 import { createRunwayImportIdentify, createRunwayImportMatch, type RunwayImportConnection } from './services/runwayImportMatch';
 import { readRunwayMarkdownFile } from './services/runwayMarkdownFile';
+import { exportRunwayMarkdownToFile } from './services/runwayMarkdownExport';
+import { writeFileAtomic } from './services/atomicFile';
 import { createRunwayMarkdownApply, trackerConnectionKey, type ApplyWorkspaceStore } from './services/runwayMarkdownApply';
 import type { LegacyWorkspaceEditDeps } from './services/legacyWorkspaceEdit';
 import { createLegacyApplyWorkspaces, createPerWorkspaceApplyWorkspaces } from './services/runwayApplyWorkspaces';
@@ -3875,6 +3877,35 @@ export function registerIpc(): void {
     },
   });
   ipcMain.handle(IPC.runwayMarkdownApply, (_e, args) => applyRunwayImport(args));
+
+  // Export Markdown… (VERM-279, engine VERM-278): the workspace's whole
+  // Runway, read under the write gate and written as Markdown in this
+  // process (services/runwayMarkdownExport.ts), then the native Save As and an
+  // atomic write. Read-only for Vermilian state; no tracker call. The Save
+  // dialog is replaced in the main process by e2e, never shown in tests.
+  ipcMain.handle(IPC.runwayMarkdownExport, (e, args) =>
+    exportRunwayMarkdownToFile(
+      {
+        workspaces: async () => (await runwayWorkspaces()).workspaces,
+        store: openRunwayItemStore,
+        gate: applicationWriteGate,
+        chooseFile: async (suggestedName) => {
+          const options: Electron.SaveDialogOptions = {
+            title: 'Export Runway as Markdown',
+            defaultPath: path.join(app.getPath('documents'), suggestedName),
+            buttonLabel: 'Export',
+            filters: [{ name: 'Markdown', extensions: ['md'] }],
+            properties: ['createDirectory', 'showOverwriteConfirmation'],
+          };
+          const parent = BrowserWindow.fromWebContents(e.sender);
+          const choice = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+          return choice.canceled || !choice.filePath ? null : choice.filePath;
+        },
+        write: (file, text) => writeFileAtomic(file, text),
+      },
+      args,
+    ),
+  );
 
   ipcMain.handle(IPC.runwayExportSnapshot, async (e): Promise<RunwayExportSnapshotResult> => {
     try {
