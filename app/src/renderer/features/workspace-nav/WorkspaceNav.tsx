@@ -34,6 +34,7 @@ import { ManageWorkspacesModal } from './ManageWorkspacesModal';
 import { AddProjectsModal, projectListStateOf, type ProjectListState } from './AddProjectsModal';
 import styles from './WorkspaceNav.module.css';
 import { readUnassignedExpanded, writeUnassignedExpanded } from './unassignedSection';
+import { layoutWithoutWorkspace } from './workspaceDelete';
 
 function safeLocalStorage(): Storage | undefined {
   try {
@@ -1163,17 +1164,25 @@ export function WorkspaceNav({
     return null;
   }
 
-  // Per-workspace storage: the active workspace moves only after the delete
-  // has succeeded (VERM-72). Resolves to an error message, or null.
+  // Per-workspace and machine-local storage: the active workspace moves only
+  // after the delete has succeeded (VERM-72). Resolves to an error message, or
+  // null. Once the delete has succeeded the workspace leaves the layout shown
+  // at once, and the layout is read again even if the switch away fails, so a
+  // deleted workspace is never left listed until a restart (VERM-282).
   async function deletePerWorkspace(workspaceId: string, destinationId: string | null): Promise<string | null> {
     const result = await window.vermilian.deleteWorkspace(workspaceId, destinationId);
     if (!result.ok) return result.error ?? 'The workspace could not be deleted.';
-    if (config && workspaceId === (activeWorkspaceId || config.activeWorkspaceId)) {
-      const next = config.workspaces.filter((w) => w.id !== workspaceId).sort((a, b) => a.order - b.order)[0];
-      if (next) await onForceSwitchWorkspace(next.id);
+    await queryClient.cancelQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
+    queryClient.setQueryData<VermilianConfig | null>(WORKSPACE_CONFIG_QUERY_KEY, (shown) => layoutWithoutWorkspace(shown, workspaceId));
+    try {
+      if (config && workspaceId === (activeWorkspaceId || config.activeWorkspaceId)) {
+        const next = config.workspaces.filter((w) => w.id !== workspaceId).sort((a, b) => a.order - b.order)[0];
+        if (next) await onForceSwitchWorkspace(next.id);
+      }
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
+      await queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
     }
-    await queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
-    await queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
     return null;
   }
 

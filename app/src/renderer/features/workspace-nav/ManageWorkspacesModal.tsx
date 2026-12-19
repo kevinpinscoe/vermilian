@@ -5,6 +5,7 @@ import { setWorkspaceProjects } from '../../../shared/workspace';
 import type { WorkspaceStorageMode } from '../../../shared/activeWorkspace';
 import styles from './ManageWorkspacesModal.module.css';
 import modalLayout from '../../components/ModalLayout.module.css';
+import { deleteRouteFor } from './workspaceDelete';
 
 // Sentinel destination: leave the projects in no workspace at all. They keep
 // existing and resurface under "Unassigned" in the rail.
@@ -139,12 +140,20 @@ export function ManageWorkspacesModal({
   async function confirmDelete() {
     if (!deleteTarget || deleting || confirmText.trim() !== deleteTarget.name) return;
 
-    if (perWorkspace && onDeletePerWorkspace) {
+    if (deleteRouteFor(storage) === 'delete-operation' && onDeletePerWorkspace) {
       // Stays open on failure: nothing is switched or removed until it succeeds.
+      // Machine-local storage takes this path too, so a delete it refuses says
+      // so here instead of vanishing and coming back (VERM-282).
       setDeleting(true);
       setDeleteError(null);
-      const error = await onDeletePerWorkspace(deleteTarget.id, destination === UNASSIGNED ? null : destination);
-      setDeleting(false);
+      let error: string | null;
+      try {
+        error = await onDeletePerWorkspace(deleteTarget.id, destination === UNASSIGNED ? null : destination);
+      } catch (e) {
+        error = e instanceof Error && e.message ? e.message : 'The workspace could not be deleted.';
+      } finally {
+        setDeleting(false);
+      }
       if (error) setDeleteError(error);
       else cancelDelete();
       return;
