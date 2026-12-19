@@ -1262,6 +1262,12 @@ export interface VermilianAPI {
   debugGetContowerCalls?(): Promise<number>;
   /** e2e build only (VERM-204): ticket writes that reached the fake YouTrack. */
   debugGetIssueWrites?(): Promise<number>;
+  /** e2e build only (VERM-146): an import's project association, run as its coordinated operation. */
+  debugImportAssociation?(workspaceId: string, projectIds: string[]): Promise<{ ok: boolean; message?: string; operationId?: string | null; added?: string[]; alreadyMember?: string[]; status?: string }>;
+  /** e2e build only (VERM-146): interrupted import associations awaiting Kevin's decision; null until the journal is ready. */
+  debugImportAssociationAwaiting?(): Promise<Array<{ operationId: string; status: string; workspaces: string[]; discard: boolean }> | null>;
+  /** e2e build only (VERM-146): Kevin's recovery choice for one of them. */
+  debugImportAssociationDecide?(operationId: string, action: 'complete' | 'discard' | 'leave'): Promise<{ ok: boolean; status?: string; message?: string; reasons?: string[] }>;
   /** e2e build only (VERM-204): each fake ticket read, with the kind of synthetic token it used (a label, never the token). */
   debugGetTicketReads?(): Promise<Array<{ tracker: 'youtrack' | 'jira'; key: string; token: 'limited' | 'revoked' | 'replacement' | 'other' }>>;
   /** e2e build only (VERM-204): how many fake ticket reads are waiting on a "hold" fault. */
