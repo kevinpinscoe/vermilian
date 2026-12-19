@@ -428,6 +428,52 @@ is damaged or being recovered is refused, not copied. Check a backup by hand wit
 `VERMILIAN_E2E_KEEP_BACKUP=<dir> pnpm test:e2e backup` runs the isolated backup spec and copies the
 ZIP it made, from synthetic data only, to `<dir>/vermilian-backup-fedora-e2e.zip`.
 
+### Restore (VERM-272)
+
+**File ▸ Restore…** asks for a backup ZIP. It is refused while a timer is running or an edit is
+unsaved. Anything a quit would save automatically is saved first. Then, before anything changes:
+
+1. **The archive is checked.** It must hold a known `manifest.json` and only the files that
+   manifest lists. Every entry must be a plain file name, so no `..`, absolute names, folders,
+   links or duplicates. Sizes must be within bounds and every SHA-256 must match. Both databases
+   must pass `integrity_check`, be Vermilian's own, and not be newer than this build. The settings
+   files must be JSON, and `workspace-storage.json` must not be for a newer build. Valid files are
+   extracted into `backup-restore-staging/` in the data directory, which is removed afterwards.
+2. **The existing guards run.** The minimum build is never lowered, and never set above this
+   build (VERM-249). The state database's restore preview (VERM-175) must pass with no blockers:
+   no held or uncertain worklog (`timer-recovery-*.json`), no newer data, and no minimum build it
+   would lower.
+3. **Kevin confirms.** The confirmation names the backup's time, app version, platform and storage
+   mode, and which databases and settings files will be replaced, added or removed. It also names
+   the backup's workspaces, any quarantine of another installation's unfinished operations, and
+   any credential problems.
+
+The restore then runs through the existing paths:
+
+1. The state database, through the state database restore, which keeps a `pre-recovery` backup in
+   `state-backups/`.
+2. The Runway database, through the snapshot import, which keeps an automatic backup in
+   `runway-backups/`.
+3. Each settings file, kept as `<file>.pre-restore-<UTC>-<random>` beside it and then replaced
+   atomically. A file the backup lacks is removed after it is kept.
+
+If a later step fails, the earlier steps are put back from what they kept, and the message says
+so. Vermilian then restarts on the restored data.
+
+Credentials are never restored: the tokens set on this computer stay as they are. Nothing is sent
+to a tracker and no worklog is submitted. Before workspaces move to this computer, workspace
+configuration is read from YouTrack again after the restart.
+
+The simplest way to undo a restore is to choose **File ▸ Backup…** before restoring, then restore
+that ZIP. The kept copies are also there:
+
+- the state database: the `pre-recovery` backup in `state-backups/`, restored through the state
+  database recovery path (*Recovery: what "restore" means* below);
+- the Runway database: the newest file in `runway-backups/`, restored with **Settings → Advanced →
+  Import Runway snapshot…**;
+- each settings file: copy its `.pre-restore-…` file back while Vermilian is closed.
+
+
 ## Runway database, backups and recovery
 
 ### What the Runway database holds

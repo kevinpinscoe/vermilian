@@ -1,0 +1,213 @@
+/**
+ * File ▸ Restore… (VERM-272): the round trip. A backup made by File ▸ Backup…
+ * in one isolated installation is restored into a second one through the
+ * native open dialog and the confirmation (both stubbed in the main process,
+ * the e2e seam). After the restore the app quits (the e2e build never
+ * relaunches itself); its data then matches the backup, and it starts again
+ * on that data. Cancel and an invalid archive leave everything as it was.
+ */
+
+import { test, expect, type ElectronApplication, type Page } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { unzipSync } from 'fflate';
+import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
+
+interface Shown {
+  type?: string;
+  message: string;
+  detail?: string;
+}
+
+const SETTINGS_FILES = ['app-config.json', 'workspace-storage.json', 'active-workspace.json', 'workspace-config.json', 'field-identity.json'];
+
+async function ready(app: ElectronApplication): Promise<Page> {
+  const page = await app.firstWindow();
+  await page.waitForSelector('[data-testid="nav-project"]', { timeout: 15_000 });
+  return page;
+}
+
+// The e2e seam: the save and open dialogs answer with `file` (null = Cancel);
+// a message box is recorded, and a confirmation (type warning) answers
+// `confirm` (0 = Restore, 1 = Cancel).
+// Each message is also appended to `log` (when given), which outlives the
+// process: after a restore the app quits straight after its last message.
+async function stubDialogs(app: ElectronApplication, file: string | null, confirm = 0, log = ''): Promise<void> {
+  await app.evaluate(({ dialog }, [target, answer, logFile]) => {
+    const g = globalThis as unknown as { __shown: unknown[] };
+    g.__shown = [];
+    const fsm = (process as unknown as { getBuiltinModule(id: string): typeof import('node:fs') }).getBuiltinModule('node:fs');
+    const save = async () => (target === null ? { canceled: true, filePath: '' } : { canceled: false, filePath: target });
+    const open = async () => (target === null ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [target] });
+    const box = async (...args: unknown[]) => {
+      const opts = args.find((a) => typeof a === 'object' && a !== null && 'message' in (a as object)) as { type?: string; message: string; detail?: string };
+      const entry = { type: opts.type, message: opts.message, detail: opts.detail };
+      g.__shown.push(entry);
+      if (logFile) fsm.appendFileSync(logFile, `${JSON.stringify(entry)}\n`);
+      return { response: opts.type === 'warning' ? answer : 0, checkboxChecked: false };
+    };
+    const d = dialog as unknown as Record<string, unknown>;
+    d.showSaveDialog = save;
+    d.showOpenDialog = open;
+    d.showMessageBox = box;
+  }, [file, confirm, log] as const);
+}
+
+async function shown(app: ElectronApplication): Promise<Shown[]> {
+  return app.evaluate(() => (globalThis as unknown as { __shown: Shown[] }).__shown);
+}
+
+async function choose(app: ElectronApplication, id: 'file-backup' | 'file-restore'): Promise<void> {
+  await app.evaluate(({ Menu }, itemId) => {
+    const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
+    if (!item) throw new Error(`${itemId} is not in the application menu`);
+    item.click();
+  }, id);
+}
+
+function runwayRows(dir: string): string[] {
+  const db = new DatabaseSync(path.join(dir, 'runway-metadata.sqlite'), { readOnly: true });
+  try {
+    return (db.prepare('SELECT workspace_id, issue_id FROM runway_entry ORDER BY workspace_id, issue_id').all() as Array<Record<string, string>>).map((r) => `${r.workspace_id}/${r.issue_id}`);
+  } finally {
+    db.close();
+  }
+}
+
+function settingsImage(dir: string): Record<string, string> {
+  return Object.fromEntries(
+    SETTINGS_FILES.map((n) => {
+      const p = path.join(dir, n);
+      return [n, fs.existsSync(p) ? createHash('sha256').update(fs.readFileSync(p)).digest('hex') : 'absent'];
+    }),
+  );
+}
+
+test.describe('File ▸ Restore…', () => {
+  let app: ElectronApplication | undefined;
+  let outDir: string;
+  let zip: string;
+
+  // Installation A: populated, then backed up.
+  test.beforeEach(async () => {
+    outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vermilian-e2e-restore-'));
+    zip = path.join(outDir, 'backup.zip');
+    const a = await launchAppWithUserDataDir(freshUserDataDir());
+    try {
+      const page = await ready(a);
+      for (const issueId of ['jira:SRC-1', 'jira:SRC-2', 'jira:SRC-3']) {
+        const r = await page.evaluate((i) => window.vermilian.runwayUpdate({ workspaceId: 'workspace-source', issueId: i, patch: { focus: true } }), issueId);
+        expect(r.ok).toBe(true);
+      }
+      await stubDialogs(a, zip);
+      await choose(a, 'file-backup');
+      await expect.poll(async () => (await shown(a)).map((s) => s.message), { timeout: 15_000 }).toEqual(['Backup complete.']);
+    } finally {
+      await a.close();
+    }
+  });
+
+  test.afterEach(async () => {
+    await app?.close().catch(() => undefined);
+    app = undefined;
+    fs.rmSync(outDir, { recursive: true, force: true });
+  });
+
+  test('restores a backup into a second installation, which then starts on the restored data', async () => {
+    const dir = freshUserDataDir();
+    app = await launchAppWithUserDataDir(dir);
+    const page = await ready(app);
+    const r = await page.evaluate(() => window.vermilian.runwayUpdate({ workspaceId: 'workspace-dest', issueId: 'jira:DST-1', patch: { focus: true } }));
+    expect(r.ok).toBe(true);
+
+    const log = path.join(outDir, 'shown.jsonl');
+    await stubDialogs(app, zip, 0, log);
+    const exited = new Promise<void>((resolve) => app!.process().once('exit', () => resolve()));
+    await choose(app, 'file-restore');
+    await exited;
+    app = undefined;
+    const messages = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Shown);
+    expect(messages).toHaveLength(2);
+    // The confirmation names the backup's time, version and storage mode.
+    expect(messages[0].type).toBe('warning');
+    expect(messages[0].message).toBe('Replace this computer\'s Vermilian data with the backup?');
+    expect(messages[0].detail).toMatch(/Backup made .* by Vermilian \d+\.\d+\.\d+ \(linux\); workspace storage: (legacy|per-workspace)\./);
+    expect(messages[0].detail).toContain('Workspace configuration held in YouTrack');
+    expect(messages[1]).toMatchObject({ type: 'info', message: 'Restore complete. Vermilian will now restart.' });
+
+    // The data now matches the backup.
+    const entries = unzipSync(fs.readFileSync(zip));
+    expect(runwayRows(dir)).toEqual(['workspace-source/jira:SRC-1', 'workspace-source/jira:SRC-2', 'workspace-source/jira:SRC-3']);
+    for (const n of SETTINGS_FILES) {
+      const p = path.join(dir, n);
+      if (entries[n]) expect(fs.readFileSync(p).equals(Buffer.from(entries[n])), n).toBe(true);
+      else expect(fs.existsSync(p), n).toBe(false);
+    }
+    const restored = new DatabaseSync(path.join(dir, 'vermilian-state.sqlite'), { readOnly: true });
+    try {
+      expect((restored.prepare('PRAGMA integrity_check').get() as { integrity_check: string }).integrity_check).toBe('ok');
+      // The restore path clears the backup's own marker.
+      expect((restored.prepare('SELECT count(*) AS n FROM backup_meta').get() as { n: number }).n).toBe(0);
+    } finally {
+      restored.close();
+    }
+    // What was replaced is kept.
+    expect(fs.readdirSync(path.join(dir, 'state-backups')).some((n) => n.includes('pre-recovery'))).toBe(true);
+    expect(fs.readdirSync(path.join(dir, 'runway-backups')).length).toBeGreaterThan(0);
+    expect(fs.existsSync(path.join(dir, 'backup-restore-staging'))).toBe(false);
+
+    // It starts again on the restored data.
+    app = await launchAppWithUserDataDir(dir);
+    const again = await ready(app);
+    const after = await again.evaluate(() => window.vermilian.runwayUpdate({ workspaceId: 'workspace-source', issueId: 'jira:SRC-4', patch: { focus: true } }));
+    expect(after.ok).toBe(true);
+  });
+
+  test('cancelling the confirmation, or the file dialog, changes nothing', async () => {
+    const dir = freshUserDataDir();
+    app = await launchAppWithUserDataDir(dir);
+    const page = await ready(app);
+    await page.evaluate(() => window.vermilian.runwayUpdate({ workspaceId: 'workspace-dest', issueId: 'jira:DST-1', patch: { focus: true } }));
+    const before = { rows: runwayRows(dir), settings: settingsImage(dir) };
+
+    await stubDialogs(app, zip, 1);
+    await choose(app, 'file-restore');
+    await expect.poll(async () => (await shown(app!)).length, { timeout: 15_000 }).toBe(1);
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await shown(app)).map((s) => s.type)).toEqual(['warning']);
+
+    await stubDialogs(app, null);
+    await choose(app, 'file-restore');
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(await shown(app)).toEqual([]);
+
+    expect(runwayRows(dir)).toEqual(before.rows);
+    expect(settingsImage(dir)).toEqual(before.settings);
+    // Still running and writing.
+    const r = await page.evaluate(() => window.vermilian.runwayUpdate({ workspaceId: 'workspace-dest', issueId: 'jira:DST-2', patch: { focus: true } }));
+    expect(r.ok).toBe(true);
+  });
+
+  test('an invalid archive is refused with a reason and changes nothing', async () => {
+    const dir = freshUserDataDir();
+    app = await launchAppWithUserDataDir(dir);
+    const page = await ready(app);
+    await page.evaluate(() => window.vermilian.runwayUpdate({ workspaceId: 'workspace-dest', issueId: 'jira:DST-1', patch: { focus: true } }));
+    const before = { rows: runwayRows(dir), settings: settingsImage(dir) };
+
+    const bad = path.join(outDir, 'damaged.zip');
+    const raw = fs.readFileSync(zip);
+    fs.writeFileSync(bad, raw.subarray(0, Math.floor(raw.length / 2)));
+    await stubDialogs(app, bad, 0);
+    await choose(app, 'file-restore');
+    await expect.poll(async () => (await shown(app!)).length, { timeout: 15_000 }).toBe(1);
+    const [msg] = await shown(app);
+    expect(msg).toMatchObject({ type: 'error', message: 'Nothing was restored.' });
+    expect(msg.detail).toMatch(/Nothing was changed/);
+    expect(runwayRows(dir)).toEqual(before.rows);
+    expect(settingsImage(dir)).toEqual(before.settings);
+  });
+});

@@ -21,6 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no partial file and never damages an existing one. Works with a broken tracker connection.
   New dependency: `fflate` 0.8.4 (pure JavaScript, no dependencies, no install scripts).
 
+- **File ▸ Restore…: put back a Backup… ZIP** (VERM-272, VERM-270). Choose a backup in the native
+  file dialog; Vermilian validates it first: a known manifest and only the files it lists; plain
+  file names, so no path traversal, absolute names, folders, links or duplicates; bounded sizes;
+  every checksum; both databases pass `integrity_check` and none is newer than this build; and
+  the minimum-build guards (VERM-249). The state database's own restore preview (VERM-175) must
+  also pass, so a held or uncertain worklog still refuses. The confirmation names the backup's
+  time, app version and storage mode and what will be replaced. The restore then goes through
+  the existing paths: the state database restore (keeps a pre-recovery backup), the Runway
+  snapshot import (keeps its pre-import backup), and atomic replacement of each settings file
+  (kept first as `<file>.pre-restore-…`). If a later step fails, the earlier ones are put back.
+  Vermilian then restarts on the restored data. Refused while a timer runs or an edit is
+  unsaved. Cancel, an invalid archive or a refusal changes nothing. Credentials are never
+  restored and nothing is sent to a tracker.
+
 - **Move workspaces to this computer: apply, commit point and crash recovery** (VERM-252,
   ADR-0015 D8 step 5 and D13, I4b). After the preview, *Move selected workspaces…* asks for
   confirmation, then applies the selection from the saved migration source, never from a second

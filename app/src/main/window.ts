@@ -12,10 +12,31 @@ import { timerStore } from './services/timerCheckpoint';
 import { createSignalTerminator } from './signalTerminate';
 import { applicationMenuTemplate } from './applicationMenu';
 import { runBackupAction } from './backupAction';
+import { runRestoreAction } from './restoreAction';
+import { IS_E2E } from './e2e';
 
-/** The application menu: File ▸ Backup… plus the default Edit, View and Window menus (VERM-271). */
+/** The application menu: File ▸ Backup… and Restore… plus the default Edit, View and Window menus (VERM-271, VERM-272). */
 export function installApplicationMenu(): void {
-  Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenuTemplate(process.platform, { backup: () => void runBackupAction() })));
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(
+      applicationMenuTemplate(process.platform, {
+        backup: () => void runBackupAction(),
+        restore: () => void runRestoreAction({ restart: restartAfterRestore, flushPendingWrites }),
+      }),
+    ),
+  );
+}
+
+/**
+ * After a restore (VERM-272): quit and start again, so every store and cache
+ * reads the restored data. The restore has already refused while a timer ran
+ * or an edit was unsaved, so the quit asks nothing; it still closes the
+ * databases on the way out. The isolated e2e build only quits: it never
+ * starts a process the test harness does not own.
+ */
+function restartAfterRestore(): void {
+  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E)) app.relaunch();
+  finishQuit();
 }
 
 export function createWindow(): BrowserWindow {
