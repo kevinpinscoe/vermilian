@@ -54,7 +54,8 @@ export type MigrationRestoreState =
 export const RESTORE_NOTES = [
   'Everything changed on this computer since the move (workspaces, Runways, settings) goes back to how it was then. The current data is not deleted: it is kept in a separate folder, named when the restore is done.',
   'Worklogs, comments and field changes already sent to YouTrack or Jira stay there. A restore never reverses them.',
-  'Credentials are not changed. After the restore this computer reads its workspaces from YouTrack again.',
+  'Settings that say where a credential comes from (a command, a file, an OpenBao path) go back to what they were before the move. The stored credentials themselves are not changed.',
+  'After the restore this computer reads its workspaces from YouTrack again.',
   'This does not make the data readable by a Vermilian older than this one.',
 ];
 

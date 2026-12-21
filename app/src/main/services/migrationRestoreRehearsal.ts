@@ -7,8 +7,8 @@
 // Nothing is contacted. YouTrack's configuration articles are replaced by
 // generated ones, one per workspace ID found in the profile, because the
 // restore puts back local files only: what the articles say does not matter to
-// it. The summary holds file names, sizes, SHA-256 sums, row counts and modes,
-// never a value from the data.
+// it. The summary holds file names, SHA-256 sums, row counts and modes; the
+// script leaves the sums out of its evidence.
 
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';

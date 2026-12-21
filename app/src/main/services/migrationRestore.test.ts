@@ -419,17 +419,3 @@ describe('interruption', () => {
     expect(runMigrationRestore(dataDir)).toMatchObject({ state: 'blocked', message: expect.stringContaining('its record cannot be read') });
   });
 });
-
-// scripts/rehearse-migration-restore.sh: the same rehearsal on a throwaway
-// copy of a copy Kevin made (VERM-253, human gate).
-describe.runIf(process.env.VERMILIAN_REHEARSAL_DIR)('rehearsal on a copied profile', () => {
-  const points: (RestoreKillPoint | null)[] = [null, 'after-app-config.json', 'after-vermilian-state.sqlite'];
-  it.each(points)('restores every file byte for byte (interrupted at: %s)', async (point) => {
-    const from = process.env.VERMILIAN_REHEARSAL_DIR as string;
-    const work = join(from, `run-${point ?? 'uninterrupted'}`);
-    const s = await rehearseRestore(work, OP, point);
-    writeFileSync(join(process.env.VERMILIAN_REHEARSAL_EVIDENCE as string, `summary-${point ?? 'uninterrupted'}.json`), JSON.stringify(s, null, 2));
-    expect(s.files.filter((f) => !f.identical || !f.displacedKept).map((f) => f.name)).toEqual([]);
-    expect(s.pass).toBe(true);
-  }, 300_000);
-});

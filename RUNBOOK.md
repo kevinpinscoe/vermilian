@@ -1304,7 +1304,9 @@ the move from its own migration source.
 - **The legacy cache.** `workspace-storage.json` is what makes this computer read legacy storage, so
   it is replaced only after the restored cache, or its absence, has verified. A cache an older build
   rewrote after the move is never put into use. It stays in the displaced directory as evidence.
-- **What does not change.** Worklogs, comments and fields already sent to a tracker; credentials;
+- **Credential settings.** Restoring `app-config.json` may bring back earlier credential-source
+  settings (a command, a file, an OpenBao path). The credential stores themselves are not changed.
+- **What does not change.** Worklogs, comments and fields already sent to a tracker; credential stores;
   `migration-sources/`; every backup directory. The restored Runway database keeps the schema it had
   just before the move, so a build that refused it then still does: this is not a rollback to an
   older build (*Rollback compatibility* below).
@@ -1329,19 +1331,34 @@ The displaced directories are never removed automatically, and hold everything t
 did. Remove one by hand, with Vermilian closed, once it is no longer needed.
 
 **Rehearsal on a copy of real data (human gate, Kevin).** `app/scripts/rehearse-migration-restore.sh`
-opens no window, contacts no tracker and reads no credential. It uses generated configuration
-articles, one per workspace ID in the copy, so it proves the local files and not the articles.
+opens no window and starts no Vermilian. Linux only, for the network isolation.
 
 ```bash
 bash app/scripts/rehearse-migration-restore.sh copy --from <data dir> --to <new dir>   # with Vermilian quit
 bash app/scripts/rehearse-migration-restore.sh run --copy <new dir>
+rm -rf -- <new dir>                                                                    # afterwards
 ```
 
-`copy` takes only the files the rehearsal needs. `run` works on throwaway copies of that copy:
-uninterrupted, and killed at two points. **Pass:** `REHEARSAL PASSED` and exit 0; every file is
-byte-identical to the source and both databases hold the same rows as before the move. Evidence (file names, sizes,
-sums and row counts, no content) goes to `~/evidence/VERM-253/<UTC>-rehearsal/`. The copy holds real
-data: delete it when done.
+- **The copy is private.** The credential stores are not copied. The copied settings and database
+  files may still hold sensitive information: names, addresses, notes, credential commands and paths.
+- **Owner-only from creation:** the copy, temporary directories, log and evidence (directories 0700,
+  files 0600).
+- **Nothing is contacted and no credential source runs.** The rehearsal runs with an empty
+  environment under Node's permission model: no command can start, and Node's file calls cannot
+  leave the copy and the evidence. Connections are refused, and there is no network in its
+  namespace. It proves these limits before using any data, records them in `isolation.json`, and
+  stops if one does not hold.
+- **Pass:** `REHEARSAL PASSED` with the commit, and exit 0. Three runs, uninterrupted and killed at
+  two points: every file is byte-identical to the source, and both databases hold the same rows as
+  before the move. The copy is compared with the profile byte for byte first.
+- **Evidence** in `~/evidence/VERM-253/<UTC>-rehearsal/` holds the commit, file names, row counts and
+  results: no content and no checksums. If a run fails, the reason is in `<new dir>/private.log`,
+  which may quote real data: do not share it.
+- **Cleanup.** Everything made from the profile is inside `<new dir>`, after an interrupted run too.
+  The script prints the exact command.
+- **Not proved:** the configuration articles are generated, one per workspace ID in the copy. This
+  tests local migration and recovery, not migration of the actual remote articles. Disk flushes
+  (fsync) are skipped, so a power loss is not rehearsed.
 
 ## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
 

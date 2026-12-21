@@ -28,8 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The replaced data is kept in `pre-migration-restore/`. A `workspace-config.json` that an older
     build rewrote after the move is kept there and never used.
   - Worklogs, comments and field changes already sent to a tracker are not reversed.
-  - `app/scripts/rehearse-migration-restore.sh` rehearses the move and the restore on a copy of a
-    profile, without a window, a tracker or credentials.
+  - `app/scripts/rehearse-migration-restore.sh` rehearses the move and the restore on a private
+    copy of a profile. It opens no window, contacts no tracker and runs no credential source.
+  - Settings that say where a credential comes from go back too. Stored credentials do not change.
 - **Export Markdown…** (VERM-279, parent VERM-269), beside *Import from Markdown…* in the Runway
   view: the workspace's whole Runway, whatever filter is active, saved through the native Save As
   (`<workspace>-runway-YYYYMMDD-HHMMSS.md`, replacement confirmed) and written through a temporary
