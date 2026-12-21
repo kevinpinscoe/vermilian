@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StorageStatusView } from '../../../shared/storageActivation';
-import { previewAllowsActivation, previewLines, storageSummary } from './storageStatus';
+import { previewAllowsActivation, previewLines, storageSummary, foreignDatabaseNotice } from './storageStatus';
 
 const base: StorageStatusView = {
   mode: 'legacy',
@@ -57,5 +57,17 @@ describe('storageSummary on a machine-local computer (VERM-246)', () => {
       activatedAt: null, guard: { allowed: false, reason: 'machine-local', message: 'x' }, legacyChangedSinceActivation: null, sharedMembership: false,
     });
     expect(s).toMatchObject({ tone: 'primary', title: 'Workspaces stored on this computer' });
+  });
+});
+
+describe('a state database from another computer (VERM-254)', () => {
+  it('names the other installation and its quarantined operations; says nothing for this computer\'s own', () => {
+    expect(foreignDatabaseNotice(null)).toBeNull();
+    expect(foreignDatabaseNotice({ state: 'ready' })).toBeNull();
+    const two = foreignDatabaseNotice({ state: 'ready', foreignInstallation: { source: 'other-id', quarantined: ['op-1', 'op-2'] } });
+    expect(two).toContain('other-id');
+    expect(two).toContain('2 unfinished operations were quarantined');
+    expect(two).toContain('op-1, op-2');
+    expect(foreignDatabaseNotice({ state: 'ready', foreignInstallation: { source: 'other-id', quarantined: [] } })).toContain('no unfinished operations');
   });
 });

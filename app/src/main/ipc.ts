@@ -122,6 +122,15 @@ import {
   type PreflightRefusal,
   type SourceArticle,
 } from '../shared/machineLocalMigration';
+import {
+  resolveLegacyImportSelection,
+  type LegacyImportPreview,
+  type LegacyImportPreviewResult,
+  type LegacyImportRequest,
+  type LegacyImportResult,
+} from '../shared/legacyImport';
+import { applyLegacyImport, previewLegacyImport, stageLegacyImport, type StagedLegacyImport } from './services/legacyImport';
+import { readingForLegacyImport, setConfigArticleStorageMode } from './api/configArticleGuard';
 import { captureMigrationSource, discoverSourceWorkspaces, localDataByWorkspace, migrationPreflight, readArticles, readSourceArticles, verifyMigrationSource } from './services/migrationSource';
 import type { SettingsDamage, SettingsRecoveryAction, SettingsRecoveryResult } from '../shared/settingsRecovery';
 import {
@@ -761,6 +770,10 @@ setWriteGateLockSource(() => {
   const refused = localDataRefusal();
   return refused ? { lockState: () => ({ state: 'unknown' as const, reason: refused }) } : stateStore;
 });
+
+// On a machine-local computer no configuration article is read or written,
+// except by the explicit legacy import (VERM-254, ADR-0015 D12).
+setConfigArticleStorageMode(workspaceStorageMode);
 
 /** Why this computer's machine-local data is refused by this build, or null (R1). */
 function localDataRefusal(): string | null {
@@ -2778,6 +2791,82 @@ export function registerIpc(): void {
     resetLocalStorageStateCache();
     notifyStorageChanged();
     return r;
+  });
+
+  // ─── Import from old shared configuration (VERM-254, ADR-0015 D9, D12) ─────
+  // Machine-local computers only. The preview's one read of the articles is
+  // staged here and is what an import applies; a new preview replaces it.
+  let legacyImport: { staged: StagedLegacyImport; preview: LegacyImportPreview } | null = null;
+
+  /** Why the legacy import cannot run on this computer now, or null. */
+  function legacyImportRefusal(): string | null {
+    if (workspaceStorageMode() !== 'machine-local') return 'This computer still uses the shared configuration, so there is nothing to import from it.';
+    const refused = localDataRefusal();
+    if (refused) return `${refused}.`;
+    const status = stateStore?.status();
+    return status?.state === 'ready' ? null : 'The state database is not ready, so workspaces cannot be imported.';
+  }
+
+  ipcMain.handle(IPC.previewLegacyImport, async (): Promise<LegacyImportPreviewResult> => {
+    legacyImport = null;
+    const refused = legacyImportRefusal();
+    if (refused) return { ok: false, message: `${refused} Nothing was imported.` };
+    const cfg = await readConfig();
+    const client = await storageClient();
+    if (!client || !stateStore) return { ok: false, message: 'The Settings YouTrack connection is not set up, so the shared configuration cannot be read. Nothing was imported.' };
+    const store = stateStore;
+    const dataDir = app.getPath('userData');
+    try {
+      const read = await readingForLegacyImport(() => stageLegacyImport(client, cfg.youtrackUrl, randomUUID(), new Date()));
+      if (!read.ok) return read;
+      // Workspaces and local data from one turn of the write gate, so they agree.
+      const { here, local } = await applicationWriteGate.exclusive(async () => ({
+        here: await new WorkspaceStore(store).list(),
+        local: localDataByWorkspace(
+          dataDir,
+          { files: ['runway-metadata.sqlite', 'app-config.json'].map((name) => ({ name, present: existsSync(path.join(dataDir, name)) })) },
+          WORKSPACE_KEYED,
+        ),
+      }));
+      const deps = activationDeps(client, cfg.youtrackUrl);
+      const preview = await previewLegacyImport(read.staged, {
+        here,
+        local,
+        legacy: await legacyTrackerIdentities(MIGRATED_JIRA_CREDENTIAL_REF, cfg),
+        credential: (doc, docsHere) => moveCredentialStatus(doc, [...docsHere, doc], cfg, deps),
+      });
+      legacyImport = { staged: read.staged, preview };
+      return { ok: true, preview };
+    } catch (e) {
+      return { ok: false, message: `The shared configuration could not be previewed: ${(e as Error).message} Nothing was imported.` };
+    }
+  });
+
+  ipcMain.handle(IPC.applyLegacyImport, async (_e, request: LegacyImportRequest): Promise<LegacyImportResult> => {
+    if (!request || typeof request.previewId !== 'string' || !Array.isArray(request.selected) || request.selected.some((s) => typeof s !== 'string')) {
+      return { ok: false, message: 'The request names no preview and selection. Nothing was imported.' };
+    }
+    const from = legacyImport;
+    if (!from || from.preview.previewId !== request.previewId) return { ok: false, message: 'That preview is no longer available. Preview again. Nothing was imported.' };
+    const selection = resolveLegacyImportSelection(from.preview.rows, request.selected);
+    if (!selection.ok) return { ok: false, message: `${selection.message} Nothing was imported.` };
+    const ids = selection.selected;
+    try {
+      const r = await applicationWriteGate.run(async () => {
+        const refused = legacyImportRefusal();
+        if (refused || !stateStore) return { ok: false as const, message: `${refused ?? ''} Nothing was imported.`.trim() };
+        const legacy = await legacyTrackerIdentities(MIGRATED_JIRA_CREDENTIAL_REF, await readConfig());
+        return applyLegacyImport(stateStore, from.staged, from.preview, ids, legacy);
+      }, { workspaces: ids });
+      if (!r.ok) return r;
+    } catch (e) {
+      // Refused at the gate: a workspace is locked, or its lock cannot be established.
+      return { ok: false, message: (e as Error).message };
+    }
+    legacyImport = null;
+    notifyStorageChanged();
+    const names = from.preview.rows.filter((row) => ids.includes(row.workspaceId)).map((row) => `"${row.name}"`);
+    return { ok: true, imported: ids, message: `Imported ${names.join(', ')}. The Runway rows and preferences kept on this computer for ${ids.length === 1 ? 'it are' : 'them are'} attached again. Nothing in YouTrack was changed.` };
   });
 
   function notifyStorageChanged(): void {

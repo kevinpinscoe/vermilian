@@ -1160,13 +1160,13 @@ starting a new database.
 
 ADR-0015 I3a. A computer is **machine-local** when `workspace-storage.json` reads
 `{"schema": 2, "mode": "machine-local", "operationId": …}` (ADR-0015 D8). Only the migration
-writes that file (not yet built), so no computer is machine-local today. On such a computer:
+(VERM-252) writes that file. On such a computer:
 
 - **Every workspace read comes from `vermilian-state.sqlite`**: the rail and workspace switcher,
   Settings, board settings, dismissals and the master-plan pointer
   (`app/src/main/services/machineLocalWorkspaces.ts`). No configuration article is read: not
   `_vermilian-config`, the workspace articles, the storage marker, the Jira overlay or the
-  migration sources (D12). Tracker data and the master-plan article itself are still read from
+  migration sources (D12), except by the explicit import below (VERM-254). Tracker data and the master-plan article itself are still read from
   the tracker.
 - **Hidden states are never listed or activated.** Only `ready` rows appear; `importing`,
   `migrating` and `quarantined` rows do not, and a `ready` row that no longer validates is
@@ -1187,6 +1187,30 @@ writes that file (not yet built), so no computer is machine-local today. On such
   workspaces with `VERMILIAN_E2E_MACHINE_LOCAL_WORKSPACES`. The fake YouTrack logs every
   configuration-article read (`debugGetConfigArticleReads`); `e2e/machine-local-reads.spec.ts`
   asserts the log stays empty, with a legacy-mode positive control.
+
+### Import from old shared configuration (VERM-254)
+
+ADR-0015 D9, D12. **Settings ▸ Workspace storage ▸ Import from old shared configuration…**, on a
+machine-local computer only, brings in a workspace the move left out.
+
+- **Preview.** Reads the configuration articles once and lists every workspace with its article's
+  last-change time (UTC), backend, credential status, project count and what this computer keeps
+  for it. Nothing is preselected. The storage marker decides which layout is read: active means the
+  workspace articles, none or retired means `_vermilian-config` and the Jira overlay; a damaged or
+  duplicate marker stops the preview.
+- **Import.** Applies what the preview read, never a second read, to `vermilian-state.sqlite` in one
+  transaction: every selected workspace or none. IDs are kept, so Runway rows and preferences kept
+  for those workspaces belong to them again. The active workspace does not change.
+- **A workspace already here is never replaced.** The row says whether the shared copy differs.
+- **Credential references.** One that belongs here to another tracker or service is left out, and
+  the preview says so; choose another in the workspace editor afterwards.
+- **Nothing else reaches the articles.** `app/src/main/api/configArticleGuard.ts` refuses every
+  configuration-article call on a machine-local computer before it is sent, and logs `Refused a
+  configuration-article call…`. Only this import's three listings are allowed, and no write ever
+  is. A new article call in the YouTrack client must be added to its list (a unit test fails
+  otherwise).
+- **A state database from another computer** is recognised by its installation ID. Its unfinished
+  operations are quarantined (kept, never continued) and Settings ▸ Workspace storage says so.
 
 ### The application write gate and workspace locks (VERM-247)
 

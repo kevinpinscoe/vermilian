@@ -54,6 +54,7 @@ describe('isTrackerDataKey (VERM-248)', () => {
     [['workspace', 'config']],
     [['workspace', 'active']],
     [['workspace', 'storage-status']],
+    [['workspace', 'state-database']],
     [['board-config', 'ws', '0-1']],
     [['runway-items', 'ws']],
     [['priorityDesk', 'dismissals']],

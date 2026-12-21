@@ -18,7 +18,8 @@ export function storageSummary(v: StorageStatusView): StorageSummary {
       tone: 'primary',
       title: 'Workspaces stored on this computer',
       text:
-        'Workspaces are read from and saved to this computer\'s state database; no configuration article is read or written. ' +
+        'Workspaces are read from and saved to this computer\'s state database; no configuration article is read or written, ' +
+        'except when you import from the old shared configuration below. ' +
         'Deleting a workspace here is not available in this build yet.',
     };
   }
@@ -72,4 +73,18 @@ export function previewAllowsActivation(r: WorkspaceMigrationResult): boolean {
   if (!r.ok) return false;
   const itemsOk = r.items.every((i) => i.action === 'create' || i.action === 'unchanged');
   return itemsOk && !['invalid', 'ambiguous', 'failed'].includes(r.jiraProfile.status);
+}
+
+/** What to say when this computer's state database was written by another computer (VERM-254, ADR-0015 D12), or null. */
+export function foreignDatabaseNotice(s: { state: string; foreignInstallation?: { source: string; quarantined: string[] } } | null): string | null {
+  const f = s?.state === 'ready' ? s.foreignInstallation : undefined;
+  if (!f) return null;
+  const n = f.quarantined.length;
+  return (
+    `It was written by another Vermilian installation (${f.source}). ` +
+    (n === 0
+      ? 'It had no unfinished operations. '
+      : `Its ${n} unfinished operation${n === 1 ? ' was' : 's were'} quarantined: kept as a record, never continued or replayed here (${f.quarantined.join(', ')}). `) +
+    'Check that the workspaces in the workspace switcher are the ones you expect before you change them. Copying a live database is not a way to move workspaces between computers.'
+  );
 }

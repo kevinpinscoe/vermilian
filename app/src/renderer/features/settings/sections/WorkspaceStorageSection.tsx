@@ -8,7 +8,8 @@ import { Heading, Button, AttentionBox, Modal, ModalContent, ModalBasicLayout, M
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { WorkspaceMigrationResult } from '../../../../shared/workspaceMigration';
 import { ACTIVE_WORKSPACE_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY } from '../../workspace-nav/api';
-import { STORAGE_STATUS_QUERY_KEY, previewAllowsActivation, previewLines, storageSummary } from '../storageStatus';
+import { LegacyImportSection } from './LegacyImportSection';
+import { STORAGE_STATUS_QUERY_KEY, foreignDatabaseNotice, previewAllowsActivation, previewLines, storageSummary } from '../storageStatus';
 import styles from '../SettingsView.module.css';
 import { WorkspaceMoveSection } from './WorkspaceMoveSection';
 import modalLayout from '../../../components/ModalLayout.module.css';
@@ -18,6 +19,7 @@ type Outcome = { tone: 'positive' | 'negative'; title: string; text: string } | 
 export function WorkspaceStorageSection() {
   const qc = useQueryClient();
   const status = useQuery({ queryKey: STORAGE_STATUS_QUERY_KEY, queryFn: () => window.vermilian.getStorageStatus() });
+  const stateDb = useQuery({ queryKey: ['workspace', 'state-database'], queryFn: () => window.vermilian.stateStatus() });
   const [preview, setPreview] = useState<WorkspaceMigrationResult | null>(null);
   const [jiraName, setJiraName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -96,6 +98,7 @@ export function WorkspaceStorageSection() {
 
   const v = status.data;
   const summary = v ? storageSummary(v) : null;
+  const foreign = stateDb.data?.ok ? foreignDatabaseNotice(stateDb.data.result) : null;
   // A legacy machine blocked because another machine activated may join.
   const canActivate = v && v.mode === 'legacy' && !v.localCorrupt && (v.guard.allowed || v.guard.reason === 'activated-elsewhere');
   const joining = v?.marker === 'active';
@@ -110,7 +113,12 @@ export function WorkspaceStorageSection() {
       )}
       {outcome && <AttentionBox data-testid="storage-outcome" type={outcome.tone} title={outcome.title} text={outcome.text} />}
 
+      {foreign && (
+        <AttentionBox data-testid="storage-foreign-database" type="warning" title="The state database came from another computer" text={foreign} />
+      )}
+
       {v && v.mode !== 'machine-local' && !v.localCorrupt && <WorkspaceMoveSection />}
+      {v && v.mode === 'machine-local' && !v.localCorrupt && <LegacyImportSection onImported={refreshAll} />}
 
       {canActivate && !joining && (
         <>
