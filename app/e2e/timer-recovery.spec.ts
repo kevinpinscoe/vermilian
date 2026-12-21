@@ -12,6 +12,7 @@ import path from 'node:path';
 import { test, expect, Page } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
+import { checkpointWorkMs } from './helpers/profileFiles';
 
 type Worklog = { issueId: string; minutes: number; worklogType: string };
 
@@ -68,7 +69,7 @@ async function crashedRunWithTwoMinutes(dir: string) {
   await navigateToProject(first.page);
   await startFirstRowTimer(first.page);
   await work(first.page, 125_000);
-  await expect.poll(() => JSON.parse(fs.readFileSync(checkpointFile(dir), 'utf8')).checkpointWorkMs).toBeGreaterThanOrEqual(120_000);
+  await expect.poll(() => checkpointWorkMs(dir)).toBeGreaterThanOrEqual(120_000);
   await crash(first.app);
 }
 
@@ -115,7 +116,7 @@ test.describe('Timer recovery (VERM-168)', () => {
     await navigateToProject(first.page);
     await startFirstRowTimer(first.page);
     await work(first.page, 185_000);
-    await expect.poll(() => JSON.parse(fs.readFileSync(checkpointFile(dir), 'utf8')).checkpointWorkMs).toBeGreaterThanOrEqual(180_000);
+    await expect.poll(() => checkpointWorkMs(dir)).toBeGreaterThanOrEqual(180_000);
     await crash(first.app);
 
     const second = await open(dir);

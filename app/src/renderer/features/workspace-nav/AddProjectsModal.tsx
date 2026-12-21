@@ -53,6 +53,8 @@ interface AddProjectsModalProps {
   config: VermilianConfig;
   workspaceId: string;
   workspaceName: string;
+  /** Why this workspace cannot be saved because the rail shows another one, or null (VERM-268). */
+  notShown?: string | null;
   allProjects: YouTrackProject[];
   /** Why the project list could not be read, if it could not (VERM-233). */
   unavailable?: string | null;
@@ -91,7 +93,7 @@ interface AddProjectsModalProps {
  * its new name without a Force resync.
  */
 export function AddProjectsModal({
-  config, workspaceId, workspaceName, allProjects, unavailable = null, listState = unavailable ? 'unavailable' : 'ready', onRetryList,
+  config, workspaceId, workspaceName, notShown = null, allProjects, unavailable = null, listState = unavailable ? 'unavailable' : 'ready', onRetryList,
   onClose, onSave, shared = false, sharedAvailable = false,
 }: AddProjectsModalProps) {
   // Where each project lives right now, so a row can show "in <workspace>".
@@ -150,6 +152,9 @@ export function AddProjectsModal({
   // and every tick in it, open to try again (VERM-123: Save and quit once lost
   // the selections when the save failed after the dialog had already closed).
   async function handleSave(): Promise<boolean> {
+    // The list is another workspace's now (VERM-268). Refused in the save, so
+    // Save and quit is refused too; shown as long as it holds, below.
+    if (notShown) return false;
     // Refused here, in the save itself — so Save and quit is refused too — and
     // not only by the button: a layout built from a list that is failing or
     // being read again would drop staged projects (VERM-233 review). Nothing is
@@ -202,6 +207,9 @@ export function AddProjectsModal({
               : 'Projects belong to one workspace at a time. Unchecking a project leaves it unassigned rather than deleting it.'}
           </div>
 
+          {notShown && (
+            <div className={styles.moveNotice} role="alert" data-testid="add-projects-not-shown">{notShown}</div>
+          )}
           {unavailable && (
             // Not "no projects": the list could not be read (VERM-233). Ticks
             // already staged stay, and are shown below while the last list read
@@ -254,7 +262,7 @@ export function AddProjectsModal({
                           type="checkbox"
                           className={styles.checkbox}
                           checked={selected.has(p.id)}
-                          disabled={listState !== 'ready'}
+                          disabled={listState !== 'ready' || notShown !== null}
                           onChange={() => toggle(p.id)}
                           aria-label={`${p.name} (${p.shortName})`}
                         />
@@ -305,6 +313,7 @@ export function AddProjectsModal({
               kind="primary"
               data-testid="add-projects-save"
               onClick={() => void handleSave()}
+              disabled={notShown !== null}
               loading={saving}
             >
               Save

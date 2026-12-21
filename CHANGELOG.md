@@ -344,6 +344,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Add projects saves to the workspace it was opened for** (VERM-268). While Vermilian was still
+  learning which workspace is active (at start-up, or while a fallback was re-checked), the rail
+  could name one workspace above another one's projects, and an open *Add projects* dialog followed
+  the rail to another workspace, ticks included, so Save could add and remove projects in the wrong
+  one and report success. The rail's name and projects now always come from the same workspace, a new
+  workspace is named only once it is shown, and the dialog keeps its workspace. Under per-workspace
+  storage, Save is refused, with the reason, once the project list is another workspace's.
 - **A workspace whose YouTrack credential does not resolve is no longer shown as empty**
   (VERM-233). Under per-workspace storage, when the active workspace's credential reference did
   not resolve on this computer, its project list, searches and several board reads (Priority
