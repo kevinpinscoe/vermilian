@@ -419,6 +419,14 @@ between computers; finished snapshots may be copied.
       "replaced by", are listed under **References**, unticked. Ticking one schedules it (VERM-100, VERM-103).
 - [x] Prose paragraphs, non-ticket checklist items and fenced blocks become **note** rows at their
       position (VERM-100).
+- [ ] **Two additions for the Markdown export** (VERM-278, Kevin's authorized minimal amendment,
+      2026-12-17). `#######` (seven `#`) is a **section at depth 4**; eight or more stay a
+      paragraph. A top-level fenced block whose info string is `vermilian-note`, optionally
+      followed by `depth=N` (0 to 4), is **one note row** at that depth holding exactly the lines
+      between its fences — no dedent, no trimming — and nothing in it is scheduled or becomes a
+      heading or list; keys in it are code References. Any other info string, a depth outside
+      0–4, or such a block inside a list item is ordinary code. Every other file imports exactly
+      as before.
 - [x] **Repeated headings and notes are preserved.** A heading or note whose text appears more
       than once in the file — two `### Later` sections, or the same note under two headings —
       becomes one row per occurrence, each at its original location. Matching text is never
@@ -468,6 +476,53 @@ between computers; finished snapshots may be copied.
       record's place.
 - [ ] Replace never changes tracker issues, workspace project membership, other workspaces'
       Runways, the Jira Desk, Focus, dismissals, stand-up data or unrelated configuration.
+
+### Markdown export (VERM-269: VERM-278 engine, VERM-279 action)
+
+- [ ] **Export Markdown…** sits beside **Import from Markdown…** and writes the selected
+      workspace's complete Runway — every section, ticket and note in Runway order, whatever filter
+      is active — as a UTF-8 Markdown `.md` file that the Markdown import above reads back as the
+      same rows (kind, order, depth, text and ticket identity). Not JSON, a database snapshot or a
+      workspace backup.
+- [ ] The file: `## <workspace name>`; sections `###`–`######` for depth 0–3 and `#######` for
+      depth 4; tickets as `- [ ] <ticket URL>` on the workspace's tracker (`[x]` only when resolved
+      state is known locally), with a summary only when it is already known locally, its keys and
+      links escaped so they add no References; notes as written when they read back as the same
+      note, otherwise as a `vermilian-note` block (above). An empty Runway is the heading alone and
+      imports as an empty Runway, with no note.
+- [ ] Only stored identities. A ticket stored by its YouTrack internal ID is written
+      `- [ ] [2-45](<server>/issue/2-45 "vermilian-id")` and imports as that ticket under that ID;
+      the link title is what marks it, so a link to an internal ID without it is ordinary text, as
+      before. A ticket whose link cannot be built from stored data is written by its key (no tracker
+      URL known) or by its stored ID (an internal ID with no tracker URL known, since every server
+      has its own `2-45`; a ticket from the other tracker; an ID that is not a ticket ID), never
+      with an invented link, and the result names it. The Runway stores Jira tickets by key only
+      and refuses a numeric Jira ID.
+- [ ] Notes keep their text exactly, leading tabs and spaces included. Carriage returns are the
+      exception: they are written as line feeds, and the result names the note.
+- [ ] Under per-workspace storage, when the configuration articles cannot be read (or do not
+      answer in 10 seconds), the export uses the workspace as last read this session (name, tracker
+      and links, kept in memory only). After a start with no reading it uses what this computer
+      keeps: the workspace last shown, its Runway rows, and its name if the local layout has it;
+      tickets are then written as keys without links, and the result says so. **Runway** stays in
+      the rail for this. With no workspace recorded on this computer the export is refused and says
+      why. Nothing new is stored.
+- [ ] Not represented, and named in the result and the documentation (D1 option (a)): tracker
+      priority, tracker dependencies and project associations. Anything else that would not import
+      back exactly is named in the result; nothing is lost silently.
+- [ ] Read-only and offline: the rows are read from `runway_item` under the application write gate
+      (VERM-247), refused while the workspace is locked by an unfinished coordinated operation or
+      when that cannot be established; nothing is written to Vermilian state, and no tracker
+      request is made.
+- [ ] Only the rows, the workspace name and the tracker's public base URL go into the file. No
+      credential, fingerprint, credential source, OpenBao location or file path; a result that
+      looks like it holds a secret is withheld (`exportViolations`).
+- [ ] A native Save As suggests `<workspace>-runway-YYYYMMDD-HHMMSS.md` (local time,
+      filesystem-safe) and confirms a replacement of the final file name, also when `.md` is
+      added to the name typed. The file is written to a temporary file and
+      renamed, so a failed write leaves any existing file unchanged and the reason is shown.
+      Cancel writes nothing and is not an error. Success shows the path and the counts of tickets,
+      sections and notes.
 
 ### ConTower boundary
 

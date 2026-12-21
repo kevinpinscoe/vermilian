@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { looksLikeRunwayReference, parseRunwayReference, runwayKeyOf } from './runwayReference';
+import { looksLikeRunwayReference, parseRunwayImportReference, parseRunwayReference, runwayKeyOf } from './runwayReference';
 
 // Synthetic hosts and keys only.
 const YT = 'https://yt.example.test';
@@ -106,5 +106,20 @@ describe('looksLikeRunwayReference', () => {
     expect(looksLikeRunwayReference('READ-12', 'youtrack')).toBe(true);
     expect(looksLikeRunwayReference('https://anything.example.test/x', 'jira')).toBe(true);
     expect(looksLikeRunwayReference('cache articles', 'youtrack')).toBe(false);
+  });
+});
+
+describe('parseRunwayImportReference (VERM-279)', () => {
+  it('also takes a link on the workspace’s own server to an internal ID; the Add box does not', () => {
+    const link = 'https://tools.example.test/youtrack/issue/2-45';
+    expect(parseRunwayImportReference(link, 'youtrack', YT_SUBPATH)).toEqual({ ok: true, localId: '2-45', from: 'url' });
+    expect(parseRunwayReference(link, 'youtrack', YT_SUBPATH)).toMatchObject({ ok: false, code: 'not-a-ticket-url' });
+  });
+
+  it('refuses it on another server, outside the server’s path, on Jira and without a link', () => {
+    expect(parseRunwayImportReference('https://other.example.test/issue/2-45', 'youtrack', YT)).toMatchObject({ ok: false, code: 'foreign-host' });
+    expect(parseRunwayImportReference('https://tools.example.test/issue/2-45', 'youtrack', YT_SUBPATH)).toMatchObject({ ok: false, code: 'not-a-ticket-url' });
+    expect(parseRunwayImportReference(`${JIRA}/issue/2-45`, 'jira', JIRA)).toMatchObject({ ok: false });
+    expect(parseRunwayImportReference('2-45', 'youtrack', YT)).toMatchObject({ ok: false, code: 'not-a-reference' });
   });
 });

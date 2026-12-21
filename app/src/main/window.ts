@@ -10,6 +10,13 @@ import { readConfig } from './services/config';
 import { workspaceStorageMode } from './services/activeWorkspace';
 import { timerStore } from './services/timerCheckpoint';
 import { createSignalTerminator } from './signalTerminate';
+import { applicationMenuTemplate } from './applicationMenu';
+import { runBackupAction } from './backupAction';
+
+/** The application menu: File ▸ Backup… plus the default Edit, View and Window menus (VERM-271). */
+export function installApplicationMenu(): void {
+  Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenuTemplate(process.platform, { backup: () => void runBackupAction() })));
+}
 
 export function createWindow(): BrowserWindow {
   const win = new BrowserWindow({

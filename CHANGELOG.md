@@ -9,6 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Runway Markdown export engine** (VERM-278, parent VERM-269). A workspace's whole Runway can
+  be written as a Markdown schedule that the Runway Markdown importer reads back as the same
+  rows: sections at every depth, tickets as links on the workspace's own tracker (YouTrack
+  `/issue/`, Jira `/browse/`), and notes verbatim and in position. Read-only and offline: it reads
+  the Runway under the application write gate, is refused while an unfinished operation holds
+  the workspace, and calls no tracker. Only the rows, the workspace name and the tracker's public
+  base URL go into the file, and a secret-shaped result is withheld. Tracker priority, tracker
+  dependencies and project associations are not Runway data and are named as omitted. The
+  *Export Markdown…* action that uses it is VERM-279.
+- **Export Markdown…** (VERM-279, parent VERM-269), beside *Import from Markdown…* in the Runway
+  view: the workspace's whole Runway, whatever filter is active, saved through the native Save As
+  (`<workspace>-runway-YYYYMMDD-HHMMSS.md`, replacement confirmed) and written through a temporary
+  file and a rename, so a failed write leaves any existing file intact. The result shows the path,
+  the ticket, section and note counts and the field kinds the format leaves out; cancelling writes
+  nothing. Summaries the Runway view has already read go into the file; nothing is fetched for it.
+  - A ticket stored by its YouTrack internal ID is written as a marked link and imports as the same
+    ticket under the same ID. Without a known server address it is written as its stored ID and named.
+  - Note text comes back exactly, leading tabs included; only carriage returns become line feeds,
+    and the result names the note.
+  - It works under per-workspace storage while the configuration articles cannot be read: from the
+    last reading this session, or, after a start without one, for the workspace last shown on this
+    computer, with tickets as keys. Nothing new is stored.
+  - When `.md` is added to the name typed, replacing a file of that final name is confirmed too.
+- **Runway Markdown grammar: two backward-compatible additions** (VERM-278, authorized by Kevin
+  on 2026-12-17) so every stored row has a written form: `#######` (seven `#`) is a section at
+  depth 4, and a fenced block with the info string `vermilian-note` (optionally `depth=N`, 0–4)
+  is one note holding exactly its lines, never read as a ticket, heading or list. VERM-279 adds a
+  ticket link marked with the title `vermilian-id`, for a YouTrack internal ID. Every other
+  Markdown file imports exactly as before.
+- **File ▸ Backup…: Vermilian's local application state in one ZIP** (VERM-271, VERM-270).
+  A new File menu (the Edit, View and Window menus are unchanged) saves a timestamped
+  `vermilian-backup-YYYYMMDD-HHMMSS.zip` through the native Save As dialog. It holds both SQLite
+  databases, copied with the existing online-backup functions and verified (`integrity_check`,
+  journal read-back, Runway snapshot checks), the settings and workspace files on a fixed
+  allowlist, and a `manifest.json` with every file's SHA-256. Credential secrets are never
+  included. Before workspaces move to this computer, the manifest and the success message say
+  that workspace configuration held in YouTrack is not in the backup. The ZIP is written to a
+  temporary file, read back and checked, then renamed into place, so a failure or Cancel leaves
+  no partial file and never damages an existing one. Works with a broken tracker connection.
+  New dependency: `fflate` 0.8.4 (pure JavaScript, no dependencies, no install scripts).
 - **Rename a workspace** (VERM-283). Manage workspaces has a *Rename* action for each workspace
   (clicking the name still works too). Only the display name changes: the workspace keeps its
   ID, projects, Runway and its order, tracker connection, credential references and other
