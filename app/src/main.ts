@@ -107,7 +107,9 @@ function initialize(): void {
   if (restore.state === 'blocked') {
     console.error(restore.message);
     if (!IS_E2E) dialog.showErrorBox('Vermilian cannot start', restore.message);
-    app.exit(RESTORE_BLOCKED_EXIT);
+    // Not inside the ready event: Electron is still starting its threads there, and about 1 exit in
+    // 30 crashed instead of returning the code.
+    setImmediate(() => app.exit(RESTORE_BLOCKED_EXIT));
     return;
   }
   // The state database (VERM-175) opens before any IPC is served, so every

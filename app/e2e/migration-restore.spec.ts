@@ -184,7 +184,7 @@ test.describe('Restore to before migration (VERM-253)', () => {
     fs.mkdirSync(file(userData, 'pre-migration-restore'), { recursive: true });
     fs.writeFileSync(file(userData, 'pre-migration-restore/request.json'), '{');
     const r = await launchSecondInstance(userData);
-    expect(r.code).toBe(4);
+    expect({ code: r.code, signal: r.signal }).toEqual({ code: 4, signal: null });
     expect(fs.existsSync(file(userData, 'vermilian-state.sqlite'))).toBe(false);
   });
 });
