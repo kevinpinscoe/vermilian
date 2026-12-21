@@ -119,6 +119,8 @@ export const IPC = {
   runwayImportIdentify: 'runway-import:identify',
   runwayMarkdownOpen: 'runway-markdown:open',
   runwayMarkdownApply: 'runway-markdown:apply',
+  // Export Markdown… (VERM-279, VERM-278 engine).
+  runwayMarkdownExport: 'runway-markdown:export',
   pickFolder: 'dialog:pickFolder',
   openUserData: 'app:openUserData',
   // Workspace / board
@@ -1196,6 +1198,11 @@ export interface VermilianAPI {
   // create the new workspaces and append what each Runway does not have yet.
   // See shared/runwayImport.ts and shared/runwayImportAppend.ts.
   runwayMarkdownApply(args: import('./runwayImport').RunwayImportApplyArgs): Promise<import('./runwayImport').RunwayImportApplyResult>;
+  // Export Markdown… (VERM-279): the workspace's whole Runway as a Markdown
+  // schedule the importer reads back (VERM-278), saved through the native
+  // Save As. Read-only and offline; a cancelled dialog resolves
+  // { ok: true, canceled: true } and writes nothing.
+  runwayMarkdownExport(args: import('./runwayMarkdownExport').RunwayMarkdownExportArgs): Promise<import('./runwayMarkdownExport').RunwayMarkdownExportResult>;
   pickFolder(): Promise<string | null>;
   openUserData(): Promise<void>;
   // Workspace / board

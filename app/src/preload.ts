@@ -6,6 +6,7 @@
 import type { RunwayAddByReferenceArgs } from './shared/runwayAdd';
 import type { RunwayLocateArgs } from './shared/runwayLocate';
 import type { RunwayImportApplyArgs, RunwayImportIdentifyArgs, RunwayImportMatchArgs } from './shared/runwayImport';
+import type { RunwayMarkdownExportArgs } from './shared/runwayMarkdownExport';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   IPC,
@@ -169,6 +170,7 @@ const api: VermilianAPI = {
   runwayImportIdentify: (args: RunwayImportIdentifyArgs) => ipcRenderer.invoke(IPC.runwayImportIdentify, args),
   runwayMarkdownOpen: () => ipcRenderer.invoke(IPC.runwayMarkdownOpen),
   runwayMarkdownApply: (args: RunwayImportApplyArgs) => ipcRenderer.invoke(IPC.runwayMarkdownApply, args),
+  runwayMarkdownExport: (args: RunwayMarkdownExportArgs) => ipcRenderer.invoke(IPC.runwayMarkdownExport, args),
   pickFolder: () => ipcRenderer.invoke(IPC.pickFolder),
   openUserData: () => ipcRenderer.invoke(IPC.openUserData),
   getProjects: () => ipcRenderer.invoke(IPC.getProjects),

@@ -262,7 +262,16 @@ test.describe('Runway, sort and import start no agent, send nothing to tmux and 
       ok(await page.evaluate((t) => window.vermilian.runwayImportConfirm({ token: t }), token), 'confirm');
     });
 
-    // ── 6. Find on Runways (VERM-281): local data only.
+    // ── 6. Export Markdown… (VERM-279): read under the gate, Save As, write.
+    const markdownFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'verm106-')), 'boundary-export.md');
+    await stubDialogs(app, snapshotFile, markdownFile);
+    await s.step('runwayMarkdownExport', async () => {
+      const r = await page.evaluate((w) => window.vermilian.runwayMarkdownExport({ workspaceId: w }), WS_A);
+      ok(r, 'markdown export');
+      expect(fs.readFileSync(markdownFile, 'utf8')).toMatch(/^## Workspace A\n/);
+    });
+
+    // ── 7. Find on Runways (VERM-281): local data only.
     await s.step('runwayLocate', async () => {
       const r = await page.evaluate(() => window.vermilian.runwayLocate({ text: 'READ-14' }));
       expect(r.ok && r.locations.length).toBeGreaterThan(0);

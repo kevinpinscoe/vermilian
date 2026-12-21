@@ -1177,6 +1177,25 @@ export function WorkspaceNav({
     return null;
   }
 
+  const runwayEntry = (
+    <button
+      type="button"
+      data-testid="nav-runway"
+      aria-current={runwayActive ? 'true' : undefined}
+      className={`${styles.allTasksRow} ${runwayActive ? styles.allTasksRowActive : ''}`}
+      onClick={openRunway}
+      title={contentCollapsed ? 'Runway' : undefined}
+    >
+      <Numbers size={14} />
+      {!contentCollapsed && (
+        <Text type="text2" className={styles.allTasksLabel}>Runway</Text>
+      )}
+    </button>
+  );
+  // With the workspaces unreadable there is no workspace to show, but the Runway
+  // this computer last showed can still be exported from it (VERM-279).
+  const workspacesUnreadable = storage === 'per-workspace' && activeContextTentative === true && !activeContextId;
+
   return (
     <div className={`${styles.railSlot} ${railCollapsed ? styles.railSlotCollapsed : ''}`}>
     <nav
@@ -1233,19 +1252,7 @@ export function WorkspaceNav({
             {/* Runway — the workspace's ordered plan, between the Desk and
                 All tasks (VERM-85). Every workspace has one, with or without
                 board projects. */}
-            <button
-              type="button"
-              data-testid="nav-runway"
-              aria-current={runwayActive ? 'true' : undefined}
-              className={`${styles.allTasksRow} ${runwayActive ? styles.allTasksRowActive : ''}`}
-              onClick={openRunway}
-              title={contentCollapsed ? 'Runway' : undefined}
-            >
-              <Numbers size={14} />
-              {!contentCollapsed && (
-                <Text type="text2" className={styles.allTasksLabel}>Runway</Text>
-              )}
-            </button>
+            {runwayEntry}
 
             {/* All tasks virtual entry */}
             <button
@@ -1259,6 +1266,10 @@ export function WorkspaceNav({
               )}
             </button>
         </div>
+      )}
+
+      {!isLoading && !activeWorkspace && workspacesUnreadable && (
+        <div className={styles.pinnedNav} data-testid="rail-pinned-nav">{runwayEntry}</div>
       )}
 
       {/* Tree body */}
