@@ -27,6 +27,7 @@ import type {
   MigrationRecoveryStatus,
   PreflightRefusal,
 } from './machineLocalMigration';
+import type { MigrationRestorePreviewResult, MigrationRestoreRequest, MigrationRestoreState } from './migrationRestore';
 import type { WorkspaceMigrationOptions, WorkspaceMigrationResult } from './workspaceMigration';
 import type {
   CredentialFailure,
@@ -147,6 +148,12 @@ export const IPC = {
   applyWorkspaceMove: 'workspaceMove:apply',
   getWorkspaceMoveRecovery: 'workspaceMove:recovery',
   decideWorkspaceMoveRecovery: 'workspaceMove:recoveryDecide',
+  // Restore to before migration (VERM-253).
+  previewMigrationRestore: 'migrationRestore:preview',
+  requestMigrationRestore: 'migrationRestore:request',
+  getMigrationRestoreState: 'migrationRestore:state',
+  cancelMigrationRestore: 'migrationRestore:cancel',
+  dismissMigrationRestoreResult: 'migrationRestore:dismiss',
   returnToLegacyStorage: 'workspaceStorage:returnToLegacy',
   enableSharedMembership: 'workspaceStorage:enableSharedMembership',
   disableSharedMembership: 'workspaceStorage:disableSharedMembership',
@@ -1308,6 +1315,14 @@ export interface VermilianAPI {
   /** An interrupted move, as startup found it (VERM-252, D13). */
   getWorkspaceMoveRecovery(): Promise<MigrationRecoveryStatus>;
   decideWorkspaceMoveRecovery(operationId: string, action: MigrationRecoveryAction): Promise<MigrationRecoveryResult>;
+  // Restore to before migration (VERM-253, ADR-0015 D10): the checks, then the
+  // confirmed request, which the next start carries out before any store opens.
+  previewMigrationRestore(): Promise<MigrationRestorePreviewResult>;
+  /** Records the restore and restarts Vermilian (through the ordinary quit questions). */
+  requestMigrationRestore(request: MigrationRestoreRequest): Promise<{ ok: true } | { ok: false; message: string }>;
+  getMigrationRestoreState(): Promise<MigrationRestoreState>;
+  cancelMigrationRestore(): Promise<void>;
+  dismissMigrationRestoreResult(): Promise<void>;
   returnToLegacyStorage(args: { confirmed: boolean }): Promise<RollbackResult>;
   /** Shared project membership on or off (VERM-134); both need confirmed: true. */
   enableSharedMembership(args: { confirmed: boolean }): Promise<SharedMembershipResult>;

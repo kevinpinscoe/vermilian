@@ -1255,7 +1255,7 @@ banner above every view says what it found:
 |---|---|---|
 | Before the commit point (the storage file does not name the move) | Its old mode; moved rows hidden and locked | Complete (only steps without evidence; rows verified before the commit point), Discard (rows removed; storage file untouched), Leave unresolved |
 | After it, every step evidenced and the rows verify | Machine-local | Nothing to decide: verified and finished, reported once ("nothing was applied again") |
-| After it, verification fails | Machine-local; moved workspaces hidden and locked, so configuration writes are refused | Leave unresolved only; Discard is never offered after the commit point (the way back is Restore to before migration, VERM-253) |
+| After it, verification fails | Machine-local; moved workspaces hidden and locked, so configuration writes are refused | Leave unresolved only; Discard is never offered after the commit point (the way back is *Restore to before migration*, below) |
 
 Complete is offered only when the source's seal still matches the one recorded, the images verify
 and no item holds a value the move did not write or start from. **Before the commit point,
@@ -1276,6 +1276,72 @@ as applied is settled `applied-unverified`, not `completed`, so its final transa
 skipped. **What to do:** follow the banner; never edit `workspace-storage.json` or the state
 database by hand. A move left unresolved is shown again at every start and recorded as a
 `coordinated-operation` finding.
+
+### Restore to before migration (VERM-253)
+
+ADR-0015 D10 item 2. Code: `app/src/main/services/migrationRestore.ts`. **Settings ▸ Workspace
+storage ▸ Restore to before migration…** (shown once this computer keeps its own workspaces) undoes
+the move from its own migration source.
+
+- **Which source.** The one the move recorded: `workspace-storage.json` names the operation, the
+  operation's record names the source and its seal. The source must still match that seal and verify
+  in full, the legacy cache (`workspace-config.json`) or its recorded absence included.
+- **Refused, changing nothing,** while a timer runs, a worklog is held or uncertain, another
+  operation is unfinished, or the evidence does not verify. The move itself left unresolved after
+  its commit point does not block it: this is the way back. A damaged state database does
+  (*Damaged state database* above comes first), because it holds the record of the move.
+- **When it runs.** The confirmation only records the request. Vermilian closes, asking about
+  unsaved edits as usual, and the next start carries it out before it opens any store or window. If
+  Vermilian does not open again by itself, start it. Until then a banner offers **Cancel the
+  restore**.
+- **What the start does,** in order:
+  1. checks everything again;
+  2. copies the current files, SQLite `-wal` and `-journal` included, to
+     `pre-migration-restore/displaced-<UTC>-<id>/` with a SHA-256 manifest (`displaced.json`);
+  3. replaces, each by a rename and each read back: `workspace-config.json`,
+     `active-workspace.json`, `app-config.json`, `runway-metadata.sqlite`, `vermilian-state.sqlite`,
+     and last `workspace-storage.json`. A file recorded as absent is removed.
+- **The legacy cache.** `workspace-storage.json` is what makes this computer read legacy storage, so
+  it is replaced only after the restored cache, or its absence, has verified. A cache an older build
+  rewrote after the move is never put into use. It stays in the displaced directory as evidence.
+- **What does not change.** Worklogs, comments and fields already sent to a tracker; credentials;
+  `migration-sources/`; every backup directory. The restored Runway database keeps the schema it had
+  just before the move, so a build that refused it then still does: this is not a rollback to an
+  older build (*Rollback compatibility* below).
+
+| The next start says | Meaning |
+| --- | --- |
+| restored | Every file verified against the source. The displaced directory is named |
+| did not run | A check failed; nothing was replaced. The reason is shown |
+| put back | It stopped part-way, and the displaced files were put back and verified |
+| *Vermilian cannot start* (exit code 4) | Part-way, and neither side could be verified. Nothing was opened |
+
+**After a crash** the next start carries on from the files themselves, or puts the displaced files
+back if the restore may no longer go ahead (for example, a worklog is now held).
+
+**"Vermilian cannot start".** Do not start an older build. The message names what failed; clear it
+(a full disk, a permission) and start Vermilian again: it retries. If a file in the source or in the
+displaced directory is damaged, copy the whole data directory aside, put back that one file from the
+backup of the computer, and start again. Never edit or delete `pre-migration-restore/request.json`:
+without it a half-replaced profile would be opened.
+
+The displaced directories are never removed automatically, and hold everything the replaced files
+did. Remove one by hand, with Vermilian closed, once it is no longer needed.
+
+**Rehearsal on a copy of real data (human gate, Kevin).** `app/scripts/rehearse-migration-restore.sh`
+opens no window, contacts no tracker and reads no credential. It uses generated configuration
+articles, one per workspace ID in the copy, so it proves the local files and not the articles.
+
+```bash
+bash app/scripts/rehearse-migration-restore.sh copy --from <data dir> --to <new dir>   # with Vermilian quit
+bash app/scripts/rehearse-migration-restore.sh run --copy <new dir>
+```
+
+`copy` takes only the files the rehearsal needs. `run` works on throwaway copies of that copy:
+uninterrupted, and killed at two points. **Pass:** `REHEARSAL PASSED` and exit 0; every file is
+byte-identical to the source and both databases hold the same rows as before the move. Evidence (file names, sizes,
+sums and row counts, no content) goes to `~/evidence/VERM-253/<UTC>-rehearsal/`. The copy holds real
+data: delete it when done.
 
 ## Machine-local workspaces and v2.0.0 (ADR-0015) — planned, not yet available
 

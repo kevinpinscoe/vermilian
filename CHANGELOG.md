@@ -18,6 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   base URL go into the file, and a secret-shaped result is withheld. Tracker priority, tracker
   dependencies and project associations are not Runway data and are named as omitted. The
   *Export Markdown…* action that uses it is VERM-279.
+- **Restore to before migration** (VERM-253, ADR-0015 D10), in **Settings ▸ Workspace storage** once
+  the workspaces have moved to this computer. It puts back the settings, active workspace, Runway
+  and state databases, storage mode and legacy layout copy from the move's verified migration
+  source. It is refused while a timer runs, a worklog is held or uncertain, another operation is
+  unfinished, or the source does not verify.
+  - It runs at the next start, before anything is opened. A crash part-way is carried on or undone
+    at the following start.
+  - The replaced data is kept in `pre-migration-restore/`. A `workspace-config.json` that an older
+    build rewrote after the move is kept there and never used.
+  - Worklogs, comments and field changes already sent to a tracker are not reversed.
+  - `app/scripts/rehearse-migration-restore.sh` rehearses the move and the restore on a copy of a
+    profile, without a window, a tracker or credentials.
 - **Export Markdown…** (VERM-279, parent VERM-269), beside *Import from Markdown…* in the Runway
   view: the workspace's whole Runway, whatever filter is active, saved through the native Save As
   (`<workspace>-runway-YYYYMMDD-HHMMSS.md`, replacement confirmed) and written through a temporary

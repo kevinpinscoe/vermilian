@@ -154,6 +154,8 @@ import {
   readActivationBackup,
   resetLocalStorageStateCache,
 } from './services/activeWorkspace';
+import { cancelMigrationRestore, dismissMigrationRestoreResult, migrationRestoreState, previewMigrationRestore, requestMigrationRestore, type MigrationRestoreDeps } from './services/migrationRestore';
+import type { MigrationRestorePreviewResult, MigrationRestoreRequest } from '../shared/migrationRestore';
 import { MIGRATION_KILL_POINTS, WorkspaceMigration, migrationSourceDir, readPrecommitFacts, type MigrationKillPoint, type MigrationSourceView } from './services/workspaceMigrationApply';
 import {
   backendContextOf,
@@ -646,6 +648,25 @@ async function loadMoveSource(dir: string): Promise<{ ok: true; view: MigrationS
   const found = await discoverSourceWorkspaces(v.manifest.storageMode, articles, v.manifest.serverUrl);
   if (!found.ok) return { ok: false, message: found.message };
   return { ok: true, view: { dir, manifest: v.manifest, articles, workspaces: found.workspaces } };
+}
+
+let restoreRelaunchArmed = false;
+
+/**
+ * Quits, and starts again if the restore is still wanted when the quit goes
+ * through. An AppImage is started by its own file: its mounted executable is
+ * gone once this process ends. The isolated e2e build only quits; it never
+ * starts a process the test harness does not own.
+ */
+function restartForMigrationRestore(): void {
+  if (!restoreRelaunchArmed && !(__VERMILIAN_E2E_BUILD__ && IS_E2E)) {
+    restoreRelaunchArmed = true;
+    app.once('will-quit', () => {
+      if (migrationRestoreState(app.getPath('userData')).state !== 'pending') return;
+      app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : undefined);
+    });
+  }
+  app.quit();
 }
 
 function moveService(): WorkspaceMigration | null {
@@ -2779,6 +2800,38 @@ export function registerIpc(): void {
     notifyStorageChanged();
     return r;
   });
+
+  // ─── Restore to before migration (VERM-253) ────────────────────────────────
+  // Checked and recorded here; the next start carries it out before any store
+  // opens (main.ts, services/migrationRestore.ts).
+
+  async function restoreDeps(): Promise<MigrationRestoreDeps | null> {
+    await moveStartupChecked;
+    await moveStartup?.catch(() => undefined);
+    if (!stateStore || stateStore.status().state !== 'ready' || !operationJournal) return null;
+    return { dataDir: app.getPath('userData'), store: stateStore, journal: operationJournal, timerRunning: quitProtected };
+  }
+  const RESTORE_NOT_READY = 'The state database is not ready, so the record of the move cannot be read. Nothing was changed.';
+
+  ipcMain.handle(IPC.previewMigrationRestore, async (): Promise<MigrationRestorePreviewResult> => {
+    const deps = await restoreDeps();
+    if (!deps) return { ok: false, refusals: [RESTORE_NOT_READY] };
+    return applicationWriteGate.exclusive(() => previewMigrationRestore(deps));
+  });
+
+  ipcMain.handle(IPC.requestMigrationRestore, async (_e, request: MigrationRestoreRequest): Promise<{ ok: true } | { ok: false; message: string }> => {
+    const deps = await restoreDeps();
+    if (!deps) return { ok: false, message: RESTORE_NOT_READY };
+    if (!request || typeof request.sourceId !== 'string') return { ok: false, message: 'The request names no migration source. Nothing was changed.' };
+    const r = await applicationWriteGate.exclusive(() => requestMigrationRestore(deps, request, new Date()));
+    // The ordinary quit: unsaved edits are still asked about. After the reply, so the window hears it.
+    if (r.ok) setTimeout(restartForMigrationRestore, 0);
+    return r;
+  });
+
+  ipcMain.handle(IPC.getMigrationRestoreState, () => migrationRestoreState(app.getPath('userData')));
+  ipcMain.handle(IPC.cancelMigrationRestore, () => cancelMigrationRestore(app.getPath('userData')));
+  ipcMain.handle(IPC.dismissMigrationRestoreResult, () => dismissMigrationRestoreResult(app.getPath('userData')));
 
   function notifyStorageChanged(): void {
     for (const win of BrowserWindow.getAllWindows()) {

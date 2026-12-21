@@ -8,6 +8,7 @@ import { createWindow, installApplicationMenu, registerQuitProtection, registerT
 import { openStateStore, registerIpc, runStateMaintenance } from './main/ipc';
 import { windowCloseQuits } from './main/windowClose';
 import { ensureSettingsBackup } from './main/services/config';
+import { RESTORE_KILL_POINTS, runMigrationRestore, type RestoreKillPoint } from './main/services/migrationRestore';
 import { encryptPlaintextSecrets } from './main/services/credentials';
 import { runSqliteSelfTestTo } from './main/services/sqliteSelfTest';
 import { focusWindow, startSingleInstance } from './main/singleInstance';
@@ -72,6 +73,20 @@ if (started) {
   );
 }
 
+/** Exit code when a restore is part-way and could not be completed or put back (VERM-253). */
+const RESTORE_BLOCKED_EXIT = 4;
+
+// e2e only (VERM-253): kills the process, with no clean shutdown, at one step
+// of a restore. Compiled out of every non-e2e package.
+function e2eRestoreKill(): ((point: RestoreKillPoint) => void) | undefined {
+  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E)) return undefined;
+  const at = process.env.VERMILIAN_E2E_RESTORE_KILL;
+  if (!at || !(RESTORE_KILL_POINTS as readonly string[]).includes(at)) return undefined;
+  return (point) => {
+    if (point === at) process.kill(process.pid, 'SIGKILL');
+  };
+}
+
 // Vermilian's normal initialization: only ever called by startSingleInstance,
 // once, in the process that owns the data directory, after ready.
 function initialize(): void {
@@ -86,6 +101,15 @@ function initialize(): void {
     applicationVersion: stamp.version,
     version: `${stamp.channel}, ${stamp.commit === 'unknown' ? 'commit unknown' : stamp.commit.slice(0, 12)}, built ${stamp.buildDate}`,
   });
+  // A confirmed Restore to before migration (VERM-253) replaces files, so it
+  // runs before anything below opens or caches one.
+  const restore = runMigrationRestore(app.getPath('userData'), { at: e2eRestoreKill() });
+  if (restore.state === 'blocked') {
+    console.error(restore.message);
+    if (!IS_E2E) dialog.showErrorBox('Vermilian cannot start', restore.message);
+    app.exit(RESTORE_BLOCKED_EXIT);
+    return;
+  }
   // The state database (VERM-175) opens before any IPC is served, so every
   // journal-dependent request and every Runway edit sees its real status.
   openStateStore();
