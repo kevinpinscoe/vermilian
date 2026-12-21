@@ -2,6 +2,7 @@
 // guards, the round trip into a second installation through the real state
 // store and Runway import, and the put-back when a later step fails.
 
+import { AsyncResource } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,10 +25,13 @@ import {
   entryProblem,
   openBackupArchive,
   prepareRestore,
+  replaceRunwayData,
+  RunwayReplacementError,
   type RestoreDeps,
   type RestoreFailure,
+  type RunwayReplaced,
 } from './backupRestore';
-import { importRunwaySnapshot, stageRunwaySnapshot, discardStagedSnapshot } from './runwayImport';
+import { type RunwayImportHooks } from './runwayImport';
 import { RUNWAY_DB_FILENAME, openRunwayDb } from './runwayDb';
 import { StateStore, timerSafeguardParticipant } from './stateStore';
 import { seedOperation, tempDataDir } from './stateTestFixtures';
@@ -100,22 +104,24 @@ function openDestination(): void {
   stagingRoot = join(dstDir, RESTORE_STAGING_DIRNAME);
 }
 
+/** Replaces B's Runway data as main/ipc.ts restorePorts does: only inside the restore's gate turn. */
+function replaceRunwayInTurn(snapshot: string, hooks?: RunwayImportHooks): Promise<RunwayReplaced> {
+  if (!gate.inside()) return Promise.reject(new Error('replaceRunway called outside the restore\'s gate turn'));
+  return replaceRunwayData(dstRunway, snapshot, { stagingDir: join(stagingRoot, 'runway'), backupDir: join(dstDir, 'runway-backups'), hooks });
+}
+
+/** The ports as main/ipc.ts restorePorts builds them, on B's real state store and Runway database. */
 function deps(extra: Partial<RestoreDeps> = {}): RestoreDeps {
+  // Inside the restore's gate turn, recovery enters only the store's queue.
+  const held = <T>(work: () => Promise<T>): Promise<T> => (gate.inside() ? dstState.withHeldGate(work) : work());
   return {
     dataDir: dstDir,
     state: {
-      preview: (p) => dstState.recovery.preview(p),
-      apply: (t, c) => dstState.recovery.apply(t, c),
-      cancel: () => dstState.recovery.cancel(),
+      preview: (p) => held(() => dstState.recovery.preview(p)),
+      apply: (t, c) => held(() => dstState.recovery.apply(t, c)),
+      cancel: () => held(() => dstState.recovery.cancel()),
     },
-    replaceRunway: async (snapshot) => {
-      const staged = stageRunwaySnapshot(snapshot, join(stagingRoot, 'runway'));
-      try {
-        return (await gate.exclusive(() => importRunwaySnapshot(dstRunway, staged, { backupDir: join(dstDir, 'runway-backups') }))).backupPath;
-      } finally {
-        discardStagedSnapshot(staged);
-      }
-    },
+    replaceRunway: (snapshot) => replaceRunwayInTurn(snapshot),
     exclusive: (work) => gate.exclusive(work),
     checkWritable: () => Promise.resolve(),
     ...extra,
@@ -385,7 +391,7 @@ describe('restoring into a second installation', () => {
   it('a Runway failure puts the state database back', async () => {
     const before = destinationImage();
     const { plan } = await prepared();
-    const out = await applyRestore(plan, deps({ replaceRunway: () => Promise.reject(new Error('the Runway database is busy')) }));
+    const out = await applyRestore(plan, deps({ replaceRunway: () => Promise.reject(new RunwayReplacementError('the Runway database is busy', 'no', null, null)) }));
     expect(out).toMatchObject({ ok: false, applied: ['the state database'], rolledBack: ['the state database'], notRolledBack: [], changed: false });
     expect(destinationImage()).toBe(before);
   });
@@ -406,11 +412,12 @@ describe('restoring into a second installation', () => {
     );
     if (out.ok) throw new Error('expected a failure');
     expect(out.rolledBack).toEqual(['the state database']);
-    expect(out.notRolledBack).toEqual([{ what: 'the Runway database', problem: 'the Runway backup is unreadable' }]);
+    expect(out.notRolledBack).toEqual([{ what: 'the Runway database', problem: expect.stringMatching(/^the Runway backup is unreadable; what it holds now could not be established\. The earlier data is kept at .*runway-backups/) }]);
     expect(out.changed).toBe(true);
     const d = describeRestoreFailure(out);
     expect(d.message).toBe('The restore did not complete, and not everything could be put back.');
     expect(d.detail).toMatch(/Not put back:\n• the Runway database: the Runway backup is unreadable/);
+    expect(d.detail).not.toMatch(/Nothing was changed/);
     expect(d.detail).toMatch(/Runway data: .*runway-backups/);
     expect(d.detail).toMatch(/will restart/);
   });
@@ -624,5 +631,214 @@ describe('unfinished operations', () => {
     const p = await prepareRestore(o.backup, deps({ checkWritable: () => lockedGate.run(() => undefined, 'all') }));
     expect(p).toMatchObject({ ok: false, problem: expect.stringMatching(/cannot go ahead: .*locked by unfinished operation op-mig .*Nothing was changed\.$/) });
     expect(destinationImage()).toBe(before);
+  });
+});
+
+// ─── VERM-272 round 3 (Kevin, 2026-12-20) ───────────────────────────────────
+
+describe('one exclusive restore operation (correction A)', () => {
+  it('holds one gate turn for the whole apply and its report: a write requested during it runs only afterwards', async () => {
+    const { plan } = await prepared();
+    const events: string[] = [];
+    const writes: Array<Promise<unknown>> = [];
+    // An ordinary write arrives from its own async context (an IPC handler), not from the restore's turn.
+    const requestWrite = AsyncResource.bind((label: string) => writes.push(gate.run(() => void events.push(`write after ${label}`), 'none')));
+    const out = await applyRestore(
+      plan,
+      deps({
+        checkWritable: () => {
+          // The lock check runs inside the turn, without taking the gate again.
+          events.push(`lock check, in turn: ${gate.inside()}`);
+        },
+        beforeStep: (step) => {
+          events.push(`${step}, in turn: ${gate.inside()}`);
+          if (step === 'state' || step === 'runway' || step === 'file:app-config.json') requestWrite(step);
+        },
+      }),
+      async (result) => {
+        events.push(`report: ${result.ok}`);
+      },
+    );
+    expect(out.ok).toBe(true);
+    await Promise.all(writes);
+    expect(events).toEqual([
+      'lock check, in turn: true',
+      'state, in turn: true',
+      'runway, in turn: true',
+      'file:app-config.json, in turn: true',
+      'file:active-workspace.json, in turn: true',
+      'file:workspace-config.json, in turn: true',
+      'file:field-identity.json, in turn: true',
+      'report: true',
+      'write after state',
+      'write after runway',
+      'write after file:app-config.json',
+    ]);
+  });
+
+  it('a write that lands before the turn starts is seen inside it, and refuses the restore with nothing changed', async () => {
+    const { plan } = await prepared();
+    let release!: () => void;
+    let started!: () => void;
+    const running = new Promise<void>((s) => (started = s));
+    const busy = gate.exclusive(
+      () =>
+        new Promise<void>((r) => {
+          release = r;
+          started();
+        }),
+    );
+    // Queued behind the busy turn, ahead of the restore.
+    const write = gate.run(() => writeFileSync(join(dstDir, 'app-config.json'), JSON.stringify({ youtrackUrl: 'https://written-meanwhile.example' })), 'none');
+    const restoring = applyRestore(plan, deps());
+    await running;
+    release();
+    await busy;
+    await write;
+    const after = destinationImage();
+    const out = await restoring;
+    if (out.ok) throw new Error('expected a refusal');
+    expect(out.reason).toMatch(/app-config\.json changed after the restore was confirmed/);
+    expect(out).toMatchObject({ applied: [], notRolledBack: [], changed: false });
+    expect(destinationImage()).toBe(after);
+  });
+
+  it('a timer or an unsaved edit found inside the turn refuses with nothing changed', async () => {
+    const before = destinationImage();
+    const { plan } = await prepared();
+    const out = await applyRestore(plan, deps({ activityProblem: () => (gate.inside() ? 'A timer is running. Stop it (and log its time) before restoring.' : null) }));
+    if (out.ok) throw new Error('expected a refusal');
+    expect(out).toMatchObject({ applied: [], notRolledBack: [], changed: false });
+    expect(describeRestoreFailure(out)).toMatchObject({ message: 'Nothing was restored.', detail: expect.stringMatching(/A timer is running.*Nothing was changed\./s) });
+    expect(destinationImage()).toBe(before);
+  });
+
+  it('a recovery runs inside a gate turn only through withHeldGate; it is never nested otherwise', async () => {
+    await expect(gate.exclusive(() => dstState.recovery.cancel())).rejects.toThrow(/cannot start from inside an application write/);
+    await expect(gate.exclusive(() => dstState.withHeldGate(() => dstState.recovery.cancel()))).resolves.toBeUndefined();
+    await expect(dstState.withHeldGate(() => dstState.recovery.cancel())).rejects.toThrow(/must hold the application write gate/);
+    await expect(gate.exclusive(() => dstState.run(() => dstState.withHeldGate(() => dstState.recovery.cancel())))).rejects.toThrow(/cannot start from inside a state database write/);
+  });
+});
+
+describe('a failure after a replacement already happened (correction B)', () => {
+  it('replaceRunwayData says whether the live Runway data was replaced, and where the pre-import backup is', async () => {
+    const snapshot = (await prepared()).plan.backup.paths['runway-metadata.sqlite'] as string;
+    const runwayRows = () => (dstRunway.prepare('SELECT issue_id FROM runway_entry ORDER BY issue_id').all() as Array<{ issue_id: string }>).map((r) => r.issue_id);
+    // Before the replacement transaction: unchanged.
+    const early = await gate.exclusive(() => replaceRunwayInTurn(snapshot, { afterBackup: () => { throw new Error('stopped before replacing'); } })).catch((e: unknown) => e);
+    expect(early).toBeInstanceOf(RunwayReplacementError);
+    expect(early).toMatchObject({ replaced: 'no', kept: expect.stringMatching(/runway-backups/) });
+    expect(runwayRows()).toEqual(['jira:DST-1']);
+    // After COMMIT, before the import returns: replaced, and the backup is found.
+    const late = await gate.exclusive(() => replaceRunwayInTurn(snapshot, { afterCommit: () => { throw new Error('stopped after commit'); } })).catch((e: unknown) => e);
+    expect(late).toMatchObject({ replaced: 'yes', message: 'stopped after commit', kept: expect.stringMatching(/runway-backups/) });
+    expect(runwayRows()).toEqual(['jira:SRC-1', 'jira:SRC-2', 'jira:SRC-3']);
+    expect(existsSync((late as RunwayReplacementError).kept as string)).toBe(true);
+  });
+
+  it('a Runway import that fails after it committed is put back from its pre-import backup, verified, with the state database', async () => {
+    const before = destinationImage();
+    const { plan } = await prepared();
+    let calls = 0;
+    const out = await applyRestore(
+      plan,
+      deps({ replaceRunway: (p) => replaceRunwayInTurn(p, ++calls === 1 ? { afterCommit: () => { throw new Error('the verification read failed'); } } : undefined) }),
+    );
+    if (out.ok) throw new Error('expected a failure');
+    expect(out.reason).toMatch(/Runway database: the verification read failed/);
+    expect(out.applied).toEqual(['the state database', 'the Runway database']);
+    expect(out.rolledBack).toEqual(['the state database', 'the Runway database']);
+    expect(out).toMatchObject({ notRolledBack: [], changed: false });
+    expect(out.kept).toEqual([expect.stringMatching(/^State database: /), expect.stringMatching(/^Runway data: .*runway-backups/)]);
+    expect(describeRestoreFailure(out).message).toBe('The restore did not complete. What it had changed was put back.');
+    expect(destinationImage()).toBe(before);
+  });
+
+  it('when that put-back fails too, it says the Runway data was not put back and where the copy is, never that nothing changed', async () => {
+    const { plan } = await prepared();
+    let calls = 0;
+    const out = await applyRestore(
+      plan,
+      deps({
+        replaceRunway: (p) =>
+          ++calls === 1
+            ? replaceRunwayInTurn(p, { afterCommit: () => { throw new Error('the verification read failed'); } })
+            : Promise.reject(new RunwayReplacementError('the Runway database is busy', 'no', null, null)),
+      }),
+    );
+    if (out.ok) throw new Error('expected a failure');
+    expect(out.rolledBack).toEqual(['the state database']);
+    expect(out.notRolledBack).toEqual([{ what: 'the Runway database', problem: expect.stringMatching(/busy; it still holds the backup's Runway data\. The earlier data is kept at .*runway-backups/) }]);
+    expect(out.changed).toBe(true);
+    const d = describeRestoreFailure(out);
+    expect(d.message).toBe('The restore did not complete, and not everything could be put back.');
+    expect(d.detail).not.toMatch(/Nothing was changed/);
+    expect(d.detail).toMatch(/Runway data: .*runway-backups/);
+  });
+
+  it('a Runway failure whose result cannot be established is put back, not reported as unchanged', async () => {
+    const { plan } = await prepared();
+    let calls = 0;
+    const real = deps().replaceRunway;
+    const out = await applyRestore(
+      plan,
+      deps({
+        // A plain error: whether the data was replaced is unknown, and no copy is named.
+        replaceRunway: (p) => (++calls === 1 ? Promise.reject(new Error('the import stopped')) : real(p)),
+      }),
+    );
+    if (out.ok) throw new Error('expected a failure');
+    expect(out.applied).toEqual(['the state database', 'the Runway database']);
+    expect(out.notRolledBack).toEqual([{ what: 'the Runway database', problem: 'no copy of the earlier Runway data was found to put back' }]);
+    expect(out.changed).toBe(true);
+  });
+
+  it('a settings file replaced before its step failed is put back and verified, with everything before it', async () => {
+    const before = destinationImage();
+    const { plan } = await prepared();
+    const out = await applyRestore(
+      plan,
+      deps({
+        afterReplace: (step) => {
+          if (step === 'file:app-config.json') throw new Error('the directory could not be flushed');
+        },
+      }),
+    );
+    if (out.ok) throw new Error('expected a failure');
+    expect(out.reason).toMatch(/settings files: the directory could not be flushed/);
+    expect(out.applied).toEqual(['the state database', 'the Runway database', 'app-config.json']);
+    expect(out.rolledBack).toEqual(out.applied);
+    expect(out).toMatchObject({ notRolledBack: [], changed: false });
+    expect(out.kept.at(-1)).toMatch(/^Settings: .*app-config\.json\.pre-restore-/);
+    expect(destinationImage()).toBe(before);
+  });
+
+  it('a settings file that cannot be put back is reported as not put back, with its kept copy', async () => {
+    const { plan } = await prepared();
+    const original = readFileSync(join(dstDir, 'app-config.json'));
+    const out = await applyRestore(
+      plan,
+      deps({
+        afterReplace: (step) => {
+          if (step !== 'file:app-config.json') return;
+          // Something now stands where the file was, so it cannot be written back.
+          rmSync(join(dstDir, 'app-config.json'));
+          mkdirSync(join(dstDir, 'app-config.json', 'blocker'), { recursive: true });
+          throw new Error('the replacement could not be confirmed');
+        },
+      }),
+    );
+    if (out.ok) throw new Error('expected a failure');
+    expect(out.rolledBack).toEqual(['the state database', 'the Runway database']);
+    expect(out.notRolledBack).toEqual([{ what: 'app-config.json', problem: expect.stringMatching(/could not be put back .*The earlier copy is kept at .*app-config\.json\.pre-restore-/) }]);
+    expect(out.changed).toBe(true);
+    const copy = out.kept.at(-1)?.replace(/^Settings: /, '') as string;
+    expect(readFileSync(copy)).toEqual(original);
+    const d = describeRestoreFailure(out);
+    expect(d.message).toBe('The restore did not complete, and not everything could be put back.');
+    expect(d.detail).toMatch(/Not put back:\n• app-config\.json: /);
+    expect(d.detail).not.toMatch(/Nothing was changed/);
+    expect(d.detail).toMatch(/will restart/);
   });
 });

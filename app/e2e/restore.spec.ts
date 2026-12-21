@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
+import { BACKUP_CREDENTIAL_WARNING } from '../src/shared/backupArchive';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 
 interface Shown {
@@ -149,8 +150,8 @@ test.describe('File ▸ Restore…', () => {
     expect(messages[0].detail).toMatch(/Backup made .* by Vermilian \d+\.\d+\.\d+ \(linux\); workspace storage: (legacy|per-workspace)\./);
     expect(messages[0].detail).toContain('Workspace configuration held in YouTrack');
     expect(messages[0].detail).toMatch(/workspace storage setting \(workspace-storage\.json, (legacy|per-workspace)\) is kept as it is/);
-    expect(messages[0].detail).toContain('Backups are not encrypted');
-    expect(messages[0].detail).toContain('credentials');
+    expect(messages[0].detail).toContain(BACKUP_CREDENTIAL_WARNING);
+    expect(messages[0].detail).not.toMatch(/Credentials are never in a backup|never in it/);
     expect(messages[1]).toMatchObject({ type: 'info', message: 'Restore complete. Vermilian will now restart.' });
 
     // The data now matches the backup.

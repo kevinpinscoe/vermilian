@@ -33,19 +33,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes `workspace-storage.json` (ADR-0015). No unfinished operation may hold a workspace lock,
   and the state database's own restore preview (VERM-175) must pass, so a held or uncertain
   worklog still refuses. The confirmation names the backup's time, app version and storage mode
-  and what will be replaced. Just before applying, everything it described is checked again (the
-  backup file, its extracted copy, this computer's settings files, the locks); any change
-  refuses with nothing changed. The restore then goes through the existing paths: the state
+  and what will be replaced. The confirmed restore then holds one exclusive turn of the
+  application write gate for its whole apply, any put-back and its result message, so no other
+  write lands between its steps. Inside that turn, before anything changes, everything it
+  described is checked again (no timer or unsaved edit, the backup file, its extracted copy,
+  this computer's settings files, the locks); any change refuses with nothing changed. The restore then goes through the existing paths: the state
   database restore (keeps a pre-recovery backup), the Runway snapshot import (keeps its
   pre-import backup), and atomic replacement of each settings file (checked unchanged, kept first
-  as `<file>.pre-restore-…`). If a later step fails, the earlier ones are put back, and the
-  message lists what was applied, what was put back, anything that could not be, and where the
-  kept copies are. Vermilian then restarts on the restored data. One Backup… or Restore… runs at
+  as `<file>.pre-restore-…`). If a step fails, including after its replacement already
+  happened, what was changed is put back from the kept copies and verified, and the message lists
+  what was applied, what was put back, anything that could not be put back or verified, and where
+  the kept copies are. Vermilian then restarts on the restored data. One Backup… or Restore… runs at
   a time; a second request is refused with a message. Refused while a timer runs or an edit is
-  unsaved. Cancel, an invalid archive or a refusal changes nothing. Credentials are never
-  restored and nothing is sent to a tracker. Backups are not encrypted: the Backup… message, the
-  Restore… confirmation, the README and the RUNBOOK say so, and that a backup can hold
-  credential-source commands and file paths (never the secrets themselves).
+  unsaved. Cancel, an invalid archive or a refusal changes nothing. Nothing is sent to a
+  tracker. The Backup… message, the Restore… confirmation, the manifest, the README and the
+  RUNBOOK all carry the same warning: the encrypted credential store and separate secret files
+  are excluded; configuration may contain sensitive information, including secrets embedded in
+  credential-source commands; backups are unencrypted; keep backups private and restore only
+  archives you trust.
 
 - **Move workspaces to this computer: apply, commit point and crash recovery** (VERM-252,
   ADR-0015 D8 step 5 and D13, I4b). After the preview, *Move selected workspaces…* asks for

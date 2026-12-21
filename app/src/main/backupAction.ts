@@ -7,7 +7,7 @@
 import { BrowserWindow, app, dialog } from 'electron';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { BACKUP_UNENCRYPTED_WARNING, backupArchiveFileName } from '../shared/backupArchive';
+import { BACKUP_CREDENTIAL_WARNING, backupArchiveFileName } from '../shared/backupArchive';
 import { backupSources } from './ipc';
 import { beginLocalDataOperation } from './localDataOperation';
 import { workspaceStorageMode } from './services/activeWorkspace';
@@ -76,7 +76,7 @@ export async function runBackupAction(): Promise<void> {
     if (result.ok) {
       const lines = [`Saved to ${result.path}`];
       lines.push(...result.manifest.notes);
-      lines.push(BACKUP_UNENCRYPTED_WARNING);
+      lines.push(BACKUP_CREDENTIAL_WARNING);
       await report('info', 'Backup complete.', lines.join('\n\n'));
     } else {
       await report('error', 'The backup was not saved.', result.message);

@@ -157,6 +157,8 @@ export class StateStore {
   private recovering = false;
   // Marks work running in the queue, to refuse a recovery that would nest in it.
   private readonly queueSlot = new AsyncLocalStorage<{ active: boolean }>();
+  // The gate a whole-data restore holds while it runs recovery steps (withHeldGate).
+  private readonly heldGate = new AsyncLocalStorage<RecoveryWriteGate>();
   private readonly now: () => Date;
   private readonly paths: ReturnType<typeof statePaths>;
   readonly recovery: StateRecovery;
@@ -188,11 +190,14 @@ export class StateStore {
         // maintenance step and recovery request, and is never nested.
         // Gate first (VERM-247): no application write overlaps the
         // replacement, reopening or verification. A request from inside the
-        // queue or a gate turn would wait on itself, so it is refused.
+        // queue or a gate turn would wait on itself, so it is refused —
+        // except from a caller that took the gate for a whole-data restore
+        // and said so through withHeldGate (VERM-272): that caller already
+        // holds the gate, so the recovery enters only the store's queue.
         exclusive: (work) => {
           if (this.inQueue()) return Promise.reject(new RecoveryNestingError('a state database write'));
           const gate = this.opts.writeGate;
-          if (gate?.inside()) return Promise.reject(new RecoveryNestingError('an application write'));
+          if (gate?.inside() && this.heldGate.getStore() !== gate) return Promise.reject(new RecoveryNestingError('an application write'));
           const queued = () =>
             this.run(async () => {
               this.recovering = true;
@@ -202,7 +207,8 @@ export class StateStore {
                 this.recovering = false;
               }
             });
-          return gate ? gate.exclusive(queued) : queued();
+          // Holding the gate already (withHeldGate): never acquired a second time.
+          return gate && !gate.inside() ? gate.exclusive(queued) : queued();
         },
         preRecoveryBackup: async () => (await this.publishBackup('pre-recovery')).path,
         preserveLive: () => this.preserveLive(),
@@ -253,6 +259,23 @@ export class StateStore {
       case 'unavailable':
         return { state: 'unavailable', cause: o.cause, detail: o.detail, installationId: o.installationId };
     }
+  }
+
+  /**
+   * Runs `work`, whose caller already holds the application write gate in
+   * its active turn for a whole-data restore (Restore…, VERM-272: one turn
+   * for the complete apply and any put-back). Recovery requests made by
+   * `work` (preview, apply, cancel) then enter the store's queue directly
+   * instead of taking the gate again, so the order stays gate first, then
+   * the store's queue, and nothing is acquired twice. Refused, running
+   * nothing, unless the caller is inside the gate's active turn and outside
+   * the store's queue.
+   */
+  withHeldGate<T>(work: () => Promise<T>): Promise<T> {
+    const gate = this.opts.writeGate;
+    if (!gate?.inside()) return Promise.reject(new Error('A restore must hold the application write gate to run recovery steps. Nothing was changed.'));
+    if (this.inQueue()) return Promise.reject(new RecoveryNestingError('a state database write'));
+    return this.heldGate.run(gate, work);
   }
 
   private inQueue(): boolean {

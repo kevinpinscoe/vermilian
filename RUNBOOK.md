@@ -399,14 +399,18 @@ change `.github/release-signers` on main in its own reviewed pull request before
 A simple, manual backup of this computer's Vermilian data to one ZIP file. Not a
 disaster-recovery system: no schedule, rotation or incremental copies.
 
-**Backups are not encrypted.** A backup can contain sensitive configuration: the commands and file
-paths set up to fetch credentials, tracker addresses, and workspace and Runway data. The secrets
-themselves (tokens and keys) are never in it. Keep backup files somewhere private, as you would
-other personal files. The Backup… success message and the Restore… confirmation say the same.
+**Credentials and backups.** The encrypted credential store and separate secret files are
+excluded. Configuration may contain sensitive information, including secrets embedded in
+credential-source commands. Backups are unencrypted. Keep backups private and restore only
+archives you trust. The Backup… success message, the Restore… confirmation and the manifest's
+first exclusion say the same.
 
 **One at a time.** Backup… and Restore… each hold one shared slot for their whole run, dialogs
 included. A second Restore…, or a Backup… while a restore waits for its confirmation, is refused
-with a message ("… is in progress. Wait for it to finish, then try again.").
+with a message ("… is in progress. Wait for it to finish, then try again."). Once confirmed, the
+restore's whole apply, any put-back and its result message run in **one exclusive turn of the
+application write gate**, so no other write lands between the state database, the Runway
+database and the settings files (VERM-272).
 
 ### Backup (VERM-271)
 
@@ -420,9 +424,10 @@ Documents. Vermilian then writes, in one turn of the application write gate:
 | `runway-metadata.sqlite` | The Runway database as a Runway snapshot (the format the snapshot import restores) |
 | `app-config.json`, `workspace-storage.json`, `active-workspace.json`, `workspace-config.json`, `field-identity.json` | Settings, storage mode, active workspace, workspace layout cache, Affected host field pin, when present |
 
-Never included: credential secrets (the `credentials/` store, tokens, keys; settings keep only the
-reference names and the commands and paths that resolve them), timer recovery files, automatic
-database backups, recovery copies, caches and locks. Before workspaces move to this computer, the
+Never included: the encrypted credential store (`credentials/`) and separate secret files, timer
+recovery files, automatic database backups, recovery copies, caches and locks. The settings files
+are copied as they are, with the credential reference names and the commands and paths that
+resolve them, so **a secret embedded in a credential-source command is in the backup**. Before workspaces move to this computer, the
 manifest and the success message say that workspace configuration held in YouTrack is not in the
 backup.
 
@@ -467,9 +472,11 @@ unsaved. Anything a quit would save automatically is saved first. Then, before a
 4. **Kevin confirms.** The confirmation names the backup's time, app version, platform and storage
    mode, and which databases and settings files will be replaced, added or removed, and says the
    storage setting is kept. It also names the backup's workspaces, any quarantine of another
-   installation's unfinished operations, any credential problems, and that backups are not
-   encrypted.
-5. **Everything is checked again.** Just before applying: the backup file must have the same
+   installation's unfinished operations, any credential problems, and the credential warning
+   above.
+5. **Everything is checked again, inside the gate turn.** The restore takes one exclusive turn
+   of the application write gate and, before changing anything: no timer may be running and no
+   edit unsaved, the backup file must have the same
    SHA-256 as when it was checked, its extracted copy must still match the manifest, each of this
    computer's settings files (the storage setting included) must be as it was when the
    confirmation was prepared, and no workspace lock may have been taken since. Any difference
@@ -486,21 +493,27 @@ The restore then runs through the existing paths:
    lacks is removed after it is kept. A file that changed while the restore ran is not
    overwritten: the restore stops and puts back what it had done.
 
-If a step fails, the earlier steps are put back from what they kept. The message then says
-exactly what happened, and never more:
+If a step fails, what the steps had changed is put back from what they kept, and each put-back is
+verified (the Runway data must match its pre-restore fingerprint; each settings file is read back).
+A failure *after* a replacement already happened counts as a change: a Runway import that fails
+after it committed, or whose result cannot be read, is put back from its pre-import backup, and a
+settings file that is not provably as it was is put back from the bytes kept before. The message
+then says exactly what happened, and never more:
 
 - *The restore did not complete. What it had changed was put back.* lists what was restored and
   then put back.
 - *The restore did not complete, and not everything could be put back.* lists what was put back,
-  then each item **not** put back with the reason, and Vermilian restarts so that it reads what is
-  now on disk. A state database replacement that failed part-way is reported this way too, since
+  then each item **not** put back (or not verified as put back) with the reason and where its
+  kept copy is, and Vermilian restarts so that it reads what is now on disk. A state database replacement that failed part-way is reported this way too, since
   it may already have happened.
 - Both list the copies of the data that was there before (state database backup, Runway backup,
   each `.pre-restore-…` file), so it can be put back by hand with the steps below.
 
 Vermilian then restarts on the restored data.
 
-Credentials are never restored: the tokens set on this computer stay as they are. Nothing is sent
+A restore never changes the encrypted credential store or separate secret files on this
+computer. Settings files from the backup, including any credential-source commands in them, do
+replace this computer's, so restore only archives you trust. Nothing is sent
 to a tracker and no worklog is submitted. Before workspaces move to this computer, workspace
 configuration is read from YouTrack again after the restart.
 

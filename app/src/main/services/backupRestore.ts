@@ -25,24 +25,29 @@
 //      preview (VERM-175), whose blockers (held or uncertain worklogs, newer
 //      data, a minimum build it would lower) refuse the restore. It records
 //      what this computer's files are, so the apply can tell they changed.
-//   3. applyRestore, after the user confirms: first everything the
-//      confirmation described is checked again (the backup file, the extracted
-//      copy, this computer's files, the workspace locks); any change refuses
-//      with nothing changed. Then the state database through the VERM-175
-//      restore path (it keeps a pre-recovery backup and checks its own preview
-//      is still current), the Runway database through the snapshot import (it
-//      keeps its pre-import backup), then the allowlisted files, each checked
-//      unchanged, kept first as `<file>.pre-restore-…` and replaced
-//      atomically. workspace-storage.json, the storage marker, is never
-//      written. If a later step fails, the earlier ones are put back from what
-//      they kept, and the result states exactly what was applied, what was put
-//      back, what could not be, and where the kept copies are.
+//   3. applyRestore, after the user confirms, in ONE exclusive turn of the
+//      application write gate (VERM-272 round 3): no ordinary write runs
+//      between the steps, the put-back or the report. Inside the turn,
+//      everything the confirmation described is checked again (a timer or an
+//      unsaved edit, the backup file, the extracted copy, this computer's
+//      files, the workspace locks); any change refuses with nothing changed.
+//      Then the state database through the VERM-175 restore path (it keeps a
+//      pre-recovery backup and checks its own preview is still current; it
+//      enters only the state store's queue, StateStore.withHeldGate), the
+//      Runway database through the snapshot import (it keeps its pre-import
+//      backup), then the allowlisted files, each checked unchanged, kept first
+//      as `<file>.pre-restore-…` and replaced atomically. workspace-storage.json,
+//      the storage marker, is never written. If a step fails, including after
+//      its replacement already happened, what was changed is put back from
+//      what was kept and verified, and the result states exactly what was
+//      applied, what was put back, what could not be (or could not be
+//      verified), and where the kept copies are.
 //
 // The restore never submits a worklog or writes to a tracker. No Electron
 // import, so it runs under vitest; main/restoreAction.ts owns the dialogs.
 
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -58,6 +63,16 @@ import { DATA_BUILD, parseLocalStorageState, type WorkspaceStorageMode } from '.
 import { keepCopy, removeFile, writeFileAtomic } from './atomicFile';
 import { ZipFormatError, inflateZipEntry, readZipDirectory, zipNameKey, type ZipEntry } from './backupZip';
 import { RUNWAY_APPLICATION_ID, RUNWAY_SCHEMA_VERSION } from './runwayDb';
+import {
+  RunwayImportError,
+  discardStagedSnapshot,
+  importRunwaySnapshot,
+  runwayFingerprint,
+  stageRunwaySnapshot,
+  type ImportRunwaySnapshotOptions,
+  type RunwayImportHooks,
+  type StagedRunwaySnapshot,
+} from './runwayImport';
 import { SCHEMA4_BASELINE_MINIMUM_BUILD, STATE_APPLICATION_ID, STATE_SCHEMA_VERSION } from './stateDb';
 import { StateRecoveryError, type RestoreConfirmation, type RestorePreview, type RestoreResult } from './stateRecovery';
 
@@ -270,25 +285,72 @@ export interface StateRestorePort {
   cancel(): Promise<void>;
 }
 
+/** A Runway replacement that completed and verified. */
+export interface RunwayReplaced {
+  /** The automatic pre-import backup of the Runway data that was replaced. */
+  kept: string;
+  /** Fingerprint of the live Runway data before, and after, the replacement. */
+  before: string;
+  after: string;
+}
+
+/**
+ * A Runway replacement that did not complete. `replaced` is what the live
+ * data was found to be afterwards: 'no' (still as before), 'yes' (already the
+ * new data) or 'unknown' (neither could be established).
+ */
+export class RunwayReplacementError extends Error {
+  constructor(
+    message: string,
+    readonly replaced: 'no' | 'yes' | 'unknown',
+    /** The pre-import backup, when one was written. */
+    readonly kept: string | null,
+    /** Fingerprint of the live Runway data before the replacement, when it could be read. */
+    readonly before: string | null,
+  ) {
+    super(message);
+    this.name = 'RunwayReplacementError';
+  }
+}
+
 export interface RestoreDeps {
   dataDir: string;
+  /**
+   * The state store's restore path. Called inside the restore's gate turn
+   * during the apply, where it must not take the gate again (StateStore
+   * withHeldGate); outside it while preparing.
+   */
   state: StateRestorePort;
   /**
    * Replaces the live Runway data with the snapshot at `path` through the
-   * snapshot import, in the application write gate; resolves with the
-   * automatic pre-import backup's path.
+   * snapshot import (replaceRunwayData). Called only inside the restore's
+   * gate turn, so it takes no gate itself. Rejects with a
+   * RunwayReplacementError saying what the live data is afterwards.
    */
-  replaceRunway(path: string): Promise<string>;
-  /** Runs `work` in one exclusive turn of the application write gate. */
+  replaceRunway(path: string): Promise<RunwayReplaced>;
+  /**
+   * Runs `work` in one exclusive turn of the application write gate: the
+   * whole apply, any put-back and the report, so no ordinary write runs
+   * between the steps.
+   */
   exclusive<T>(work: () => Promise<T>): Promise<T>;
   /**
-   * Rejects, with a message to show, unless every workspace can be shown to
-   * be unlocked: no unfinished coordinated operation or migration holds a
-   * lock, and the lock state can be read (the gate's own check, fail closed).
+   * Rejects (or throws), with a message to show, unless every workspace can
+   * be shown to be unlocked: no unfinished coordinated operation or
+   * migration holds a lock, and the lock state can be read (the gate's own
+   * check, fail closed). Inside the restore's turn it checks without taking
+   * the gate again.
    */
-  checkWritable(): Promise<void>;
+  checkWritable(): void | Promise<void>;
+  /**
+   * Why the restore may not go ahead now (a timer running, an edit not
+   * saved), or null. Asked again inside the restore's gate turn.
+   */
+  activityProblem?(): string | null;
   /** Test seam: called before each step of the apply, by name. */
   beforeStep?(step: 'state' | 'runway' | `file:${BackupPlainFileName}`): void | Promise<void>;
+  /** Test seam: called after a settings file is replaced, before its step returns. */
+  afterReplace?(step: `file:${BackupPlainFileName}`): void | Promise<void>;
 }
 
 export type FileChange = { name: BackupPlainFileName; action: 'replace' | 'create' | 'remove' | 'unchanged' };
@@ -315,6 +377,15 @@ function readLive(dataDir: string, name: string): Buffer | null {
 }
 
 const fingerprint = (b: Buffer | null): string | null => (b === null ? null : sha256(b));
+
+/** A file's fingerprint now (null: absent), or undefined when it cannot be read. */
+function fingerprintNow(dataDir: string, name: string): string | null | undefined {
+  try {
+    return fingerprint(readLive(dataDir, name));
+  } catch {
+    return undefined;
+  }
+}
 
 const MODE_NAMES: Record<WorkspaceStorageMode, string> = {
   legacy: 'legacy (YouTrack configuration article)',
@@ -414,15 +485,83 @@ export async function staleProblem(plan: RestorePlan, deps: RestoreDeps): Promis
     }
   }
   for (const name of BACKUP_FILES) {
-    let now: string | null;
-    try {
-      now = fingerprint(readLive(deps.dataDir, name));
-    } catch {
-      return `This computer's ${name} cannot be read`;
-    }
+    const now = fingerprintNow(deps.dataDir, name);
+    if (now === undefined) return `This computer's ${name} cannot be read`;
     if (now !== plan.live[name]) return `This computer's ${name} changed after the restore was confirmed`;
   }
   return writableProblem(deps);
+}
+
+/**
+ * Replaces the live Runway data with the snapshot at `snapshotPath` through
+ * the existing snapshot import (stage, automatic pre-import backup,
+ * transactional replacement, verification). The caller holds the
+ * application write gate. On failure it establishes what the live data is
+ * now, from its fingerprint: unchanged, already the snapshot's, or neither,
+ * and which pre-import backup was written; a failure after the replacement
+ * committed is never reported as unchanged. Removing the staged copy
+ * afterwards is cleanup and never fails a replacement that completed.
+ */
+export async function replaceRunwayData(
+  live: DatabaseSync,
+  snapshotPath: string,
+  opts: { stagingDir: string; backupDir: string; pruneBackups?: ImportRunwaySnapshotOptions['pruneBackups']; hooks?: RunwayImportHooks },
+): Promise<RunwayReplaced> {
+  let before: string | null;
+  try {
+    before = runwayFingerprint(live);
+  } catch {
+    before = null;
+  }
+  const backupsBefore = backupNames(opts.backupDir);
+  let staged: StagedRunwaySnapshot;
+  try {
+    staged = stageRunwaySnapshot(snapshotPath, opts.stagingDir);
+  } catch (err) {
+    throw new RunwayReplacementError(`the snapshot could not be prepared (${(err as Error).message})`, 'no', null, before);
+  }
+  try {
+    const result = await importRunwaySnapshot(live, staged, { backupDir: opts.backupDir, pruneBackups: opts.pruneBackups, hooks: opts.hooks });
+    let after: string;
+    try {
+      after = runwayFingerprint(live);
+    } catch (err) {
+      throw new RunwayReplacementError(`the Runway data could not be read back after the replacement (${(err as Error).message})`, 'unknown', result.backupPath, before);
+    }
+    return { kept: result.backupPath, before: before ?? after, after };
+  } catch (err) {
+    if (err instanceof RunwayReplacementError) throw err;
+    // What the live data is now decides what the failure means.
+    let now: string | null;
+    try {
+      now = runwayFingerprint(live);
+    } catch {
+      now = null;
+    }
+    const replaced = now !== null && before !== null && now === before ? 'no' : now !== null && now === staged.fingerprint ? 'yes' : 'unknown';
+    const kept = err instanceof RunwayImportError && err.backupPath ? err.backupPath : newBackup(opts.backupDir, backupsBefore);
+    throw new RunwayReplacementError((err as Error).message, replaced, kept, before);
+  } finally {
+    try {
+      discardStagedSnapshot(staged);
+    } catch {
+      // The staging directory is removed when the restore ends.
+    }
+  }
+}
+
+function backupNames(dir: string): Set<string> {
+  try {
+    return new Set(readdirSync(dir));
+  } catch {
+    return new Set();
+  }
+}
+
+/** The one file that appeared in `dir` since `before` was listed (the pre-import backup), or null. */
+function newBackup(dir: string, before: Set<string>): string | null {
+  const added = [...backupNames(dir)].filter((n) => !before.has(n) && /\.sqlite$/.test(n));
+  return added.length === 1 ? join(dir, added[0]) : null;
 }
 
 export interface RestoreOutcome {
@@ -440,11 +579,11 @@ export interface RestoreFailure {
   ok: false;
   /** Why it stopped. */
   reason: string;
-  /** What the restore had changed before it stopped, in order. */
+  /** What the restore had changed (or may have changed) before it stopped, in order. */
   applied: string[];
-  /** Of those, what was put back as it was. */
+  /** Of those, what was put back as it was, and verified. */
   rolledBack: string[];
-  /** What could not be put back (or may have changed), and why. */
+  /** What could not be put back, or not verified as put back (or may have changed), and why. */
   notRolledBack: Array<{ what: string; problem: string }>;
   /** Copies of the data that was there before, kept by the steps that ran. */
   kept: string[];
@@ -484,13 +623,72 @@ async function rollBackState(kept: RestoreResult['destinationKept'], state: Stat
   await state.apply(p.token, { sha256: p.backup.sha256, workspaceIds: p.workspaces.map((w) => w.id), acknowledgeCredentialProblems: true, acknowledgeQuarantine: true });
 }
 
+/** Puts the earlier Runway data back from its pre-import backup, through the same import, and verifies it. */
+async function rollBackRunway(kept: string | null, before: string | null, deps: RestoreDeps): Promise<void> {
+  if (!kept) throw new Error('no copy of the earlier Runway data was found to put back');
+  let r: RunwayReplaced;
+  try {
+    r = await deps.replaceRunway(kept);
+  } catch (err) {
+    const state = err instanceof RunwayReplacementError && err.replaced === 'no' ? 'it still holds the backup\'s Runway data' : 'what it holds now could not be established';
+    throw new Error(`${(err as Error).message}; ${state}. The earlier data is kept at ${kept}`, { cause: err });
+  }
+  if (before !== null && r.after !== before) throw new Error(`it was put back from ${kept}, but it does not match the Runway data from before the restore`);
+}
+
+/** Puts a settings file back as it was (or removes it, if there was none), then reads it back to verify. */
+async function rollBackFile(dataDir: string, name: string, before: Buffer | null, copy: string | null): Promise<void> {
+  const file = join(dataDir, name);
+  const where = copy ? ` The earlier copy is kept at ${copy}` : '';
+  try {
+    if (before === null) await removeFile(file);
+    else await writeFileAtomic(file, before);
+  } catch (err) {
+    throw new Error(`it could not be put back (${(err as Error).message}).${where}`, { cause: err });
+  }
+  const now = fingerprintNow(dataDir, name);
+  if (now === undefined || now !== fingerprint(before)) throw new Error(`it could not be verified as put back.${where}`);
+}
+
 /**
- * Applies a confirmed plan. Resolves with what was kept, or with exactly what
- * happened; never throws. Anything the confirmation described that changed
- * since refuses before a step runs. A failure at any step puts back what the
- * earlier steps changed, from the copies they kept.
+ * Applies a confirmed plan in one exclusive turn of the application write
+ * gate: the re-checks, every step, any put-back and `settle` (the report)
+ * run with no ordinary write in between. Resolves with what was kept, or
+ * with exactly what happened; never throws. Anything the confirmation
+ * described that changed since refuses before a step runs. A failure at any
+ * step, including one after a replacement had already happened, puts back
+ * what the steps changed from the copies they kept, and verifies it.
  */
-export async function applyRestore(plan: RestorePlan, deps: RestoreDeps): Promise<RestoreOutcome | RestoreFailure> {
+export async function applyRestore(
+  plan: RestorePlan,
+  deps: RestoreDeps,
+  settle?: (result: RestoreOutcome | RestoreFailure) => Promise<void>,
+): Promise<RestoreOutcome | RestoreFailure> {
+  let started = false;
+  try {
+    return await deps.exclusive(async () => {
+      started = true;
+      const result = await applyInTurn(plan, deps);
+      if (settle) await settle(result).catch(() => undefined);
+      return result;
+    });
+  } catch (err) {
+    // applyInTurn never throws; only the gate itself can fail here.
+    const problem = (err as Error).message;
+    if (!started) return { ok: false, reason: `The restore could not start: ${problem}`, applied: [], rolledBack: [], notRolledBack: [], kept: [], changed: false };
+    return {
+      ok: false,
+      reason: `The restore stopped unexpectedly: ${problem}`,
+      applied: [],
+      rolledBack: [],
+      notRolledBack: [{ what: 'this computer\'s Vermilian data', problem: 'what the restore changed could not be established' }],
+      kept: [],
+      changed: true,
+    };
+  }
+}
+
+async function applyInTurn(plan: RestorePlan, deps: RestoreDeps): Promise<RestoreOutcome | RestoreFailure> {
   const applied: string[] = [];
   const kept: string[] = [];
   const undo: Array<{ what: string; run: () => Promise<void> }> = [];
@@ -512,11 +710,12 @@ export async function applyRestore(plan: RestorePlan, deps: RestoreDeps): Promis
     return failure(`The restore failed while restoring ${step}: ${(err as Error).message}`, { rolledBack: rolledBack.reverse(), notRolledBack: notRolledBack.reverse() });
   };
 
-  // 0. Nothing the confirmation described may have changed since.
-  const stale = await staleProblem(plan, deps);
-  if (stale) {
+  // 0. Inside the turn: nothing the confirmation described may have changed since.
+  const busy = deps.activityProblem?.() ?? null;
+  const stale = busy ? null : await staleProblem(plan, deps);
+  if (busy || stale) {
     await deps.state.cancel().catch(() => undefined);
-    return failure(`${stale}. Choose Restore… again to check the backup afresh`);
+    return failure(busy ? busy.replace(/\.?\s*$/, '') : `${stale}. Choose Restore… again to check the backup afresh`);
   }
 
   // 1. The state database, through the VERM-175 restore path.
@@ -551,40 +750,55 @@ export async function applyRestore(plan: RestorePlan, deps: RestoreDeps): Promis
   if (plan.runway === 'replace') {
     try {
       await deps.beforeStep?.('runway');
-      runwayKept = await deps.replaceRunway(plan.backup.paths['runway-metadata.sqlite'] as string);
+      const r = await deps.replaceRunway(plan.backup.paths['runway-metadata.sqlite'] as string);
+      runwayKept = r.kept;
+      kept.push(`Runway data: ${r.kept}`);
+      applied.push('the Runway database');
+      undo.push({ what: 'the Runway database', run: () => rollBackRunway(r.kept, r.before, deps) });
     } catch (err) {
+      const e = err instanceof RunwayReplacementError ? err : null;
+      if (e?.kept) kept.push(`Runway data: ${e.kept}`);
+      // A failure after the replacement committed, or one whose result is unknown, is put back too.
+      if (e?.replaced !== 'no') {
+        applied.push('the Runway database');
+        undo.push({ what: 'the Runway database', run: () => rollBackRunway(e?.kept ?? null, e?.before ?? null, deps) });
+      }
       return fail('the Runway database', err);
     }
-    const before = runwayKept;
-    applied.push('the Runway database');
-    kept.push(`Runway data: ${before}`);
-    undo.push({ what: 'the Runway database', run: async () => void (await deps.replaceRunway(before)) });
   }
 
-  // 3. The settings files: each checked unchanged, kept, then replaced atomically, in one gate turn.
+  // 3. The settings files: each checked unchanged, kept, then replaced atomically.
   const filesKept: string[] = [];
   try {
-    await deps.exclusive(async () => {
-      for (const change of plan.files) {
-        if (change.action === 'unchanged') continue;
-        await deps.beforeStep?.(`file:${change.name}`);
-        const file = join(deps.dataDir, change.name);
-        const before = readLive(deps.dataDir, change.name);
-        if (fingerprint(before) !== plan.live[change.name]) throw new Error(`${change.name} on this computer changed while the restore ran`);
-        if (before !== null) {
-          const copy = await keepCopy(file, PRE_RESTORE_LABEL);
-          filesKept.push(copy);
-          kept.push(`Settings: ${copy}`);
-        }
+    for (const change of plan.files) {
+      if (change.action === 'unchanged') continue;
+      await deps.beforeStep?.(`file:${change.name}`);
+      const file = join(deps.dataDir, change.name);
+      const before = readLive(deps.dataDir, change.name);
+      if (fingerprint(before) !== plan.live[change.name]) throw new Error(`${change.name} on this computer changed while the restore ran`);
+      let copy: string | null = null;
+      if (before !== null) {
+        copy = await keepCopy(file, PRE_RESTORE_LABEL);
+        filesKept.push(copy);
+        kept.push(`Settings: ${copy}`);
+      }
+      const putBack = { what: change.name, run: () => rollBackFile(deps.dataDir, change.name, before, copy) };
+      try {
         if (change.action === 'remove') await removeFile(file);
         else await writeFileAtomic(file, readFileSync(plan.backup.paths[change.name] as string), { mode: 0o600 });
-        applied.push(change.name);
-        undo.push({
-          what: change.name,
-          run: () => deps.exclusive(() => (before === null ? removeFile(file) : writeFileAtomic(file, before))),
-        });
+        await deps.afterReplace?.(`file:${change.name}`);
+      } catch (err) {
+        // The replacement may have happened before the failure: unless the
+        // file is provably as it was, it counts as changed and is put back.
+        if (fingerprintNow(deps.dataDir, change.name) !== fingerprint(before)) {
+          applied.push(change.name);
+          undo.push(putBack);
+        }
+        throw err;
       }
-    });
+      applied.push(change.name);
+      undo.push(putBack);
+    }
   } catch (err) {
     return fail('the settings files', err);
   }
