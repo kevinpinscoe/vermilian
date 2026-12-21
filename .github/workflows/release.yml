@@ -155,7 +155,7 @@ jobs:
 
       # No dependency cache: a release is built from the lockfile alone, never
       # from a store another run wrote (VERM-195).
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.15.0
           package-manager-cache: false
@@ -187,7 +187,7 @@ jobs:
             --version "$version" --commit "$SHA" --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" \
             --ref "$REF" --event "$EVENT" --workflow "$WORKFLOW" --pnpm "$(pnpm --version)"
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.key }}
           path: ${{ runner.temp }}/release
