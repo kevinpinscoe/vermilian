@@ -45,8 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `<file>.pre-restore-…`). If a step fails, including after its replacement already
   happened, what was changed is put back from the kept copies and verified, and the message lists
   what was applied, what was put back, anything that could not be put back or verified, and where
-  the kept copies are. Vermilian then restarts on the restored data. One Backup… or Restore… runs at
-  a time; a second request is refused with a message. Refused while a timer runs or an edit is
+  the kept copies are. Vermilian then restarts on the restored data; an AppImage is started again by
+  its own file, with the same command line. One Backup… or Restore… runs at a time; a second request is refused with a message. Refused while a timer runs or an edit is
   unsaved. Cancel, an invalid archive or a refusal changes nothing. Nothing is sent to a
   tracker. The Backup… message, the Restore… confirmation, the manifest, the README and the
   RUNBOOK all carry the same warning: the encrypted credential store and separate secret files

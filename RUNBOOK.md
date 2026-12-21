@@ -511,9 +511,18 @@ then says exactly what happened, and never more:
 - Both list the copies of the data that was there before (state database backup, Runway backup,
   each `.pre-restore-…` file), so it can be put back by hand with the steps below.
 
-Vermilian then restarts on the restored data. Until it exits, every other write stays held: a
-change made or saved in the background after the restore was confirmed is **dropped**, so it cannot
-overwrite the restored data. The same applies when a failed restore ends in a restart. After a
+Vermilian then restarts on the restored data, with the same command line. An AppImage is started
+again by its own file (`$APPIMAGE`), so do not move or rename that file during a restore. If
+Vermilian does not reopen, open it by hand: the data is already restored. That one start is
+unpacked rather than mounted (`--appimage-extract-and-run`), because a process Electron relaunches
+may not use the setuid `fusermount`. Until Vermilian is next closed and opened normally, it
+therefore runs from `appimage_extracted_…` in the temporary directory (safe to delete once
+Vermilian is closed), and a credential-source command that relies on a setuid or setgid program
+(`sudo`, or a setgid `op`) may fail; close and reopen Vermilian if so.
+
+Until the old process exits, every other write stays held: a change made or saved in the
+background after the restore was confirmed is **dropped**, so it cannot overwrite the restored
+data. The same applies when a failed restore ends in a restart. After a
 failed restore that needs no restart, the held writes go ahead. The quit waits for none of them,
 and a hard exit follows after 10 seconds if it does not finish.
 

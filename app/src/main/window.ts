@@ -9,6 +9,7 @@ import * as articleConfig from './services/articleConfig';
 import { readConfig } from './services/config';
 import { workspaceStorageMode } from './services/activeWorkspace';
 import { timerStore } from './services/timerCheckpoint';
+import { relaunchOptions } from './relaunch';
 import { createSignalTerminator, quitWithDeadline } from './signalTerminate';
 import { applicationMenuTemplate } from './applicationMenu';
 import { runBackupAction } from './backupAction';
@@ -33,11 +34,13 @@ export function installApplicationMenu(): void {
  * or an edit was unsaved, so the quit asks nothing; it still closes the
  * databases on the way out. Every other write is still held (applyRestore), so
  * nothing changes the restored data first; the quit waits on none of them, and
- * has a deadline. The isolated e2e build only quits: it never
- * starts a process the test harness does not own.
+ * has a deadline. An AppImage is started again by its own file
+ * (relaunchOptions). The isolated e2e build only quits, so it never starts a
+ * process the test harness does not own, unless a test asks for the relaunch
+ * and owns what it starts.
  */
 function restartAfterRestore(): void {
-  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E)) app.relaunch();
+  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E) || process.env.VERMILIAN_E2E_RELAUNCH === '1') app.relaunch(relaunchOptions());
   quitWithDeadline({ quit: finishQuit, exit: (code) => app.exit(code) });
 }
 

@@ -3,7 +3,8 @@
  * in one isolated installation is restored into a second one through the
  * native open dialog and the confirmation (both stubbed in the main process,
  * the e2e seam). After the restore the app quits (the e2e build never
- * relaunches itself); its data then matches the backup, and it starts again
+ * relaunches itself, except in the AppImage test, where a script stands in for
+ * the AppImage); its data then matches the backup, and it starts again
  * on that data. Cancel and an invalid archive leave everything as it was.
  * While one restore waits for its confirmation, a second Restore… and a
  * Backup… are refused with a message (VERM-272 corrections).
@@ -202,6 +203,28 @@ test.describe('File ▸ Restore…', () => {
     const again = await ready(app);
     const after = await again.evaluate(() => window.vermilian.runwayUpdate({ workspaceId: 'workspace-source', issueId: 'jira:SRC-4', patch: { focus: true } }));
     expect(after.ok).toBe(true);
+  });
+
+  // A script stands in for the AppImage, so nothing outside the harness starts:
+  // it records the arguments it was given (Kevin, 2026-12-21).
+  test('in an AppImage, the restart runs the original file with the same command line', async () => {
+    test.skip(process.platform !== 'linux', 'AppImages are Linux only');
+    const dir = freshUserDataDir();
+    const recorded = path.join(outDir, 'relaunched.txt');
+    const appImage = path.join(outDir, 'Stand-in.AppImage');
+    fs.writeFileSync(appImage, `#!/bin/sh\nprintf '%s\\n' "$@" > '${recorded}.part' && mv '${recorded}.part' '${recorded}'\n`, { mode: 0o755 });
+    app = await launchAppWithUserDataDir(dir, { APPIMAGE: appImage, VERMILIAN_E2E_RELAUNCH: '1' });
+    await ready(app);
+    const args = await app.evaluate(() => process.argv.slice(1));
+    expect(args).toContain(`--user-data-dir=${dir}`);
+    await stubDialogs(app, zip);
+    const exited = new Promise<void>((resolve) => app!.process().once('exit', () => resolve()));
+    await choose(app, 'file-restore').catch(() => undefined); // the app may exit before it answers
+    await exited;
+    app = undefined;
+    await expect.poll(() => fs.existsSync(recorded), { timeout: 10_000 }).toBe(true);
+    expect(fs.readFileSync(recorded, 'utf8').trimEnd().split('\n')).toEqual(['--appimage-extract-and-run', ...args]);
+    expect(runwayRows(dir)).toEqual(['workspace-source/jira:SRC-1', 'workspace-source/jira:SRC-2', 'workspace-source/jira:SRC-3']);
   });
 
   test('cancelling the confirmation, or the file dialog, changes nothing', async () => {
