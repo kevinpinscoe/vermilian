@@ -34,8 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the state database's own restore preview (VERM-175) must pass, so a held or uncertain
   worklog still refuses. The confirmation names the backup's time, app version and storage mode
   and what will be replaced. The confirmed restore then holds one exclusive turn of the
-  application write gate for its whole apply, any put-back and its result message, so no other
-  write lands between its steps. Inside that turn, before anything changes, everything it
+  application write gate, and the settings files and state database queue that some saves reach
+  without it, for its whole apply, any put-back and its result message, so no other write lands
+  between its steps. When it ends in a restart they stay held until the app exits: a queued or
+  background save from before the restore is dropped, never written over the restored data. Inside that turn, before anything changes, everything it
   described is checked again (no timer or unsaved edit, the backup file, its extracted copy,
   this computer's settings files, the locks); any change refuses with nothing changed. The restore then goes through the existing paths: the state
   database restore (keeps a pre-recovery backup), the Runway snapshot import (keeps its

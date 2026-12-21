@@ -16,6 +16,7 @@ import {
   STORAGE_FILE,
   applyRestore,
   describeRestoreFailure,
+  needsRestart,
   discardOpenedBackup,
   openBackupArchive,
   prepareRestore,
@@ -167,8 +168,8 @@ export async function runRestoreAction(hooks: RestoreActionHooks): Promise<void>
       return;
     }
 
-    // The report is shown inside the restore's gate turn, so no ordinary
-    // write lands between the restore and the restart.
+    // The report is shown while every other write is still held, and after a
+    // restore they are held until the app exits (applyRestore).
     const outcome = await applyRestore(prepared.plan, ports, async (result) => {
       if (result.ok) {
         const kept = [
@@ -187,7 +188,7 @@ export async function runRestoreAction(hooks: RestoreActionHooks): Promise<void>
       await report('error', failed.message, failed.detail);
     });
     // Restarts on success, and whenever anything may differ from what is in memory.
-    if (outcome.ok || outcome.changed) hooks.restart();
+    if (needsRestart(outcome)) hooks.restart();
   } catch (err) {
     console.error(`[vermilian] restore: ${err instanceof Error ? err.message : String(err)}`);
   } finally {

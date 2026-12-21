@@ -9,7 +9,7 @@ import * as articleConfig from './services/articleConfig';
 import { readConfig } from './services/config';
 import { workspaceStorageMode } from './services/activeWorkspace';
 import { timerStore } from './services/timerCheckpoint';
-import { createSignalTerminator } from './signalTerminate';
+import { createSignalTerminator, quitWithDeadline } from './signalTerminate';
 import { applicationMenuTemplate } from './applicationMenu';
 import { runBackupAction } from './backupAction';
 import { runRestoreAction } from './restoreAction';
@@ -31,12 +31,14 @@ export function installApplicationMenu(): void {
  * After a restore (VERM-272): quit and start again, so every store and cache
  * reads the restored data. The restore has already refused while a timer ran
  * or an edit was unsaved, so the quit asks nothing; it still closes the
- * databases on the way out. The isolated e2e build only quits: it never
+ * databases on the way out. Every other write is still held (applyRestore), so
+ * nothing changes the restored data first; the quit waits on none of them, and
+ * has a deadline. The isolated e2e build only quits: it never
  * starts a process the test harness does not own.
  */
 function restartAfterRestore(): void {
   if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E)) app.relaunch();
-  finishQuit();
+  quitWithDeadline({ quit: finishQuit, exit: (code) => app.exit(code) });
 }
 
 export function createWindow(): BrowserWindow {

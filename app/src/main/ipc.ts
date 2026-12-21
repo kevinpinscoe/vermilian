@@ -4142,6 +4142,7 @@ export function restorePorts(): Omit<RestoreDeps, 'beforeStep' | 'afterReplace'>
       });
     },
     exclusive: (work) => applicationWriteGate.exclusive(work),
+    holdState: () => store.holdOthers(),
     // The gate's own lock check: in its turn when called outside one, without taking it again inside the restore's.
     checkWritable: () => (applicationWriteGate.inside() ? applicationWriteGate.assertWritable('all') : applicationWriteGate.run(() => undefined, 'all')),
   };

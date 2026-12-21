@@ -409,8 +409,10 @@ first exclusion say the same.
 included. A second Restore…, or a Backup… while a restore waits for its confirmation, is refused
 with a message ("… is in progress. Wait for it to finish, then try again."). Once confirmed, the
 restore's whole apply, any put-back and its result message run in **one exclusive turn of the
-application write gate**, so no other write lands between the state database, the Runway
-database and the settings files (VERM-272).
+application write gate**. Some saves do not take that gate (the active workspace, the workspace
+layout, the storage mode, the field identity, and the state database's own operations), so the
+restore also holds the settings files and the state database's queue. No other write lands
+between its steps, or between its result and the restart (VERM-272).
 
 ### Backup (VERM-271)
 
@@ -509,7 +511,11 @@ then says exactly what happened, and never more:
 - Both list the copies of the data that was there before (state database backup, Runway backup,
   each `.pre-restore-…` file), so it can be put back by hand with the steps below.
 
-Vermilian then restarts on the restored data.
+Vermilian then restarts on the restored data. Until it exits, every other write stays held: a
+change made or saved in the background after the restore was confirmed is **dropped**, so it cannot
+overwrite the restored data. The same applies when a failed restore ends in a restart. After a
+failed restore that needs no restart, the held writes go ahead. The quit waits for none of them,
+and a hard exit follows after 10 seconds if it does not finish.
 
 A restore never changes the encrypted credential store or separate secret files on this
 computer. Settings files from the backup, including any credential-source commands in them, do

@@ -159,6 +159,8 @@ export class StateStore {
   private readonly queueSlot = new AsyncLocalStorage<{ active: boolean }>();
   // The gate a whole-data restore holds while it runs recovery steps (withHeldGate).
   private readonly heldGate = new AsyncLocalStorage<RecoveryWriteGate>();
+  // While a whole-data restore holds the queue: settles when it lets go.
+  private othersHeld: Promise<void> | null = null;
   private readonly now: () => Date;
   private readonly paths: ReturnType<typeof statePaths>;
   readonly recovery: StateRecovery;
@@ -278,6 +280,24 @@ export class StateStore {
     return this.heldGate.run(gate, work);
   }
 
+  /**
+   * Holds the queue for a whole-data restore (VERM-272): work not asked for
+   * through withHeldGate waits until the returned function is called, and
+   * never runs when the app exits first. Not every state database write takes
+   * the application write gate (the journal, workspaces, maintenance), so
+   * holding the gate alone would let one change the restored database.
+   */
+  holdOthers(): () => void {
+    if (!this.opts.writeGate?.inside()) throw new Error('A restore must hold the application write gate to hold the state database.');
+    if (this.othersHeld) throw new Error('The state database is already held by a restore.');
+    let letGo!: () => void;
+    this.othersHeld = new Promise<void>((r) => (letGo = r));
+    return () => {
+      this.othersHeld = null;
+      letGo();
+    };
+  }
+
   private inQueue(): boolean {
     return this.queueSlot.getStore()?.active === true;
   }
@@ -288,6 +308,7 @@ export class StateStore {
    * clean start-up check never outweighs later evidence.
    */
   run<T>(work: () => T | Promise<T>): Promise<T> {
+    if (this.othersHeld && !this.heldGate.getStore()) return this.othersHeld.then(() => this.run(work));
     const next = this.queue
       .then(() => {
         const slot = { active: true };

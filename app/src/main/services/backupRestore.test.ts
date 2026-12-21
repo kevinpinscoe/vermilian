@@ -16,7 +16,9 @@ import { rawZip } from './backupZipFixture';
 import { StateRecoveryError } from './stateRecovery';
 import { MACHINE_LOCAL_STORAGE_STATE_SCHEMA } from '../../shared/storageActivation';
 import { ApplicationWriteGate } from './applicationWriteGate';
+import { writeFileAtomic } from './atomicFile';
 import { createBackupArchive } from './backupArchive';
+import { createFieldIdentityStore } from './fieldIdentity';
 import {
   PRE_RESTORE_LABEL,
   RESTORE_STAGING_DIRNAME,
@@ -123,10 +125,14 @@ function deps(extra: Partial<RestoreDeps> = {}): RestoreDeps {
     },
     replaceRunway: (snapshot) => replaceRunwayInTurn(snapshot),
     exclusive: (work) => gate.exclusive(work),
+    holdState: () => dstState.holdOthers(),
     checkWritable: () => Promise.resolve(),
     ...extra,
   };
 }
+
+/** Time for anything not held to have run. */
+const settled = () => new Promise<void>((r) => setTimeout(r, 100));
 
 /** Everything the restore may change in B, in a comparable form. */
 function destinationImage(): string {
@@ -637,7 +643,7 @@ describe('unfinished operations', () => {
 // ─── VERM-272 round 3 (Kevin, 2026-12-20) ───────────────────────────────────
 
 describe('one exclusive restore operation (correction A)', () => {
-  it('holds one gate turn for the whole apply and its report: a write requested during it runs only afterwards', async () => {
+  it('holds one gate turn for the whole apply and its report: a write requested during it never lands in between', async () => {
     const { plan } = await prepared();
     const events: string[] = [];
     const writes: Array<Promise<unknown>> = [];
@@ -660,7 +666,8 @@ describe('one exclusive restore operation (correction A)', () => {
       },
     );
     expect(out.ok).toBe(true);
-    await Promise.all(writes);
+    await settled();
+    expect(writes).toHaveLength(3);
     expect(events).toEqual([
       'lock check, in turn: true',
       'state, in turn: true',
@@ -670,9 +677,7 @@ describe('one exclusive restore operation (correction A)', () => {
       'file:workspace-config.json, in turn: true',
       'file:field-identity.json, in turn: true',
       'report: true',
-      'write after state',
-      'write after runway',
-      'write after file:app-config.json',
+      // The three writes are held until the app exits.
     ]);
   });
 
@@ -840,5 +845,106 @@ describe('a failure after a replacement already happened (correction B)', () => 
     expect(d.detail).toMatch(/Not put back:\n• app-config\.json: /);
     expect(d.detail).not.toMatch(/Nothing was changed/);
     expect(d.detail).toMatch(/will restart/);
+  });
+});
+
+describe('nothing changes the restored data before the restart (Kevin, 2026-12-21)', () => {
+  // The ways the app writes what a restore replaces, asked for from their own
+  // async context (an IPC handler, a timer), and which of them finished.
+  function ordinaryWrites() {
+    const done: string[] = [];
+    const start = AsyncResource.bind(() => {
+      void gate.run(() => dstRunway.prepare("UPDATE runway_entry SET why_now = 'stale'").run(), 'none').then(() => done.push('queued Runway write'));
+      void gate.run(() => writeFileAtomic(join(dstDir, 'app-config.json'), '{"stale":1}'), 'none').then(() => done.push('queued settings write'));
+      // These take no gate.
+      void writeFileAtomic(join(dstDir, 'active-workspace.json'), '{"stale":1}').then(() => done.push('active workspace'));
+      void writeFileAtomic(join(dstDir, 'workspace-config.json'), '{"stale":1}').then(() => done.push('layout'));
+      void dstState.run(() => dstState.requireJournal('stale').exec("UPDATE operation SET kind = 'stale'")).then(() => done.push('state database'));
+      try {
+        createFieldIdentityStore(dstDir).write('youtrack:https://stale.example', { prototypeId: '1-2', name: 'stale' });
+        done.push('field identity');
+      } catch {
+        /* refused; pinned again on a later read */
+      }
+    });
+    return { done, start };
+  }
+  const ALL = ['active workspace', 'layout', 'queued Runway write', 'queued settings write', 'state database'];
+  const stateRows = () => JSON.stringify(dstState.requireJournal('read').prepare('SELECT * FROM operation ORDER BY operation_id').all());
+  const runwayRows = () => JSON.stringify(dstRunway.prepare('SELECT * FROM runway_entry ORDER BY issue_id').all());
+  const image = () => destinationImage() + stateRows() + runwayRows();
+
+  for (const when of ['during the apply', 'while the result is shown', 'after it returned'] as const) {
+    it(`writes asked for ${when} never reach the restored data, and closing the databases does not wait for them`, async () => {
+      const { plan } = await prepared();
+      const w = ordinaryWrites();
+      let restored = '';
+      const out = await applyRestore(
+        plan,
+        deps({ beforeStep: (step) => { if (when === 'during the apply' && step === 'runway') w.start(); } }),
+        async () => {
+          restored = image();
+          if (when === 'while the result is shown') w.start();
+          await settled();
+        },
+      );
+      expect(out.ok).toBe(true);
+      if (when === 'after it returned') w.start();
+      await settled();
+      expect(w.done).toEqual([]);
+      expect(image()).toBe(restored);
+      expect(JSON.parse(readFileSync(join(dstDir, 'app-config.json'), 'utf8'))).toMatchObject({ youtrackUrl: 'https://source.example' });
+      // What will-quit does: synchronous, with the writes still held.
+      dstState.close();
+      dstRunway.close();
+      await settled();
+      expect(w.done).toEqual([]);
+    });
+  }
+
+  it('a failed restore that ends in a restart holds them too', async () => {
+    const { plan } = await prepared();
+    const w = ordinaryWrites();
+    const out = await applyRestore(plan, deps({ replaceRunway: () => Promise.reject(new Error('the import stopped')) }), async () => w.start());
+    expect(out).toMatchObject({ ok: false, changed: true });
+    const after = image();
+    await settled();
+    expect(w.done).toEqual([]);
+    expect(image()).toBe(after);
+  });
+
+  it('a failed restore that was put back lets them go ahead, once it has finished', async () => {
+    const before = destinationImage();
+    const { plan } = await prepared();
+    const w = ordinaryWrites();
+    const out = await applyRestore(
+      plan,
+      deps({
+        beforeStep: (step) => {
+          if (step === 'runway') w.start();
+          if (step === 'file:workspace-config.json') throw new Error('disk full');
+        },
+      }),
+      async () => {
+        await settled();
+        expect(w.done).toEqual([]);
+        expect(destinationImage()).toBe(before);
+      },
+    );
+    expect(out).toMatchObject({ ok: false, changed: false });
+    await expect.poll(() => [...w.done].sort()).toEqual(ALL);
+    expect(readFileSync(join(dstDir, 'active-workspace.json'), 'utf8')).toBe('{"stale":1}');
+    // And the app keeps working: nothing is still held.
+    await expect(gate.run(() => 'ran', 'none')).resolves.toBe('ran');
+    await expect(dstState.run(() => 'ran')).resolves.toBe('ran');
+  });
+
+  it('a settings save already under way when the restore starts finishes first, and refuses it', async () => {
+    const { plan } = await prepared();
+    const save = writeFileAtomic(join(dstDir, 'active-workspace.json'), '{"activeWorkspaceId":"ws-late"}');
+    const out = await applyRestore(plan, deps());
+    await save;
+    expect(out).toMatchObject({ ok: false, applied: [], changed: false, reason: expect.stringMatching(/active-workspace\.json changed after the restore was confirmed/) });
+    expect(readFileSync(join(dstDir, 'active-workspace.json'), 'utf8')).toContain('ws-late');
   });
 });

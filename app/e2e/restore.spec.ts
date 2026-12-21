@@ -36,10 +36,11 @@ async function ready(app: ElectronApplication): Promise<Page> {
 // The e2e seam: the save and open dialogs answer with `file` (null = Cancel);
 // a message box is recorded, and a confirmation (type warning) answers
 // `confirm` (0 = Restore, 1 = Cancel; -1 = wait until `release(app, n)`).
+// `holdResult` makes the success message wait for `release` too.
 // Each message is also appended to `log` (when given), which outlives the
 // process: after a restore the app quits straight after its last message.
-async function stubDialogs(app: ElectronApplication, file: string | null, confirm = 0, log = ''): Promise<void> {
-  await app.evaluate(({ dialog }, [target, answer, logFile]) => {
+async function stubDialogs(app: ElectronApplication, file: string | null, confirm = 0, log = '', holdResult = false): Promise<void> {
+  await app.evaluate(({ dialog }, [target, answer, logFile, holdInfo]) => {
     const g = globalThis as unknown as { __shown: unknown[] };
     g.__shown = [];
     const fsm = (process as unknown as { getBuiltinModule(id: string): typeof import('node:fs') }).getBuiltinModule('node:fs');
@@ -50,7 +51,7 @@ async function stubDialogs(app: ElectronApplication, file: string | null, confir
       const entry = { type: opts.type, message: opts.message, detail: opts.detail };
       g.__shown.push(entry);
       if (logFile) fsm.appendFileSync(logFile, `${JSON.stringify(entry)}\n`);
-      if (opts.type === 'warning' && answer === -1) {
+      if ((opts.type === 'warning' && answer === -1) || (opts.type === 'info' && holdInfo)) {
         return new Promise((resolve) => {
           (g as unknown as { __release: (n: number) => void }).__release = (n: number) => resolve({ response: n, checkboxChecked: false });
         });
@@ -61,7 +62,7 @@ async function stubDialogs(app: ElectronApplication, file: string | null, confir
     d.showSaveDialog = save;
     d.showOpenDialog = open;
     d.showMessageBox = box;
-  }, [file, confirm, log] as const);
+  }, [file, confirm, log, holdResult] as const);
 }
 
 async function release(app: ElectronApplication, response: number): Promise<void> {
@@ -137,10 +138,29 @@ test.describe('File ▸ Restore…', () => {
     const storageBefore = settingsImage(dir)['workspace-storage.json'];
 
     const log = path.join(outDir, 'shown.jsonl');
-    await stubDialogs(app, zip, 0, log);
+    await stubDialogs(app, zip, 0, log, true);
     const exited = new Promise<void>((resolve) => app!.process().once('exit', () => resolve()));
     await choose(app, 'file-restore');
+    await expect.poll(async () => (await shown(app!)).length, { timeout: 15_000 }).toBe(2);
+    // Between the restore and the restart, the window still asks for writes: one
+    // that queues on the write gate (a Runway edit, a setting) and one that
+    // does not (the workspace layout). None may reach the restored data, and
+    // the quit must not wait for them (Kevin, 2026-12-21).
+    await page.evaluate(() => {
+      const g = window as unknown as { __late: string[] };
+      g.__late = [];
+      const v = window.vermilian;
+      void v.runwayUpdate({ workspaceId: 'workspace-late', issueId: 'jira:LATE-1', patch: { focus: true } }).then(() => g.__late.push('runway'));
+      void v.saveConfig({ theme: 'light' }).then(() => g.__late.push('settings'));
+      void v.saveWorkspaceConfig({ version: 1, workspaces: [], activeWorkspaceId: 'late' }, null).then(() => g.__late.push('layout'));
+    });
+    await page.waitForTimeout(1_500);
+    expect(await page.evaluate(() => (window as unknown as { __late: string[] }).__late)).toEqual([]);
+    const releasedAt = Date.now();
+    await release(app, 0).catch(() => undefined); // the app may exit before it answers
     await exited;
+    // An ordinary quit, not the 10 s hard exit behind it.
+    expect(Date.now() - releasedAt).toBeLessThan(8_000);
     app = undefined;
     const messages = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Shown);
     expect(messages).toHaveLength(2);

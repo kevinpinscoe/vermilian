@@ -42,6 +42,10 @@
 //      what was kept and verified, and the result states exactly what was
 //      applied, what was put back, what could not be (or could not be
 //      verified), and where the kept copies are.
+//      Some writers take no gate, so the turn also holds the settings files
+//      (atomicFile.holdFiles) and the state store's queue (holdOthers). When
+//      the app must restart, none of it is ever released: a queued or
+//      background write from before the restore is dropped with the process.
 //
 // The restore never submits a worklog or writes to a tracker. No Electron
 // import, so it runs under vitest; main/restoreAction.ts owns the dialogs.
@@ -60,7 +64,7 @@ import {
   type BackupPlainFileName,
 } from '../../shared/backupArchive';
 import { DATA_BUILD, parseLocalStorageState, type WorkspaceStorageMode } from '../../shared/storageActivation';
-import { keepCopy, removeFile, writeFileAtomic } from './atomicFile';
+import { holdFiles, keepCopy, removeFile, writeFileAtomic, type FileHold } from './atomicFile';
 import { ZipFormatError, inflateZipEntry, readZipDirectory, zipNameKey, type ZipEntry } from './backupZip';
 import { RUNWAY_APPLICATION_ID, RUNWAY_SCHEMA_VERSION } from './runwayDb';
 import {
@@ -334,6 +338,11 @@ export interface RestoreDeps {
    * between the steps.
    */
   exclusive<T>(work: () => Promise<T>): Promise<T>;
+  /**
+   * Makes every state database operation but the restore's own wait, until the
+   * returned function is called (StateStore.holdOthers). Called inside the turn.
+   */
+  holdState(): () => void;
   /**
    * Rejects (or throws), with a message to show, unless every workspace can
    * be shown to be unlocked: no unfinished coordinated operation or
@@ -637,12 +646,12 @@ async function rollBackRunway(kept: string | null, before: string | null, deps: 
 }
 
 /** Puts a settings file back as it was (or removes it, if there was none), then reads it back to verify. */
-async function rollBackFile(dataDir: string, name: string, before: Buffer | null, copy: string | null): Promise<void> {
+async function rollBackFile(dataDir: string, name: string, before: Buffer | null, copy: string | null, hold: FileHold): Promise<void> {
   const file = join(dataDir, name);
   const where = copy ? ` The earlier copy is kept at ${copy}` : '';
   try {
-    if (before === null) await removeFile(file);
-    else await writeFileAtomic(file, before);
+    if (before === null) await removeFile(file, hold);
+    else await writeFileAtomic(file, before, { hold });
   } catch (err) {
     throw new Error(`it could not be put back (${(err as Error).message}).${where}`, { cause: err });
   }
@@ -658,37 +667,66 @@ async function rollBackFile(dataDir: string, name: string, before: Buffer | null
  * described that changed since refuses before a step runs. A failure at any
  * step, including one after a replacement had already happened, puts back
  * what the steps changed from the copies they kept, and verifies it.
+ *
+ * When the app must restart (needsRestart), the turn and the holds on the
+ * files and the state database are never released: the caller must exit.
  */
 export async function applyRestore(
   plan: RestorePlan,
   deps: RestoreDeps,
   settle?: (result: RestoreOutcome | RestoreFailure) => Promise<void>,
 ): Promise<RestoreOutcome | RestoreFailure> {
-  let started = false;
-  try {
-    return await deps.exclusive(async () => {
-      started = true;
-      const result = await applyInTurn(plan, deps);
-      if (settle) await settle(result).catch(() => undefined);
-      return result;
-    });
-  } catch (err) {
-    // applyInTurn never throws; only the gate itself can fail here.
-    const problem = (err as Error).message;
-    if (!started) return { ok: false, reason: `The restore could not start: ${problem}`, applied: [], rolledBack: [], notRolledBack: [], kept: [], changed: false };
-    return {
-      ok: false,
-      reason: `The restore stopped unexpectedly: ${problem}`,
-      applied: [],
-      rolledBack: [],
-      notRolledBack: [{ what: 'this computer\'s Vermilian data', problem: 'what the restore changed could not be established' }],
-      kept: [],
-      changed: true,
-    };
-  }
+  return new Promise((resolve) => {
+    void deps
+      .exclusive(async () => {
+        const releases: Array<() => void> = [];
+        let result: RestoreOutcome | RestoreFailure;
+        let applying = false;
+        try {
+          // Not every writer takes the gate, so the files and the state
+          // database's queue are held as well, before anything is checked.
+          const files = holdFiles(BACKUP_FILES.map((name) => join(deps.dataDir, name)));
+          releases.push(files.release);
+          releases.push(deps.holdState());
+          await files.drained;
+          applying = true;
+          result = await applyInTurn(plan, deps, files);
+        } catch (err) {
+          // applyInTurn reports its failures; this is for one it did not foresee.
+          result = applying ? stoppedUnexpectedly(err) : couldNotStart(err);
+        }
+        if (settle) await settle(result).catch(() => undefined);
+        if (needsRestart(result)) {
+          // Never let go: what was queued or saved meanwhile comes from before
+          // the restore, and is dropped when the app exits.
+          resolve(result);
+          await new Promise<never>(() => undefined);
+        }
+        for (const release of releases) release();
+        resolve(result);
+      })
+      .catch((err: unknown) => resolve(couldNotStart(err)));
+  });
 }
 
-async function applyInTurn(plan: RestorePlan, deps: RestoreDeps): Promise<RestoreOutcome | RestoreFailure> {
+/** Whether the app must restart: what is on disk is no longer what is in memory. */
+export const needsRestart = (r: RestoreOutcome | RestoreFailure): boolean => r.ok || r.changed;
+
+const couldNotStart = (err: unknown): RestoreFailure => ({
+  ok: false, reason: `The restore could not start: ${(err as Error).message}`, applied: [], rolledBack: [], notRolledBack: [], kept: [], changed: false,
+});
+
+const stoppedUnexpectedly = (err: unknown): RestoreFailure => ({
+  ok: false,
+  reason: `The restore stopped unexpectedly: ${(err as Error).message}`,
+  applied: [],
+  rolledBack: [],
+  notRolledBack: [{ what: 'this computer\'s Vermilian data', problem: 'what the restore changed could not be established' }],
+  kept: [],
+  changed: true,
+});
+
+async function applyInTurn(plan: RestorePlan, deps: RestoreDeps, hold: FileHold): Promise<RestoreOutcome | RestoreFailure> {
   const applied: string[] = [];
   const kept: string[] = [];
   const undo: Array<{ what: string; run: () => Promise<void> }> = [];
@@ -782,10 +820,10 @@ async function applyInTurn(plan: RestorePlan, deps: RestoreDeps): Promise<Restor
         filesKept.push(copy);
         kept.push(`Settings: ${copy}`);
       }
-      const putBack = { what: change.name, run: () => rollBackFile(deps.dataDir, change.name, before, copy) };
+      const putBack = { what: change.name, run: () => rollBackFile(deps.dataDir, change.name, before, copy, hold) };
       try {
-        if (change.action === 'remove') await removeFile(file);
-        else await writeFileAtomic(file, readFileSync(plan.backup.paths[change.name] as string), { mode: 0o600 });
+        if (change.action === 'remove') await removeFile(file, hold);
+        else await writeFileAtomic(file, readFileSync(plan.backup.paths[change.name] as string), { mode: 0o600, hold });
         await deps.afterReplace?.(`file:${change.name}`);
       } catch (err) {
         // The replacement may have happened before the failure: unless the
