@@ -169,6 +169,9 @@ against its spec and shipping as of v1.0.0 (see [Status](#status)):
   [Target platforms](#target-platforms)).
 - **Workspace Runways** (new in v1.7.0) — each workspace keeps its own ordered list of tickets, numbered Runway #1, #2, #3…, with section
   headings and notes between them, on this computer. See [Workspace Runways](#workspace-runways).
+- **Backup** — **File ▸ Backup…** saves Vermilian's local data (both databases, settings and
+  workspace files) to one portable ZIP. Credentials are never included. See
+  [Backup](RUNBOOK.md#backup-and-restore-verm-270).
 
 ## Workspace Runways
 
@@ -199,6 +202,13 @@ the workspace.
   workspace, its list items become numbered tickets, `###` headings become sections and paragraphs
   become notes. Nothing is written until **Apply**, which backs up the Runway database first.
   Importing again into a Runway that already has rows only appends what is missing.
+- **Export Markdown…** (beside Import) writes the workspace's whole Runway — every section, ticket
+  and note in Runway order, whatever filter is showing — to a `.md` file that **Import from
+  Markdown…** reads back as the same Runway. It works offline from the local Runway, also when the
+  workspace configuration in YouTrack cannot be read, writes
+  nothing to Vermilian or the tracker, and suggests `<workspace>-runway-YYYYMMDD-HHMMSS.md`.
+  Tracker priority, dependencies and project associations are not Runway data and are not in the
+  file; the result says so.
 
 A synthetic schedule:
 

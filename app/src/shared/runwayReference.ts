@@ -16,7 +16,7 @@
 // path must sit under the configured server path (YouTrack under /youtrack,
 // for example). Anything else is refused with a reason.
 
-import { isValidLocalId, type TrackerKind } from './tracker';
+import { isValidLocalId, isYouTrackInternalId, type TrackerKind } from './tracker';
 
 export type RunwayReferenceRefusal = 'empty' | 'not-a-reference' | 'foreign-host' | 'not-a-ticket-url';
 
@@ -100,6 +100,24 @@ export function parseRunwayReference(text: string, tracker: TrackerKind, tracker
     return { ok: false, code: 'not-a-ticket-url', message: `That link does not point at a ${trackerName(tracker)} ticket.` };
   }
   return { ok: true, localId: linked, from: 'url' };
+}
+
+/**
+ * As parseRunwayReference, for the Markdown import: a link on the workspace's
+ * own YouTrack server to an internal ID (`<server>/issue/2-45`) also names
+ * that ticket (VERM-279). The parser passes such a link on only when the
+ * export marked it (runwaySchedule.ts). An internal ID with no link is refused:
+ * every YouTrack server has its own `2-45`.
+ */
+export function parseRunwayImportReference(text: string, tracker: TrackerKind, trackerBaseUrl: string): RunwayReference {
+  const r = parseRunwayReference(text, tracker, trackerBaseUrl);
+  if (r.ok || r.code !== 'not-a-ticket-url' || tracker !== 'youtrack') return r;
+  const base = parseUrl(trackerBaseUrl.trim());
+  const url = parseUrl(text.trim());
+  if (!base || !url) return r;
+  const prefix = basePath(base);
+  const id = url.pathname.startsWith(`${prefix}/`) ? /^\/issue\/([0-9]+-[0-9]+)$/.exec(url.pathname.slice(prefix.length))?.[1] : undefined;
+  return id && isYouTrackInternalId(id) ? { ok: true, localId: id, from: 'url' } : r;
 }
 
 /** Whether the text should be treated as a key or link rather than as search terms. */

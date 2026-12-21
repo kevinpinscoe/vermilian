@@ -1138,6 +1138,8 @@ export function hideWorkspaceFromListingForTests(workspaceId: string, ms: number
 
 export async function listWorkspaceArticles(_url: string, _token: string): Promise<WorkspaceArticleListing> {
   configArticleReads.push('workspace-articles');
+  // VERM-279: the articles cannot be read, as with YouTrack unreachable.
+  if (hasTicketFault('articles:list')) return { ok: false, reason: 'fetch-error' };
   const hidden = hiddenFromListing && Date.now() < hiddenFromListing.until
     ? workspaceArticleTitle(hiddenFromListing.workspaceId)
     : null;

@@ -13,7 +13,7 @@
 //      all come from that one resolution (VERM-104), so a result read on one
 //      site can never be labelled as another's.
 //   2. Every candidate is validated on its own, as written, against that
-//      workspace's own tracker and host (parseRunwayReference). A link to
+//      workspace's own tracker and host (parseRunwayImportReference). A link to
 //      another host keeps its refusal even when its key also appears as a
 //      valid bare key. Candidates are combined only after this.
 //   3. The distinct valid keys are read once each, on that workspace's own
@@ -39,9 +39,9 @@
 // Two groups are independent: each is matched through its own workspace's
 // connection and keeps its own result, even for the same key.
 
-import { decodeIssueId, encodeIssueId, isValidLocalId, type TrackerKind } from '../../shared/tracker';
+import { decodeIssueId, encodeIssueId, isValidLocalId, isYouTrackInternalId, type TrackerKind } from '../../shared/tracker';
 import { runwayWorkspaceTracker } from '../../shared/runwayItem';
-import { parseRunwayReference, runwayKeyOf } from '../../shared/runwayReference';
+import { parseRunwayImportReference, runwayKeyOf } from '../../shared/runwayReference';
 import { RUNWAY_ADD_MISSING_MESSAGE } from '../../shared/runwayAdd';
 import type { ScheduleReferenceReason } from '../../shared/runwaySchedule';
 import type { RunwaySavedIdentity } from '../../shared/runwayImportAppend';
@@ -171,10 +171,15 @@ function connectionFailure(group: RunwayImportGroupArgs, code: 'unauthorized' | 
   }
 }
 
-/** Every ID the answered ticket goes by on this Runway: its key, the key asked for, and (YouTrack) its entity ID. */
+/**
+ * Every ID the answered ticket goes by on this Runway: its key, the key asked
+ * for, and (YouTrack) its entity ID. The first is the ID it is stored under:
+ * its key, or the internal ID when the file named it by that (VERM-279).
+ */
 function aliasesOf(tracker: TrackerKind, asked: string, issue: { id: string; idReadable: string }): string[] {
   const answered = runwayKeyOf(tracker, issue.idReadable) ?? asked;
   const ids = [encodeIssueId(tracker, answered), encodeIssueId(tracker, asked)];
+  if (tracker === 'youtrack' && isYouTrackInternalId(asked)) ids.reverse();
   if (tracker === 'youtrack' && isValidLocalId('youtrack', issue.id)) ids.push(encodeIssueId(tracker, issue.id));
   return [...new Set(ids)];
 }
@@ -211,7 +216,7 @@ async function matchGroup(deps: RunwayImportMatchDeps, config: RunwayWorkspaces,
   );
 
   // 2. Each candidate on its own, as written.
-  const parsed = candidates.map((c) => parseRunwayReference(c.text, tracker, baseUrl));
+  const parsed = candidates.map((c) => parseRunwayImportReference(c.text, tracker, baseUrl));
   const localIds = [...new Set(parsed.flatMap((p) => (p.ok ? [p.localId] : [])))];
 
   // 3. One lookup per distinct key, on this workspace's own connection.
@@ -278,6 +283,21 @@ async function matchGroup(deps: RunwayImportMatchDeps, config: RunwayWorkspaces,
     } else {
       for (const id of ids) firstLine.set(id, c.line);
     }
+  }
+
+  // A ticket scheduled by its internal ID keeps that ID wherever else the group
+  // names it (VERM-279), so a mention of its key is still the same ticket.
+  const internal = new Map<string, string>();
+  results.forEach((r, i) => {
+    const p = parsed[i];
+    const ids = aliases[i];
+    if (r.role === 'scheduled' && r.status === 'matched' && ids && p.ok && isYouTrackInternalId(p.localId)) ids.forEach((id) => internal.set(id, ids[0]));
+  });
+  if (internal.size > 0) {
+    results.forEach((r, i) => {
+      const issueId = aliases[i]?.map((id) => internal.get(id)).find((id) => id !== undefined);
+      if (r.status !== 'unmatched' && issueId !== undefined) results[i] = { ...r, ticket: { ...r.ticket, issueId } };
+    });
   }
 
   return { groupKey: group.groupKey, workspaceId: group.workspaceId, ok: true, candidates: results, connectionKey: connection.key };
