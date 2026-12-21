@@ -494,4 +494,33 @@ describe('parseRunwaySchedule — the VERM-278 export amendment', () => {
       'note 1 code: ```vermilian-note\nz\n```',
     ]);
   });
+
+  it('a vermilian-note block keeps tabs as written; everywhere else leading tabs are read as before (VERM-279)', () => {
+    const g = parseRunwaySchedule(md('## W', '', '```vermilian-note', '\tone', ' \t two\t', '\t```', '```', '', '```', '\tcode', '```', '', '\t\tindented')).groups[0];
+    expect(outline(g)).toEqual(['note 0 code: \tone\n \t two\t\n\t```', 'note 0 code: ```\n    code\n```', 'note 0 code: indented']);
+  });
+});
+
+describe('a ticket named by its YouTrack internal ID (VERM-279)', () => {
+  it('a marked link leading a top-level item is that ticket, with its box, title and trailing references', () => {
+    const g = parseRunwaySchedule(md('## W', '', '- [x] [2-45](https://yt.example.test/issue/2-45 "vermilian-id") — A title, see READ-9')).groups[0];
+    expect(g.rows).toEqual([
+      { kind: 'ticket', ticket: { key: '2-45', url: 'https://yt.example.test/issue/2-45', host: 'yt.example.test' }, checkbox: 'x', titleHint: 'A title, see READ-9', line: 3 },
+    ]);
+    expect(g.references).toEqual([{ ticket: { key: 'READ-9', url: null, host: null }, reason: 'trailing', cue: 'see', line: 3 }]);
+  });
+
+  it('anything not marked exactly so is the note it always was', () => {
+    const lines = [
+      '- https://yt.example.test/issue/2-45',
+      '- [2-45](https://yt.example.test/issue/2-45)',
+      '- [2-45](https://yt.example.test/issue/2-45 "a title")',
+      '- [2-46](https://yt.example.test/issue/2-45 "vermilian-id")',
+      '- 2-45',
+      '- see [2-45](https://yt.example.test/issue/2-45 "vermilian-id")',
+    ];
+    const g = parseRunwaySchedule(md('## W', '', ...lines)).groups[0];
+    expect(g.rows.map((r) => r.kind)).toEqual(lines.map(() => 'note'));
+    expect(g.references).toEqual([]);
+  });
 });

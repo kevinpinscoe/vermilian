@@ -463,3 +463,11 @@
   color: var(--secondary-text-color, #676879);
   flex-shrink: 0;
 }
+
+/* Export Markdown… result details (VERM-279). */
+.exportDetails {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  font-size: 13px;
+  color: var(--secondary-text-color, #676879);
+}

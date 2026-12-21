@@ -18,9 +18,13 @@
 // setting stay here. The serializer's exportViolations screen withholds a
 // result that still looks like it holds a secret.
 
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
 import type { ActiveBackendContext } from '../../shared/activeWorkspace';
 import {
   RUNWAY_EXPORT_MAX_KNOWN,
+  runwayExportFileName,
+  type RunwayMarkdownExportResult,
   RUNWAY_EXPORT_MAX_SUMMARY,
   serializeRunwayMarkdown,
   type RunwayExportRow,
@@ -29,19 +33,23 @@ import {
 } from '../../shared/runwayMarkdownExport';
 import { runwayWorkspaceTracker } from '../../shared/runwayItem';
 import { WorkspaceWriteRefusedError, type WriteScope } from './applicationWriteGate';
+import { decodeIssueId, type TrackerKind } from '../../shared/tracker';
+import type { KnownExportWorkspace, RunwayExportWorkspace } from './runwayExportWorkspace';
 import type { RunwayItemStore } from './runwayItemStore';
 
-/** A configured workspace as far as the export needs it. */
-export interface RunwayExportWorkspace {
-  id: string;
-  name: string;
-  /** Its configured backend; absent or null means YouTrack (legacy) with no URL known here. */
-  backend?: ActiveBackendContext | null;
-}
+export type { RunwayExportWorkspace } from './runwayExportWorkspace';
 
 export interface RunwayMarkdownExportDeps {
-  /** Reads the workspace configuration (legacy or per-workspace storage). */
-  workspaces: () => Promise<readonly RunwayExportWorkspace[]>;
+  /** Reads the workspace configuration (legacy or per-workspace storage); null when it cannot be read. */
+  workspaces: () => Promise<readonly RunwayExportWorkspace[] | null>;
+  /**
+   * What is already known here of a workspace whose configuration cannot be
+   * read (VERM-279, runwayExportWorkspace.ts). Absent where the configuration
+   * is on this computer.
+   */
+  known?: (workspaceId: string) => Promise<KnownExportWorkspace | null>;
+  /** The workspace this computer last showed, for a request that names none; absent as `known` is. */
+  activeId?: () => Promise<string>;
   /** The open Runway store; only `list` is used. */
   store: () => Pick<RunwayItemStore, 'list'>;
   /** The application write gate. */
@@ -75,21 +83,46 @@ function knownOf(v: unknown): Record<string, RunwayExportTicketInfo> | null {
 const backendBaseUrl = (b: ActiveBackendContext | null | undefined): string | null =>
   !b ? null : b.kind === 'youtrack' ? b.serverUrl || null : b.siteUrl || null;
 
+/** The tracker of a workspace known only by its rows: that of its first ticket. */
+function trackerOfRows(rows: readonly RunwayExportRow[]): TrackerKind {
+  for (const r of rows) {
+    const decoded = r.kind === 'issue' ? decodeIssueId(r.itemId) : null;
+    if (decoded) return decoded.kind;
+  }
+  return 'youtrack';
+}
+
+const UNKNOWN = { ok: false, code: 'unknown-workspace', error: 'That workspace is not configured on this computer.' } as const;
+const UNAVAILABLE = {
+  ok: false,
+  code: 'config-unavailable',
+  error: 'The workspace configuration could not be read, and nothing on this computer says which workspace this Runway belongs to. Nothing was written.',
+} as const;
+
 /** Reads `workspaceId`'s Runway and writes it as Markdown. Never throws. */
 export async function readRunwayMarkdownExport(deps: RunwayMarkdownExportDeps, args: unknown): Promise<RunwayMarkdownExportReadResult> {
-  if (!isRecord(args) || typeof args.workspaceId !== 'string' || args.workspaceId === '') {
+  if (!isRecord(args) || typeof args.workspaceId !== 'string' || (args.workspaceId === '' && !deps.activeId)) {
     return { ok: false, code: 'invalid-args', error: 'A workspace ID is required.' };
   }
-  const workspaceId = args.workspaceId;
   const known = knownOf(args.known);
   if (known === null) return { ok: false, code: 'invalid-args', error: 'The ticket details sent with the export are malformed.' };
 
-  const find = async () => (await deps.workspaces()).find((w) => w.id === workspaceId) ?? null;
   try {
-    if (!(await find())) return { ok: false, code: 'unknown-workspace', error: 'That workspace is not configured on this computer.' };
+    const workspaceId = args.workspaceId || (await deps.activeId?.()) || '';
+    if (workspaceId === '') return UNAVAILABLE;
+    const configured = async () => {
+      const list = await deps.workspaces();
+      return list === null ? 'unavailable' : (list.find((w) => w.id === workspaceId) ?? null);
+    };
+    const first = await configured();
+    if (first === null) return UNKNOWN;
+    const fallback = first === 'unavailable' ? ((await deps.known?.(workspaceId)) ?? null) : null;
+    if (first === 'unavailable' && !fallback) return UNAVAILABLE;
     // Inside the gate: the lock check, the workspace again, then the rows, so they are one consistent view.
+    // A configuration that did not answer is not asked again while the gate is held.
     const read = await deps.gate.run(async () => {
-      const ws = await find();
+      const again = fallback ? fallback.workspace : await configured();
+      const ws = again === 'unavailable' ? (first as RunwayExportWorkspace) : again;
       if (!ws) return null;
       const rows: RunwayExportRow[] = deps
         .store()
@@ -97,11 +130,12 @@ export async function readRunwayMarkdownExport(deps: RunwayMarkdownExportDeps, a
         .map((r) => ({ itemId: r.itemId, kind: r.kind, depth: r.depth, text: r.text }));
       return { ws, rows };
     }, { workspaces: [workspaceId] });
-    if (!read) return { ok: false, code: 'unknown-workspace', error: 'That workspace is not configured on this computer.' };
+    if (!read) return UNKNOWN;
+    const source = fallback?.source ?? 'configuration';
 
     const document = serializeRunwayMarkdown({
       workspaceName: read.ws.name,
-      tracker: { kind: runwayWorkspaceTracker(read.ws), baseUrl: backendBaseUrl(read.ws.backend) },
+      tracker: { kind: source === 'local' ? trackerOfRows(read.rows) : runwayWorkspaceTracker(read.ws), baseUrl: backendBaseUrl(read.ws.backend) },
       rows: read.rows,
       known,
     });
@@ -113,7 +147,7 @@ export async function readRunwayMarkdownExport(deps: RunwayMarkdownExportDeps, a
         error: `The export was not written: ${lines.length > 0 ? `line${lines.length > 1 ? 's' : ''} ${[...new Set(lines)].join(', ')} of it look` : 'it looks'} like a credential. Remove the credential from the Runway, then export again.`,
       };
     }
-    return { ok: true, workspaceId, workspaceName: read.ws.name, document };
+    return { ok: true, workspaceId, workspaceName: read.ws.name, source, document };
   } catch (err) {
     if (err instanceof WorkspaceWriteRefusedError) {
       return err.code === 'workspace-locked'
@@ -130,4 +164,83 @@ export async function readRunwayMarkdownExport(deps: RunwayMarkdownExportDeps, a
     }
     return { ok: false, code: 'read-failed', error: `The Runway could not be read: ${(err as Error)?.message ?? String(err)}` };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Export Markdown… (VERM-279): read, ask where, write.
+
+export interface RunwayMarkdownSaveDeps extends RunwayMarkdownExportDeps {
+  /**
+   * The native Save As, suggesting `suggestedName`; the chosen absolute path,
+   * or null when cancelled. Replacing an existing file is confirmed there.
+   * e2e answers it in the main process, so no real dialog appears in tests.
+   */
+  chooseFile: (suggestedName: string) => Promise<string | null>;
+  /**
+   * Asks whether to replace `file`, which exists: only for a name the Save As
+   * did not ask about, because `.md` was added to it afterwards.
+   */
+  confirmReplace: (file: string) => Promise<boolean>;
+  /** Writes the file through a temporary file and a rename (atomicFile.writeFileAtomic). */
+  write: (file: string, text: string) => Promise<void>;
+  now?: () => Date;
+}
+
+/** Whether anything has this name, a dangling link included. A folder that cannot be read is left to the write to report. */
+const exists = (file: string): Promise<boolean> => lstat(file).then(
+  () => true,
+  () => false,
+);
+
+/** Why a write failed, in words, without any of the file's content. */
+function writeFailureReason(e: unknown): string {
+  switch ((e as NodeJS.ErrnoException)?.code) {
+    case 'EACCES':
+    case 'EPERM':
+    case 'EROFS':
+      return 'permission denied: the folder cannot be written to';
+    case 'ENOSPC':
+      return 'the disk is full';
+    case 'EDQUOT':
+      return 'the disk quota is exceeded';
+    case 'ENOENT':
+      return 'the folder does not exist';
+    case 'EISDIR':
+      return 'a folder has that name';
+    default:
+      return (e as NodeJS.ErrnoException)?.code ?? ((e as Error)?.message || 'it could not be written');
+  }
+}
+
+/**
+ * Export Markdown…: the Runway is read and written as Markdown first, so a
+ * refusal (a locked workspace, a secret-shaped result) comes before any
+ * dialog. Then Save As; cancelling writes nothing. Save As confirms replacing
+ * the name typed; when `.md` is added to that name, replacing a file with the
+ * final name is confirmed here (VERM-279), and declining writes nothing. The file is written to a
+ * temporary file beside the destination and renamed over it, so a failed
+ * write leaves no partial file and any existing file unchanged.
+ */
+export async function exportRunwayMarkdownToFile(deps: RunwayMarkdownSaveDeps, args: unknown): Promise<RunwayMarkdownExportResult> {
+  const read = await readRunwayMarkdownExport(deps, args);
+  if (!read.ok) return read;
+  let file: string | null;
+  try {
+    file = await deps.chooseFile(runwayExportFileName(read.workspaceName, (deps.now ?? (() => new Date()))()));
+  } catch (err) {
+    return { ok: false, code: 'write-failed', error: `The Save dialog could not be shown: ${(err as Error)?.message ?? String(err)}` };
+  }
+  if (!file) return { ok: true, canceled: true };
+  // A name typed without an extension gets .md; one the person chose is kept.
+  try {
+    if (!path.extname(path.basename(file))) {
+      file = `${file}.md`;
+      if ((await exists(file)) && !(await deps.confirmReplace(file))) return { ok: true, canceled: true };
+    }
+    await deps.write(file, read.document.markdown);
+  } catch (err) {
+    return { ok: false, code: 'write-failed', error: `${path.basename(file)} was not written: ${writeFailureReason(err)}. Any file already there is unchanged.` };
+  }
+  const { counts, omitted, issues, exceedsImportLimit } = read.document;
+  return { ok: true, canceled: false, path: file, workspaceName: read.workspaceName, source: read.source, counts, omitted, issues, exceedsImportLimit };
 }

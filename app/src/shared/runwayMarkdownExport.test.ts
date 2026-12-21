@@ -117,7 +117,7 @@ describe('serializeRunwayMarkdown', () => {
   it('names a row it cannot write so that it reads back exactly', () => {
     const doc = run([note('\ttab first'), note('carriage\r\nreturn'), issue('yt:READ-1', 2)]);
     expect(doc.issues.map((i) => [i.code, i.position])).toEqual([
-      ['not-round-trip', 1],
+      ['not-round-trip', 2],
       ['not-round-trip', 3],
     ]);
   });

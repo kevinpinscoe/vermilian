@@ -280,6 +280,9 @@ import { createRunwayClearRecoveryStore } from './services/runwayClear';
 import { createRunwayAddByReference } from './services/runwayAddByReference';
 import { createRunwayImportIdentify, createRunwayImportMatch, type RunwayImportConnection } from './services/runwayImportMatch';
 import { readRunwayMarkdownFile } from './services/runwayMarkdownFile';
+import { exportRunwayMarkdownToFile } from './services/runwayMarkdownExport';
+import { answeredWithin, knownExportWorkspace, SessionWorkspaces } from './services/runwayExportWorkspace';
+import { writeFileAtomic } from './services/atomicFile';
 import { createRunwayMarkdownApply, trackerConnectionKey, type ApplyWorkspaceStore } from './services/runwayMarkdownApply';
 import type { LegacyWorkspaceEditDeps } from './services/legacyWorkspaceEdit';
 import { createLegacyApplyWorkspaces, createPerWorkspaceApplyWorkspaces } from './services/runwayApplyWorkspaces';
@@ -2001,10 +2004,22 @@ export function registerIpc(): void {
     return store ? () => new WorkspaceStore(store).list() : null;
   }
 
+  const sessionWorkspaces = new SessionWorkspaces();
+
   async function workspaceListing(): Promise<ListWorkspaceArticlesResult> {
     if (workspaceStorageMode() === 'machine-local') return listLocalWorkspaces(localWorkspaceList());
+    const { youtrackUrl } = await readConfig();
     const client = await workspaceArticleClient();
-    return client ? workspaceArticles.listWorkspaceArticles(client) : NOT_CONFIGURED_WS;
+    if (!client) return NOT_CONFIGURED_WS;
+    const listed = await workspaceArticles.listWorkspaceArticles(client);
+    // Kept in memory for a Runway export while the articles cannot be read (VERM-279); used for nothing else.
+    if (listed.ok) {
+      sessionWorkspaces.remember(
+        youtrackUrl,
+        listed.workspaces.flatMap((e) => (e.status === 'ok' ? [{ id: e.workspaceId, name: e.document.name, backend: backendContextOf(e.document) }] : [])),
+      );
+    }
+    return listed;
   }
 
   async function workspaceEntry(workspaceId: string): Promise<ReadWorkspaceArticleResult> {
@@ -3875,6 +3890,72 @@ export function registerIpc(): void {
     },
   });
   ipcMain.handle(IPC.runwayMarkdownApply, (_e, args) => applyRunwayImport(args));
+
+  // Export Markdown… (VERM-279, engine VERM-278): the workspace's whole
+  // Runway, read under the write gate and written as Markdown in this
+  // process (services/runwayMarkdownExport.ts), then the native Save As and an
+  // atomic write. Read-only for Vermilian state; no tracker call. The Save
+  // dialog is replaced in the main process by e2e, never shown in tests.
+  // Under per-workspace storage the configuration is in YouTrack articles; when
+  // they cannot be read the export goes by what is already known here (VERM-279).
+  const EXPORT_CONFIG_TIMEOUT_MS = 10_000;
+  const exportOffline = {
+    activeId: readStoredActiveWorkspaceId,
+    known: (id: string) =>
+      knownExportWorkspace(
+        {
+          session: sessionWorkspaces,
+          server: async () => (await readConfig()).youtrackUrl,
+          activeId: readStoredActiveWorkspaceId,
+          localNames: async () => new Map(((await readWorkspaceConfig())?.workspaces ?? []).map((w) => [w.id, w.name])),
+          hasRows: (ws) => openRunwayItemStore().list(ws).length > 0,
+        },
+        id,
+      ),
+  };
+  ipcMain.handle(IPC.runwayMarkdownExport, (e, args) =>
+    exportRunwayMarkdownToFile(
+      {
+        workspaces: async () => {
+          const perWorkspace = workspaceStorageMode() === 'per-workspace';
+          const read = perWorkspace ? await answeredWithin(workspaceChoices().catch(() => null), EXPORT_CONFIG_TIMEOUT_MS) : await workspaceChoices();
+          return read?.listingOk ? read.choices : null;
+        },
+        ...(workspaceStorageMode() === 'per-workspace' ? exportOffline : {}),
+        store: openRunwayItemStore,
+        gate: applicationWriteGate,
+        chooseFile: async (suggestedName) => {
+          const options: Electron.SaveDialogOptions = {
+            title: 'Export Runway as Markdown',
+            defaultPath: path.join(app.getPath('documents'), suggestedName),
+            buttonLabel: 'Export',
+            filters: [{ name: 'Markdown', extensions: ['md'] }],
+            properties: ['createDirectory', 'showOverwriteConfirmation'],
+          };
+          const parent = BrowserWindow.fromWebContents(e.sender);
+          const choice = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+          return choice.canceled || !choice.filePath ? null : choice.filePath;
+        },
+        confirmReplace: async (file) => {
+          const options: Electron.MessageBoxOptions = {
+            type: 'warning',
+            title: 'Export Runway as Markdown',
+            message: `“${path.basename(file)}” already exists. Replace it?`,
+            detail: `.md was added to the name you typed, and ${path.dirname(file)} already has a file with that name. Replacing it overwrites its contents.`,
+            buttons: ['Cancel', 'Replace'],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          };
+          const parent = BrowserWindow.fromWebContents(e.sender);
+          const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+          return response === 1;
+        },
+        write: (file, text) => writeFileAtomic(file, text),
+      },
+      args,
+    ),
+  );
 
   ipcMain.handle(IPC.runwayExportSnapshot, async (e): Promise<RunwayExportSnapshotResult> => {
     try {
