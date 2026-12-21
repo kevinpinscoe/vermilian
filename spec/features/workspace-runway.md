@@ -490,9 +490,23 @@ between computers; finished snapshots may be copied.
       links escaped so they add no References; notes as written when they read back as the same
       note, otherwise as a `vermilian-note` block (above). An empty Runway is the heading alone and
       imports as an empty Runway, with no note.
-- [ ] Only stored identities: a ticket whose link cannot be built from stored data is written by
-      its key (no tracker URL configured) or by its stored ID (a YouTrack internal ID, or a ticket
-      from the other tracker), never with an invented link, and the result names it.
+- [ ] Only stored identities. A ticket stored by its YouTrack internal ID is written
+      `- [ ] [2-45](<server>/issue/2-45 "vermilian-id")` and imports as that ticket under that ID;
+      the link title is what marks it, so a link to an internal ID without it is ordinary text, as
+      before. A ticket whose link cannot be built from stored data is written by its key (no tracker
+      URL known) or by its stored ID (an internal ID with no tracker URL known, since every server
+      has its own `2-45`; a ticket from the other tracker; an ID that is not a ticket ID), never
+      with an invented link, and the result names it. The Runway stores Jira tickets by key only
+      and refuses a numeric Jira ID.
+- [ ] Notes keep their text exactly, leading tabs and spaces included. Carriage returns are the
+      exception: they are written as line feeds, and the result names the note.
+- [ ] Under per-workspace storage, when the configuration articles cannot be read (or do not
+      answer in 10 seconds), the export uses the workspace as last read this session (name, tracker
+      and links, kept in memory only). After a start with no reading it uses what this computer
+      keeps: the workspace last shown, its Runway rows, and its name if the local layout has it;
+      tickets are then written as keys without links, and the result says so. **Runway** stays in
+      the rail for this. With no workspace recorded on this computer the export is refused and says
+      why. Nothing new is stored.
 - [ ] Not represented, and named in the result and the documentation (D1 option (a)): tracker
       priority, tracker dependencies and project associations. Anything else that would not import
       back exactly is named in the result; nothing is lost silently.
@@ -504,7 +518,8 @@ between computers; finished snapshots may be copied.
       credential, fingerprint, credential source, OpenBao location or file path; a result that
       looks like it holds a secret is withheld (`exportViolations`).
 - [ ] A native Save As suggests `<workspace>-runway-YYYYMMDD-HHMMSS.md` (local time,
-      filesystem-safe) and confirms a replacement. The file is written to a temporary file and
+      filesystem-safe) and confirms a replacement of the final file name, also when `.md` is
+      added to the name typed. The file is written to a temporary file and
       renamed, so a failed write leaves any existing file unchanged and the reason is shown.
       Cancel writes nothing and is not an error. Success shows the path and the counts of tickets,
       sections and notes.

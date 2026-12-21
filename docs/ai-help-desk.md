@@ -641,18 +641,27 @@ its Runway #, so *Already scheduled as #1* refers to READ-20 here.
 
 **Export Markdown…**, beside **Import from Markdown…** in the Runway view's header, writes the
 workspace's whole Runway to a Markdown (`.md`) file through the system's Save dialog, which
-suggests `<workspace>-runway-YYYYMMDD-HHMMSS.md` and asks before replacing a file. The result
+suggests `<workspace>-runway-YYYYMMDD-HHMMSS.md` and asks before replacing a file. A name typed
+without an extension gets `.md`, and Vermilian asks again if a file with that name exists. The result
 names the file and counts its tickets, sections and notes. Cancelling writes nothing.
 
 - **Everything, in Runway order:** every section, ticket and note, whatever the Affected host filter
-  shows. It is read from the local Runway, so it works with the tracker unreachable and makes no
-  tracker request. It changes nothing in Vermilian or the tracker.
+  shows. It is read from the local Runway, so it works with the tracker unreachable and reads no
+  ticket from the tracker. It changes nothing in Vermilian or the tracker.
+- **YouTrack unreachable with per-workspace storage:** the workspace configuration is in YouTrack
+  too, so the export goes by what is already known. If it was read earlier in this session, the file
+  is the same as usual. If Vermilian was started without it, the rail still shows **Runway**: the
+  export is of the workspace last shown on this computer, tickets are written as keys without links
+  (they still import as tickets), and the heading is the name last saved here, or `Runway`. The
+  result says which. If this computer has no workspace recorded, nothing is exported.
 - **The format is the import format,** so **Import from Markdown…** reads the file back as the same
   Runway (into the same or another workspace; Replace in the preview makes a Runway exactly the file):
   - `## <workspace name>` first; sections as `###` (top level) to `######`, and `#######` for the
     fifth level;
   - each ticket as `- [ ] <ticket URL>` on the workspace's tracker (`- [x]` when Vermilian already
-    knows it is resolved), followed by its summary when the Runway view had already read it;
+    knows it is resolved), followed by its summary when the Runway view had already read it. A ticket
+    stored by its YouTrack internal ID is `[2-45](<ticket URL> "vermilian-id")`; keep that title, it
+    is what makes the line a ticket again;
   - notes as they were written when that reads back as the same note, otherwise in a block that
     keeps the text exactly:
 
@@ -666,9 +675,11 @@ names the file and counts its tickets, sections and notes. Cancelling writes not
   project associations. They are tracker or workspace settings, not Runway data, and the format
   has no place for them; the result lists them every time.
 - **Said in the result, never silently lost:** a ticket written by its key alone (no tracker URL is
-  configured), or by its stored ID when an import cannot read it (a YouTrack internal ID, or a
-  ticket from the other tracker), which re-imports as a note; a note that cannot come back exactly
-  (a line starting with a tab, a carriage return); and a file over 1 MiB, the most an import accepts.
+  known), or by its stored ID when nothing an import reads can name it (a YouTrack internal ID with
+  no tracker URL known, or a ticket from the other tracker), which re-imports as a note; a note with
+  carriage returns, which become line feeds; a ticket indented under another row, which an import
+  places at the top level; a section title with line breaks or extra spaces; a row over 16,384
+  characters; and a file over 1 MiB, the most an import accepts.
 - **Refused, writing nothing:** while an unfinished operation (such as moving workspaces) holds the
   workspace, and when the Runway text looks like it contains a credential — remove it, then export
   again. No credential, credential source, file path or setting is ever written to the file.

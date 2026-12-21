@@ -45,9 +45,15 @@
 //     dedent, no trimming, and nothing inside it is ever a ticket, heading or
 //     list. Keys inside it are code references, as in any fenced block. Any
 //     other info string, or one indented into a list item, is ordinary code.
+//     Tabs are kept as written (VERM-279); line endings are read as `\n`, as
+//     everywhere in the file.
+//   - A top-level list item leading with `[2-45](<link>/issue/2-45
+//     "vermilian-id")` is a scheduled ticket named by its YouTrack internal
+//     ID (VERM-279). The title is what marks it: a link to an internal ID
+//     without it is ordinary text, as it always was.
 
 export interface ScheduleTicket {
-  /** The key as written, or as it appears in the link's path. Not normalised. */
+  /** The key as written, or as it appears in the link's path (a YouTrack internal ID in a marked link). Not normalised. */
   key: string;
   /** The original link text when the ticket was given as a URL, else null. */
   url: string | null;
@@ -136,6 +142,23 @@ function keyFromUrl(text: string): { key: string; host: string } | null {
     return null;
   }
   return KEY_RE.test(key) ? { key, host: url.host.toLowerCase() } : null;
+}
+
+/** The link title that marks a scheduled ticket named by its YouTrack internal ID (VERM-279). */
+export const RUNWAY_INTERNAL_ID_TITLE = 'vermilian-id';
+const INTERNAL_ID_LINK_RE = new RegExp(`^\\[([0-9]+-[0-9]+)\\]\\((https?://[^)\\s]+/issue/([0-9]+-[0-9]+)) "${RUNWAY_INTERNAL_ID_TITLE}"\\)`, 'i');
+
+/** The marked internal-ID link `text` starts with, or null. */
+function leadingInternalIdLink(text: string): Mention | null {
+  const m = INTERNAL_ID_LINK_RE.exec(text);
+  if (!m || m[1] !== m[3]) return null;
+  let host: string;
+  try {
+    host = new URL(m[2]).host.toLowerCase();
+  } catch {
+    return null;
+  }
+  return { start: 0, end: m[0].length, ticket: { key: m[1], url: m[2], host }, inCode: false };
 }
 
 interface Mention {
@@ -264,7 +287,9 @@ interface OpenItem {
 
 /** Parses a Markdown schedule. Never throws; any text produces an outline. */
 export function parseRunwaySchedule(markdown: string): ParsedSchedule {
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n').map(expandTabs);
+  // As written, for the note blocks; every other rule reads them with leading tabs expanded.
+  const written = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const lines = written.map(expandTabs);
   const titles: string[] = [];
   const groups: ScheduleGroup[] = [];
   let current: ScheduleGroup | null = null;
@@ -407,7 +432,7 @@ export function parseRunwaySchedule(markdown: string): ParsedSchedule {
       if (noteBlock) {
         // A VERM-278 note block: its lines exactly, less the opening fence's own indent (CommonMark).
         const closed = end > i && new RegExp(`^ *${marker[0] === '`' ? '`' : '~'}{${marker.length},}[ \\t]*$`).test(lines[end]);
-        const body = lines.slice(i + 1, closed ? end : end + 1).map((l) => l.slice(Math.min(indent, indentOf(l))));
+        const body = written.slice(i + 1, closed ? end : end + 1).map((l) => l.slice(Math.min(indent, indentOf(l))));
         note(lineNo, body.join('\n'), Number(noteBlock[1] ?? 0), 'code');
         codeReferences(i, end);
         i = end;
@@ -487,7 +512,8 @@ export function parseRunwaySchedule(markdown: string): ParsedSchedule {
       if (depth === 0) {
         const box = BOX_RE.exec(content);
         const body = box ? content.slice(box[0].length) : content;
-        const mentions = mentionsIn(body);
+        const internal = leadingInternalIdLink(body);
+        const mentions = internal ? [internal, ...mentionsIn(' '.repeat(internal.end) + body.slice(internal.end))] : mentionsIn(body);
         const lead = mentions[0];
         if (lead?.ticket && lead.start === 0 && !lead.inCode) {
           const id = identity(lead.ticket);

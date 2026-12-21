@@ -11,7 +11,11 @@
  * existing file intact and says why.
  *
  * The native dialogs are replaced in the main process; no real dialog
- * appears. Synthetic keys, names and host names only.
+ * appears. Under per-workspace storage (VERM-279) export also works with the
+ * configuration articles unreadable, after a good reading and from a cold
+ * start; and adding `.md` to the typed name asks before replacing that file.
+ *
+ * Synthetic keys, names and host names only.
  */
 
 import { test, expect, type ElectronApplication, type Page } from '@playwright/test';
@@ -21,6 +25,7 @@ import path from 'node:path';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { PROJECT_FIELD_ENV } from './helpers/projectFieldEnv';
 import { waitForWorkspaceReady } from './helpers/workspaceReady';
+import { WORKSPACE_SCHEMA_VERSION } from '../src/shared/workspaceSchema';
 
 const ENV = { VERMILIAN_E2E_YT_RUNWAY_FIXTURES: '1', ...PROJECT_FIELD_ENV };
 const tid = (page: Page, id: string) => page.locator(`[data-testid="${id}"]`);
@@ -227,5 +232,98 @@ test.describe('Export Markdown… (VERM-279)', () => {
     } finally {
       fs.chmodSync(ro, 0o700);
     }
+  });
+
+  test('per-workspace storage with the configuration articles unreadable: after a good reading, then from a cold start', async () => {
+    test.setTimeout(120_000);
+    const doc = {
+      schema: WORKSPACE_SCHEMA_VERSION,
+      workspaceId: 'ws-e2eexport279',
+      name: 'Exported',
+      order: 0,
+      backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: 'youtrack-1' },
+      ai: { credentialRef: null },
+      folders: [{ id: 'folder-a', name: 'Projects', order: 0, parentId: null, projectIds: ['0-e1'] }],
+      boards: {},
+      dismissals: {},
+    };
+    const env = {
+      ...ENV,
+      VERMILIAN_E2E_WORKSPACE_STORAGE: 'per-workspace',
+      VERMILIAN_E2E_WS_ARTICLES: JSON.stringify([{ summary: `_vermilian-ws-${doc.workspaceId}`, content: JSON.stringify(doc) }]),
+    };
+    const userData = freshUserDataDir();
+    app = await launchAppWithUserDataDir(userData, env);
+    let page = await app.firstWindow();
+    await waitForWorkspaceReady(page);
+    const active = await page.evaluate(() => window.vermilian.getActiveWorkspace());
+    expect(active.storage).toBe('per-workspace');
+    await page.evaluate((id) => window.vermilian.setActiveWorkspace(id), active.workspaceId);
+    await seed(page, active.workspaceId, [...RUNWAY, { note: '\ttabbed' }]);
+    await openRunway(page);
+    const dir = scratchDir();
+
+    // The articles stop answering; the view stays open.
+    await page.evaluate(() => window.vermilian.debugSetTicketFaults!({ 'articles:list': 'network' }));
+    const warm = path.join(dir, 'warm.md');
+    await stubSave(app, warm);
+    await tid(page, 'runway-export-markdown').click();
+    await expect(tid(page, 'runway-export-success')).toContainText('4 tickets, 4 sections and 4 notes');
+    await expect(tid(page, 'runway-export-details')).toContainText('as they were read earlier in this session');
+    const warmText = fs.readFileSync(warm, 'utf8');
+    expect(warmText.startsWith(`## ${active.workspaceName}\n`)).toBe(true);
+    expect(warmText).toContain('/issue/TEST-4');
+    expect(warmText).toContain('\n\ttabbed\n');
+
+    // A new start with the articles never readable: no workspace is listed, and its Runway still exports.
+    await app.close();
+    app = await launchAppWithUserDataDir(userData, { ...env, VERMILIAN_E2E_TICKET_FAULTS: JSON.stringify({ 'articles:list': 'network' }) });
+    page = await app.firstWindow();
+    await openRunway(page);
+    expect((await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId).toBe('');
+    const cold = path.join(dir, 'cold.md');
+    await stubSave(app, cold);
+    await tid(page, 'runway-export-markdown').click();
+    await expect(tid(page, 'runway-export-success')).toContainText('4 tickets, 4 sections and 4 notes');
+    await expect(tid(page, 'runway-export-details')).toContainText('Tickets are written as keys without links');
+    const coldText = fs.readFileSync(cold, 'utf8');
+    expect(coldText).toContain('\n- [ ] TEST-4\n');
+    expect(coldText).not.toContain('://');
+  });
+
+  test('.md added to the typed name asks before replacing the file of that name', async () => {
+    app = await launchAppWithUserDataDir(freshUserDataDir(), ENV);
+    const page = await app.firstWindow();
+    await waitForWorkspaceReady(page);
+    const first = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
+    await seed(page, first, [{ issue: 'yt:TEST-1' }]);
+    await openRunway(page);
+    const dir = scratchDir();
+    const existing = path.join(dir, 'plan.md');
+    fs.writeFileSync(existing, 'keep me');
+    await stubSave(app, path.join(dir, 'plan'));
+    const answer = (response: number) =>
+      app!.evaluate(({ dialog }, r) => {
+        const g = globalThis as unknown as { __asked: string[] };
+        g.__asked ??= [];
+        const stub = async (...args: unknown[]) => {
+          g.__asked.push((args[args.length - 1] as { message: string }).message);
+          return { response: r, checkboxChecked: false };
+        };
+        (dialog as unknown as { showMessageBox: typeof stub }).showMessageBox = stub;
+      }, response);
+
+    await answer(0);
+    await tid(page, 'runway-export-markdown').click();
+    await expect.poll(() => app!.evaluate(() => (globalThis as unknown as { __asked: string[] }).__asked)).toEqual(['“plan.md” already exists. Replace it?']);
+    await expect(tid(page, 'runway-export-markdown')).toBeEnabled();
+    await expect(tid(page, 'runway-export-result')).toHaveCount(0);
+    expect(fs.readFileSync(existing, 'utf8')).toBe('keep me');
+
+    await answer(1);
+    await tid(page, 'runway-export-markdown').click();
+    await expect(tid(page, 'runway-export-success')).toContainText(existing);
+    expect(fs.readFileSync(existing, 'utf8')).toContain('/issue/TEST-1');
+    expect(fs.readdirSync(dir)).toEqual(['plan.md']);
   });
 });

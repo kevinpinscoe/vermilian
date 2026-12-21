@@ -18,6 +18,8 @@
 //   ### … ###### <section>          depth 0–3
 //   ####### <section>               depth 4 (the VERM-278 amendment)
 //   - [ ] <ticket URL> — <summary>   a ticket; `[x]` when known resolved
+//   - [ ] [2-45](<ticket URL> "vermilian-id")   a ticket stored by its
+//                                   YouTrack internal ID (VERM-279)
 //   <note as written>               when it reads back as exactly that note
 //   ```vermilian-note depth=N       any other note (the VERM-278 amendment):
 //   <note text, verbatim>           its lines exactly, never a ticket,
@@ -35,9 +37,9 @@
 // message and the documentation.
 
 import { RUNWAY_IMPORT_MAX_TEXT, RUNWAY_MARKDOWN_MAX_BYTES } from './runwayImport';
-import { parseRunwaySchedule, type ScheduleRow } from './runwaySchedule';
+import { parseRunwaySchedule, RUNWAY_INTERNAL_ID_TITLE, type ScheduleRow } from './runwaySchedule';
 import { jiraIssueUrl, youtrackIssueUrl } from './jiraIssue';
-import { decodeIssueId, type TrackerKind } from './tracker';
+import { decodeIssueId, isYouTrackInternalId, type TrackerKind } from './tracker';
 import { exportViolations, normaliseTrackerServer, type ExportViolation } from './trackerIdentity';
 
 /** One stored Runway row, as runway_item holds it. */
@@ -79,10 +81,11 @@ export const RUNWAY_EXPORT_OMISSION_LABEL: Readonly<Record<RunwayExportOmission,
 /**
  * Something about one row the reader of the file should know:
  *   ticket-without-link  the ticket was written by its stored identity only:
- *                        as its key (no tracker URL is configured), or as its
- *                        stored ID when no key the importer reads exists (a
- *                        YouTrack internal ID, or a ticket from the other
- *                        tracker). A stored ID re-imports as a note.
+ *                        as its key (no tracker URL is known), or as its
+ *                        stored ID when nothing the importer reads can name
+ *                        it (a YouTrack internal ID with no tracker URL, a
+ *                        ticket from the other tracker, or an ID that is not a
+ *                        ticket ID). A stored ID re-imports as a note.
  *   not-round-trip       the row will not import back exactly as it is stored
  *   too-long-for-import  its text is longer than one import row may be
  */
@@ -222,6 +225,16 @@ function readsBack(planned: readonly Planned[]): boolean {
   return rows.length === planned.length && planned.every((p, i) => sameReadback(rows[i], p.expect));
 }
 
+/** Whether a line schedules exactly this ticket and adds no reference. */
+function schedules(line: string, key: string, url: string | null): boolean {
+  const g = parseRunwaySchedule(`## Runway\n\n${line}\n`).groups[0];
+  const r = g?.rows[0];
+  return g !== undefined && g.rows.length === 1 && g.references.length === 0 && r.kind === 'ticket' && r.ticket.key === key && r.ticket.url === url;
+}
+
+/** Text with the only line ending the importer keeps. */
+const lineFeeds = (text: string) => text.replace(/\r\n?/g, '\n');
+
 /** Writes one workspace's Runway as Markdown. Never throws on row content. */
 export function serializeRunwayMarkdown(input: RunwayExportInput): RunwayExportDocument {
   const name = oneLine(input.workspaceName) || 'Runway';
@@ -235,14 +248,19 @@ export function serializeRunwayMarkdown(input: RunwayExportInput): RunwayExportD
     const decoded = decodeIssueId(row.itemId);
     const info = known[row.itemId];
     const box = info?.resolved === true ? '[x]' : '[ ]';
-    const readable = decoded !== null && decoded.kind === input.tracker.kind && /^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/.test(decoded.localId);
+    const own = decoded !== null && decoded.kind === input.tracker.kind;
+    const internalId = own && decoded.kind === 'youtrack' && isYouTrackInternalId(decoded.localId);
+    // An internal ID names a ticket only on its own server, so it is written as a marked link or not at all.
+    const internalUrl = internalId && base !== null ? youtrackIssueUrl(base, decoded.localId) : null;
+    const internalLink = internalUrl === null ? null : `[${decoded?.localId}](${internalUrl} "${RUNWAY_INTERNAL_ID_TITLE}")`;
+    const readable = own && (!internalId || (internalLink !== null && schedules(`- ${box} ${internalLink}`, decoded.localId, internalUrl)));
     if (!decoded || !readable) {
       // No key the importer can read: the stored identity alone, as text.
       const why = !decoded
-        ? 'its stored ID is not a ticket ID'
+        ? 'its stored ID is not a YouTrack or Jira ticket ID Vermilian can read'
         : decoded.kind !== input.tracker.kind
           ? `it is a ${decoded.kind === 'jira' ? 'Jira' : 'YouTrack'} ticket on a ${input.tracker.kind === 'jira' ? 'Jira' : 'YouTrack'} workspace`
-          : 'it is stored by its YouTrack internal ID, which an import cannot read';
+          : 'it is stored by its YouTrack internal ID, which names a ticket only on its own server, and that server’s address is not known here';
       const chunk = `- ${box} ${row.itemId}`;
       return {
         position,
@@ -261,16 +279,14 @@ export function serializeRunwayMarkdown(input: RunwayExportInput): RunwayExportD
       };
     }
     const key = decoded.localId;
-    const url = base === null ? null : decoded.kind === 'jira' ? jiraIssueUrl(base, key) : youtrackIssueUrl(base, key);
-    const lead = url ?? key;
+    const url = internalId ? internalUrl : base === null ? null : decoded.kind === 'jira' ? jiraIssueUrl(base, key) : youtrackIssueUrl(base, key);
+    const lead = internalLink ?? url ?? key;
     let chunk = `- ${box} ${lead}`;
     const summary = typeof info?.summary === 'string' ? escapeSummary(info.summary) : '';
     if (summary) {
       const withSummary = `${chunk} — ${summary}`;
       // Keep the summary only when the line still schedules this ticket and adds no reference.
-      const g = parseRunwaySchedule(`## Runway\n\n${withSummary}\n`).groups[0];
-      const r = g?.rows[0];
-      if (g && g.rows.length === 1 && g.references.length === 0 && r.kind === 'ticket' && r.ticket.key === key && r.ticket.url === url) chunk = withSummary;
+      if (schedules(withSummary, key, url)) chunk = withSummary;
     }
     return {
       position,
@@ -286,7 +302,7 @@ export function serializeRunwayMarkdown(input: RunwayExportInput): RunwayExportD
               position,
               itemId: row.itemId,
               written: 'key',
-              message: `Row ${position} (${key}) is written as its key alone: this workspace has no tracker URL configured.`,
+              message: `Row ${position} (${key}) is written as its key alone: this workspace’s tracker URL is not configured, or not known here.`,
             }
           : undefined,
     };
@@ -320,7 +336,7 @@ export function serializeRunwayMarkdown(input: RunwayExportInput): RunwayExportD
           listAfter: [],
         };
       } else {
-        const text = row.text ?? '';
+        const text = lineFeeds(row.text ?? '');
         const block: Planned = {
           position,
           source: row,
@@ -401,6 +417,9 @@ export function serializeRunwayMarkdown(input: RunwayExportInput): RunwayExportD
     if (p.source.kind === 'section' && (text !== oneLine(text) || text === '')) {
       issues.push({ code: 'not-round-trip', position: p.position, kind: 'section', message: `Row ${p.position} is a section whose title spans lines or has surrounding spaces; it is written on one line.` });
     }
+    if (p.source.kind === 'note' && text !== lineFeeds(text)) {
+      issues.push({ code: 'not-round-trip', position: p.position, kind: 'note', message: `Row ${p.position} is a note with carriage returns; its line endings are written as line feeds, the only ones an import keeps.` });
+    }
     const writtenDepth = p.expect.kind === 'ticket' ? 0 : p.expect.depth;
     if (p.source.kind !== 'issue' && p.source.depth !== writtenDepth) {
       issues.push({ code: 'not-round-trip', position: p.position, kind: p.source.kind, message: `Row ${p.position} has depth ${p.source.depth}; it is written at depth ${writtenDepth}.` });
@@ -440,18 +459,28 @@ export function serializeRunwayMarkdown(input: RunwayExportInput): RunwayExportD
  *   workspace-locked   an unfinished coordinated operation holds the workspace
  *   state-unavailable  whether it is locked cannot be established (fail closed)
  *   secret             the result holds secret-shaped text, so it is withheld
+ *   config-unavailable the workspace configuration could not be read, and nothing here says which workspace this is
  *   read-failed        the Runway could not be read
  */
 export type RunwayMarkdownExportErrorCode =
   | 'invalid-args'
   | 'unknown-workspace'
+  | 'config-unavailable'
   | 'workspace-locked'
   | 'state-unavailable'
   | 'secret'
   | 'read-failed';
 
+/**
+ * Where the workspace's name and tracker came from (VERM-279): its
+ * configuration, read now; the last reading this session; or, when there has
+ * been none, only what this computer keeps, where the tracker's address is
+ * not known (main/services/runwayExportWorkspace.ts).
+ */
+export type RunwayExportWorkspaceSource = 'configuration' | 'session' | 'local';
+
 export type RunwayMarkdownExportReadResult =
-  | { ok: true; workspaceId: string; workspaceName: string; document: RunwayExportDocument }
+  | { ok: true; workspaceId: string; workspaceName: string; source: RunwayExportWorkspaceSource; document: RunwayExportDocument }
   | { ok: false; code: RunwayMarkdownExportErrorCode; error: string };
 
 /** Request bounds for locally known ticket details, checked in the main process. */
@@ -465,6 +494,7 @@ export const RUNWAY_EXPORT_MAX_SUMMARY = 2000;
 // the renderer.
 
 export interface RunwayMarkdownExportArgs {
+  /** '' when the view has no workspace because the configuration could not be read: the one this computer last showed. */
   workspaceId: string;
   /** Ticket summaries and resolved state the renderer already holds; never fetched for the export. */
   known?: Record<string, RunwayExportTicketInfo>;
@@ -477,6 +507,9 @@ export type RunwayMarkdownExportResult =
       canceled: false;
       /** The file written: absolute path. */
       path: string;
+      /** The `##` heading written, and where the workspace's name and tracker came from. */
+      workspaceName: string;
+      source: RunwayExportWorkspaceSource;
       counts: RunwayExportDocument['counts'];
       omitted: RunwayExportOmission[];
       issues: RunwayExportIssue[];

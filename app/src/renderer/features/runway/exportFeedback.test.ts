@@ -8,6 +8,8 @@ describe('exportFeedback (VERM-279)', () => {
       ok: true,
       canceled: false,
       path: '/home/someone/Documents/Reader-runway-20261219-101500.md',
+      workspaceName: 'Reader',
+      source: 'configuration',
       counts: { tickets: 3, sections: 1, notes: 0 },
       omitted: ['tracker-priority', 'tracker-dependencies', 'project-associations'],
       issues: [{ code: 'ticket-without-link', position: 2, itemId: 'yt:2-45', written: 'stored-id', message: 'Row 2 (yt:2-45) is written as its stored ID.' }],
@@ -22,6 +24,27 @@ describe('exportFeedback (VERM-279)', () => {
         'Row 2 (yt:2-45) is written as its stored ID.',
       ],
     });
+  });
+
+  it('written without the workspace configuration: says where the name and links came from, once', () => {
+    const at = (source: 'session' | 'local', workspaceName: string) =>
+      exportFeedback({
+        ok: true,
+        canceled: false,
+        path: '/tmp/x.md',
+        workspaceName,
+        source,
+        counts: { tickets: 1, sections: 0, notes: 0 },
+        omitted: [],
+        issues: [
+          { code: 'ticket-without-link', position: 1, itemId: 'yt:READ-1', written: 'key', message: 'key message' },
+          { code: 'ticket-without-link', position: 2, itemId: 'yt:2-45', written: 'stored-id', message: 'stored-id message' },
+        ],
+        exceedsImportLimit: false,
+      });
+    expect(at('session', 'Reader')).toMatchObject({ details: [expect.stringMatching(/could not be read.*“Reader”.*earlier in this session/), 'key message', 'stored-id message'] });
+    expect(at('local', 'Reader')).toMatchObject({ details: [expect.stringMatching(/keys without links.*“Reader”, the name last saved on this computer/), 'stored-id message'] });
+    expect(at('local', '')).toMatchObject({ details: [expect.stringMatching(/“Runway”, because the workspace’s name is not known here/), 'stored-id message'] });
   });
 
   it('a cancelled Save As says nothing; a failure says why', () => {

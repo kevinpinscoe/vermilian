@@ -160,7 +160,10 @@ export function RunwayView({ workspaceId, workspaceName, tracker, searchScope, o
   // Export Markdown… (VERM-279): beside the import action, its result under the header.
   const markdownExport = useRunwayMarkdownExport(workspaceId, tickets.data);
 
-  const itemsError = items.data && !items.data.ok ? items.data.error : items.error ? String(items.error) : null;
+  // No workspace: its configuration could not be read (VERM-279).
+  const itemsError = workspaceId === ''
+    ? 'The workspaces could not be read from YouTrack, so this Runway cannot be shown now. Export Markdown… still writes the Runway last shown on this computer.'
+    : items.data && !items.data.ok ? items.data.error : items.error ? String(items.error) : null;
   const readError = tickets.data && !tickets.data.ok ? tickets.data.error : tickets.error ? String(tickets.error) : null;
   const stored = useMemo(() => (items.data?.ok ? items.data.items : []), [items.data]);
   const rows = useMemo(

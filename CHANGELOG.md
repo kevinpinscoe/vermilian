@@ -24,10 +24,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file and a rename, so a failed write leaves any existing file intact. The result shows the path,
   the ticket, section and note counts and the field kinds the format leaves out; cancelling writes
   nothing. Summaries the Runway view has already read go into the file; nothing is fetched for it.
+  - A ticket stored by its YouTrack internal ID is written as a marked link and imports as the same
+    ticket under the same ID. Without a known server address it is written as its stored ID and named.
+  - Note text comes back exactly, leading tabs included; only carriage returns become line feeds,
+    and the result names the note.
+  - It works under per-workspace storage while the configuration articles cannot be read: from the
+    last reading this session, or, after a start without one, for the workspace last shown on this
+    computer, with tickets as keys. Nothing new is stored.
+  - When `.md` is added to the name typed, replacing a file of that final name is confirmed too.
 - **Runway Markdown grammar: two backward-compatible additions** (VERM-278, authorized by Kevin
   on 2026-12-17) so every stored row has a written form: `#######` (seven `#`) is a section at
   depth 4, and a fenced block with the info string `vermilian-note` (optionally `depth=N`, 0–4)
-  is one note holding exactly its lines, never read as a ticket, heading or list. Every other
+  is one note holding exactly its lines, never read as a ticket, heading or list. VERM-279 adds a
+  ticket link marked with the title `vermilian-id`, for a YouTrack internal ID. Every other
   Markdown file imports exactly as before.
 - **File ▸ Backup…: Vermilian's local application state in one ZIP** (VERM-271, VERM-270).
   A new File menu (the Edit, View and Window menus are unchanged) saves a timestamped

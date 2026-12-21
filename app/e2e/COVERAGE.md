@@ -159,6 +159,9 @@ below).
 | Export Markdown… beside Import; the whole Runway in Runway order with the Affected host filter active; Save As suggests `<workspace>-runway-YYYYMMDD-HHMMSS.md` and confirms a replacement; success shows path, counts and omitted field kinds | ✅ E2E | `runway-markdown-export.spec.ts` "beside Import; the whole Runway with a filter active; …" |
 | Re-import of the exported file into a second workspace reproduces the Runway | ✅ E2E | same test (kind, order, depth, text, identity); round trip of every escaping and depth fixture through Replace in `src/main/services/runwayMarkdownExport.test.ts` |
 | Tracker unavailable: export succeeds, no tracker read; Cancel writes nothing; a read-only folder leaves the existing file intact and shows why | ✅ E2E | `runway-markdown-export.spec.ts` "offline: …" |
+| Per-workspace storage with the configuration articles unreadable: export after a good reading keeps name and links; from a cold start the Runway entry stays and tickets are keys; tabs in a note kept | ✅ E2E | `runway-markdown-export.spec.ts` "per-workspace storage with the configuration articles unreadable: …"; every source and refusal in `src/main/services/runwayMarkdownExport.test.ts` |
+| `.md` added to the typed name asks before replacing the file of that name | ✅ E2E | `runway-markdown-export.spec.ts` ".md added to the typed name asks …" |
+| A YouTrack internal ID, leading tabs and carriage returns through export and import | ✅ Unit | `src/main/services/runwayMarkdownExport.test.ts`, `src/main/services/runwayImportMatch.test.ts` |
 | Refused while locked; database byte-identical; workspace isolation; credential exclusion | ✅ Unit | `src/main/services/runwayMarkdownExport.test.ts` |
 | No agent, tmux or ConTower | ✅ E2E | `runway-process-boundary.spec.ts` step 6 `runwayMarkdownExport` |
 
