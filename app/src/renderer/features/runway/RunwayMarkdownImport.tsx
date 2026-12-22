@@ -36,7 +36,7 @@
 // one transaction, and Restore is offered above the Runway afterwards.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useQueries, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AttentionBox, Button, Modal, ModalBasicLayout, ModalContent, ModalHeader, Text } from '@vibe/core';
 import { parseRunwaySchedule, type ScheduleReferenceCue, type ScheduleReferenceReason } from '../../../shared/runwaySchedule';
 import {
@@ -81,7 +81,10 @@ import type { RunwayReplacePlan } from '../../../shared/runwayImportReplace';
 import { destinationRows, type RunwayAppendPlan } from '../../../shared/runwayImportAppend';
 import { IMPORT_IDENTITY_QUERY_KEY, RUNWAY_ITEMS_QUERY_KEY } from './api';
 import { RUNWAY_CLEAR_RECOVERY_QUERY_KEY } from './RunwayClear';
-import { ACTIVE_WORKSPACE_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY } from '../workspace-nav/api';
+import { ACTIVE_WORKSPACE_QUERY_KEY, WORKSPACE_CONFIG_QUERY_KEY, useActiveWorkspace, useWorkspaceConfig } from '../workspace-nav/api';
+import { groupProjects, planProjects, projectsSummary, type GroupProjectsView, type ProjectChoices } from './importProjects';
+import { ImportProjectsPanel } from './ImportProjectsPanel';
+import { ImportRecoveryPanel } from './ImportRecoveryPanel';
 import { useToastStore } from '../../stores/toast';
 import modalLayout from '../../components/ModalLayout.module.css';
 import styles from './RunwayMarkdownImport.module.css';
@@ -108,6 +111,9 @@ const REASON: Record<ScheduleReferenceReason, string> = {
 };
 
 const CUE: Record<ScheduleReferenceCue, string> = { see: 'after “see”', 'moved to': 'after “moved to”', 'replaced by': 'after “replaced by”' };
+
+/** Import associations awaiting Kevin's choice (VERM-148). */
+export const IMPORT_ASSOCIATION_AWAITING_QUERY_KEY = ['runway-import-association', 'awaiting'] as const;
 
 /** The Workspace selector's value for a proposed new workspace. */
 const NEW = '__new__';
@@ -212,12 +218,42 @@ export function RunwayMarkdownImport({ fileName, text, activeWorkspaceId, worksp
     if (i >= 0) void identities[i]?.refetch();
     if (i >= 0 && destinationViews[id]?.state === 'failed') void runwayLists[i]?.refetch();
   };
+  // Add referenced projects to workspace (VERM-148): machine-local only; each destination's projects read for the preview.
+  const storage = useActiveWorkspace().data?.storage ?? 'legacy';
+  const [projectChoices, setProjectChoices] = useState<ProjectChoices>({});
+  useEffect(() => setProblems({}), [projectChoices]);
+  // The destination's projects as the rail shows them; the same folders Apply reads again (VERM-147).
+  const workspaceConfig = useWorkspaceConfig();
+  const membersOf = (id: string | null): string[] | null => {
+    if (!id || !workspaceConfig.data) return null;
+    const ws = workspaceConfig.data.workspaces.find((w) => w.id === id);
+    return ws ? ws.folders.flatMap((f) => f.projectIds) : null;
+  };
+  const projectViews: Record<string, GroupProjectsView | null> = {};
+  for (const g of groups ?? []) projectViews[g.groupKey] = groupProjects(g, state?.checks[g.groupKey], membersOf(destinationOf(g)), storage, projectChoices);
+  const projects = planProjects(projectViews);
+  const projectsPending = Object.values(projectViews).some((v) => v?.membershipPending);
+  const projectCount = projectsSummary(projectViews);
+  // An earlier import with projects that did not finish: shown, and no other Apply until Kevin chooses.
+  const awaiting = useQuery({
+    queryKey: IMPORT_ASSOCIATION_AWAITING_QUERY_KEY,
+    queryFn: () => window.vermilian.runwayImportAssociationAwaiting(),
+    enabled: storage === 'machine-local',
+    refetchInterval: (q) => (q.state.data === null ? 2000 : false),
+  });
+  const unfinished = awaiting.data ?? [];
   const blockers = groups && state ? applyBlockers(groups, state.checks, options, destinationViews, modes) : {};
-  const ready = Boolean(groups && state && canApply(groups, blockers, state.checks, destinationViews, modes));
+  const ready = Boolean(groups && state && canApply(groups, blockers, state.checks, destinationViews, modes, projects)) && !projectsPending && unfinished.length === 0;
+  async function afterRecovery() {
+    await queryClient.invalidateQueries({ queryKey: IMPORT_ASSOCIATION_AWAITING_QUERY_KEY });
+    await queryClient.invalidateQueries({ queryKey: IMPORT_IDENTITY_QUERY_KEY });
+    for (const id of destinations) await queryClient.invalidateQueries({ queryKey: RUNWAY_ITEMS_QUERY_KEY(id) });
+    await queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
+  }
 
   async function runApply() {
     if (!groups || !state) return;
-    const plan = applyPlan(groups, state.checks, destinationViews, modes);
+    const plan = applyPlan(groups, state.checks, destinationViews, modes, projects);
     if (!plan) return;
     applyingRef.current = true;
     setApplying(true);
@@ -228,7 +264,7 @@ export function RunwayMarkdownImport({ fileName, text, activeWorkspaceId, worksp
       if (result.ok) {
         await queryClient.invalidateQueries({ queryKey: WORKSPACE_CONFIG_QUERY_KEY });
         await queryClient.invalidateQueries({ queryKey: ACTIVE_WORKSPACE_QUERY_KEY });
-        for (const w of result.workspaces) {
+            for (const w of result.workspaces) {
           await queryClient.invalidateQueries({ queryKey: RUNWAY_ITEMS_QUERY_KEY(w.workspaceId) });
           if (w.replaced) await queryClient.invalidateQueries({ queryKey: RUNWAY_CLEAR_RECOVERY_QUERY_KEY(w.workspaceId) });
         }
@@ -245,6 +281,8 @@ export function RunwayMarkdownImport({ fileName, text, activeWorkspaceId, worksp
       for (const id of destinations) await queryClient.invalidateQueries({ queryKey: RUNWAY_ITEMS_QUERY_KEY(id) });
       await queryClient.invalidateQueries({ queryKey: IMPORT_IDENTITY_QUERY_KEY });
       setProblems(byGroup);
+      // Not complete (VERM-147): what was applied, and the unfinished operation, which now waits in the recovery display.
+      if (result.code === 'association-incomplete') await afterRecovery();
       if (result.code !== 'review' || result.remaining.length > 0) setApplyError(result);
     } catch (err) {
       setApplyError({ ok: false, code: 'write-failed', error: err instanceof Error ? err.message : String(err), problems: [], backupPath: null, remaining: [] });
@@ -305,17 +343,46 @@ export function RunwayMarkdownImport({ fileName, text, activeWorkspaceId, worksp
                 }}
                 append={destinationOf(g) && !replaces(g, modes) ? (groupAppend(g, state?.checks[g.groupKey], destinationViews) ?? null) : null}
                 replace={replaces(g, modes) ? (groupReplace(g, state?.checks[g.groupKey], destinationViews) ?? null) : null}
-                nothingNew={!g.skipped && Boolean(state) && addsNothing(g, state?.checks[g.groupKey], destinationViews, modes)}
+                nothingNew={!g.skipped && Boolean(state) && addsNothing(g, state?.checks[g.groupKey], destinationViews, modes, projects)}
                 runwayNumberOf={replaces(g, modes) ? null : runwayNumbers(g, state?.checks[g.groupKey], destinationViews)}
                 onRetryRunway={() => {
                   const d = destinationOf(g);
                   if (d && !applyingRef.current) retryIdentity(d);
                 }}
+                projects={projectViews[g.groupKey] ?? null}
+                onProjectsToggle={(on) => {
+                  if (!applyingRef.current) setProjectChoices((prev) => ({ ...prev, [g.groupKey]: { ...prev[g.groupKey], on } }));
+                }}
+                onProjectSelect={(id, selected) => {
+                  if (applyingRef.current) return;
+                  setProjectChoices((prev) => {
+                    const off = new Set(prev[g.groupKey]?.deselected ?? []);
+                    if (selected) off.delete(id);
+                    else off.add(id);
+                    return { ...prev, [g.groupKey]: { ...prev[g.groupKey], deselected: [...off] } };
+                  });
+                }}
               />
             ))}
+            <ImportRecoveryPanel items={unfinished} workspaces={options} frozen={applying} onDecided={afterRecovery} />
+            {unfinished.length > 0 && (
+              <Text type="text2" className={styles.status} data-testid="import-recovery-blocks">
+                Choose what to do with the unfinished import above before applying another.
+              </Text>
+            )}
             {applyError && (
               <div className={styles.failure} data-testid="import-apply-error">
-                <AttentionBox className={modalLayout.attention} type="negative" title="The import was not applied" text={applyError.error} />
+                <AttentionBox
+                  className={modalLayout.attention}
+                  type="negative"
+                  title={applyError.code === 'association-incomplete' ? 'The import is not complete' : 'The import was not applied'}
+                  text={applyError.error}
+                />
+                {applyError.code === 'association-incomplete' && (applyError.applied?.length ?? 0) > 0 && (
+                  <Text type="text2" data-testid="import-apply-partial">
+                    Applied: {applyError.applied?.map((w) => w.name).join(', ')}
+                  </Text>
+                )}
                 {applyError.remaining.length > 0 && (
                   <div data-testid="import-apply-remaining">
                     <Text type="text2">The cleanup of these workspaces could not be confirmed:</Text>
@@ -339,6 +406,11 @@ export function RunwayMarkdownImport({ fileName, text, activeWorkspaceId, worksp
                   </Text>
                 )}
               </div>
+            )}
+            {projectCount && (
+              <Text type="text2" className={styles.status} data-testid="import-projects-summary">
+                {projectCount}
+              </Text>
             )}
             <div className={styles.footer}>
               <Button size="small" kind="tertiary" disabled={edits === 0 || applying} onClick={() => session.current?.undo()} data-testid="import-undo">
@@ -386,12 +458,16 @@ interface GroupSectionProps {
   runwayNumberOf: ((previewNumber: number) => number | null) | null;
   /** Reads the destination's Runway and saved tickets again. */
   onRetryRunway(): void;
+  /** Add referenced projects to workspace (VERM-148); null until the group is checked. */
+  projects: GroupProjectsView | null;
+  onProjectsToggle(on: boolean): void;
+  onProjectSelect(membershipId: string, selected: boolean): void;
 }
 
 /** Blockers already shown another way (the choose and checking lines). */
 const SHOWN_ELSEWHERE: readonly ApplyBlocker[] = ['waiting', 'checking'];
 
-function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen, blockers, problems, mode, onMode, append, replace, nothingNew, runwayNumberOf, onRetryRunway }: GroupSectionProps) {
+function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen, blockers, problems, mode, onMode, append, replace, nothingNew, runwayNumberOf, onRetryRunway, projects, onProjectsToggle, onProjectSelect }: GroupSectionProps) {
   const numberOf: NumberOf = useMemo(
     () =>
       runwayNumberOf
@@ -584,6 +660,8 @@ function GroupSection({ group, groups, workspaces, check, apply, onRetry, frozen
           </label>
         </div>
       )}
+
+      {projects && <ImportProjectsPanel view={projects} frozen={frozen} onToggle={onProjectsToggle} onSelect={onProjectSelect} />}
 
       {group.target.kind === 'new' && group.name === null && renaming === null && (
         <Text type="text2" className={styles.status} data-testid="import-needs-name">

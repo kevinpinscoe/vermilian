@@ -250,3 +250,16 @@
   margin: 0;
   padding-left: 16px;
 }
+
+/* Add referenced projects to workspace (VERM-148). */
+.projects {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+.projectList {
+  margin: 0;
+  padding-left: 20px;
+}

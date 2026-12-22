@@ -49,7 +49,7 @@ export const LOCAL_WORKSPACE_SUBKEYS = ['active', 'config', 'storage-status', 'u
 export const LOCAL_DATA_ROOTS = [
   'tracker-context', 'config', 'cred-status', 'settings-damage', 'openbao-state', 'board-config',
   'credential-ref-status', 'credential-ref-save-error', 'runway-items', 'runway-clear-recovery',
-  'priorityDesk', 'save-workspace-config', 'saveConfig', 'move-recovery',
+  'priorityDesk', 'save-workspace-config', 'saveConfig', 'move-recovery', 'runway-import-association',
 ] as const;
 
 /**
