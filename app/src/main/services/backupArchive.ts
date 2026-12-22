@@ -4,7 +4,9 @@
 //
 // What goes in is fixed (shared/backupArchive.ts): the two SQLite databases,
 // the settings and workspace files on an allowlist, and a manifest with every
-// file's SHA-256. Credential secrets never do.
+// file's SHA-256. The encrypted credential store and separate secret files
+// never do; the settings files may hold secrets embedded in credential-source
+// commands (BACKUP_CREDENTIAL_WARNING).
 //
 // How each part is captured, reusing what already exists:
 //   - the state database: SQLite's online backup API from the open connection

@@ -50,6 +50,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no partial file and never damages an existing one. Works with a broken tracker connection.
   New dependency: `fflate` 0.8.4 (pure JavaScript, no dependencies, no install scripts).
 
+- **File ▸ Restore…: put back a Backup… ZIP** (VERM-272, VERM-270). Choose a backup in the native
+  file dialog; Vermilian validates it first. From the ZIP's directory alone, before anything is
+  decompressed: no more entries than a backup holds, plain known file names (no path traversal,
+  absolute names, folders or links), no duplicate names even after case and Unicode
+  normalization, and each declared size and their total within fixed limits. Each file is then
+  decompressed with a hard stop at its declared size, and every checksum must match; both
+  databases pass `integrity_check` and none is newer than this build; and the minimum-build
+  guards (VERM-249) apply. The backup's workspace storage mode must be this computer's: a restore
+  never moves a computer between legacy, per-workspace and machine-local storage, and never
+  writes `workspace-storage.json` (ADR-0015). No unfinished operation may hold a workspace lock,
+  and the state database's own restore preview (VERM-175) must pass, so a held or uncertain
+  worklog still refuses. The confirmation names the backup's time, app version and storage mode
+  and what will be replaced. The confirmed restore then holds one exclusive turn of the
+  application write gate, and the settings files and state database queue that some saves reach
+  without it, for its whole apply, any put-back and its result message, so no other write lands
+  between its steps. When it ends in a restart they stay held until the app exits: a queued or
+  background save from before the restore is dropped, never written over the restored data. Inside that turn, before anything changes, everything it
+  described is checked again (no timer or unsaved edit, the backup file, its extracted copy,
+  this computer's settings files, the locks); any change refuses with nothing changed. The restore then goes through the existing paths: the state
+  database restore (keeps a pre-recovery backup), the Runway snapshot import (keeps its
+  pre-import backup), and atomic replacement of each settings file (checked unchanged, kept first
+  as `<file>.pre-restore-…`). If a step fails, including after its replacement already
+  happened, what was changed is put back from the kept copies and verified, and the message lists
+  what was applied, what was put back, anything that could not be put back or verified, and where
+  the kept copies are. Vermilian then restarts on the restored data; an AppImage is started again by
+  its own file, with the same command line. One Backup… or Restore… runs at a time; a second request is refused with a message. Refused while a timer runs or an edit is
+  unsaved. Cancel, an invalid archive or a refusal changes nothing. Nothing is sent to a
+  tracker. The Backup… message, the Restore… confirmation, the manifest, the README and the
+  RUNBOOK all carry the same warning: the encrypted credential store and separate secret files
+  are excluded; configuration may contain sensitive information, including secrets embedded in
+  credential-source commands; backups are unencrypted; keep backups private and restore only
+  archives you trust.
+
 - **Move workspaces to this computer: apply, commit point and crash recovery** (VERM-252,
   ADR-0015 D8 step 5 and D13, I4b). After the preview, *Move selected workspaces…* asks for
   confirmation, then applies the selection from the saved migration source, never from a second

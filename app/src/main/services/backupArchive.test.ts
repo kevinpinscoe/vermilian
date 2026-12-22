@@ -11,6 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  BACKUP_CREDENTIAL_WARNING,
   BACKUP_ENTRY_NAMES,
   BACKUP_MANIFEST_ENTRY,
   TRACKER_CONFIGURATION_NOTE,
@@ -240,6 +241,23 @@ describe('secrets are never archived', () => {
     const cfg = JSON.parse(new TextDecoder().decode(unzipSync(readFileSync(r.path))['app-config.json'])) as Record<string, string>;
     expect(cfg.youtrackTokenFile).toBe(join(secretDir, 'token'));
     expect(cfg.youtrackTokenCommand).toContain('cmd-secret');
+  });
+
+  it('carries a secret embedded in a credential-source command, and its manifest says so (VERM-272)', async () => {
+    // Synthetic: a command with the secret written into it, not read from a file.
+    const inline = 'SYNTHETIC-INLINE-COMMAND-SECRET-272';
+    writeFileSync(join(dataDir, 'app-config.json'), JSON.stringify({ youtrackUrl: 'https://tracker.example', youtrackTokenCommand: `printf %s ${inline}` }));
+    const r = await createBackupArchive(input());
+    if (!r.ok) throw new Error(r.message);
+    const cfg = new TextDecoder().decode(unzipSync(readFileSync(r.path))['app-config.json']);
+    expect(cfg).toContain(inline);
+    // So no statement may say secrets are never in a backup.
+    expect(r.manifest.exclusions[0]).toBe(BACKUP_CREDENTIAL_WARNING);
+    expect(BACKUP_CREDENTIAL_WARNING).toBe(
+      'The encrypted credential store and separate secret files are excluded. Configuration may contain sensitive information, ' +
+        'including secrets embedded in credential-source commands. Backups are unencrypted. Keep backups private and restore only archives you trust.',
+    );
+    for (const text of [...r.manifest.exclusions, ...r.manifest.notes]) expect(text).not.toMatch(/never (included|in it)|secrets .* never/i);
   });
 });
 

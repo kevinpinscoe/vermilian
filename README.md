@@ -169,9 +169,13 @@ against its spec and shipping as of v1.0.0 (see [Status](#status)):
   [Target platforms](#target-platforms)).
 - **Workspace Runways** (new in v1.7.0) — each workspace keeps its own ordered list of tickets, numbered Runway #1, #2, #3…, with section
   headings and notes between them, on this computer. See [Workspace Runways](#workspace-runways).
-- **Backup** — **File ▸ Backup…** saves Vermilian's local data (both databases, settings and
-  workspace files) to one portable ZIP. Credentials are never included. See
-  [Backup](RUNBOOK.md#backup-and-restore-verm-270).
+- **Backup and restore** — **File ▸ Backup…** saves Vermilian's local data (both databases,
+  settings and workspace files) to one portable ZIP, and **File ▸ Restore…** puts it back after
+  checking it. The encrypted credential store and separate secret files are excluded.
+  Configuration may contain sensitive information, including secrets embedded in
+  credential-source commands. **Backups are unencrypted.** Keep backups private and restore only
+  archives you trust. See
+  [Backup and restore](RUNBOOK.md#backup-and-restore-verm-270).
 
 ## Workspace Runways
 
