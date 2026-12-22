@@ -32,6 +32,7 @@ import { WorkspacePrerequisitesModal } from './WorkspacePrerequisitesModal';
 import { MASTER_PLAN_QUERY_KEY } from '../priority-desk/masterPlanApi';
 import { ManageWorkspacesModal } from './ManageWorkspacesModal';
 import { AddProjectsModal, projectListStateOf, type ProjectListState } from './AddProjectsModal';
+import { openedForAnotherWorkspace, shownWorkspace } from './shownWorkspace';
 import styles from './WorkspaceNav.module.css';
 import { readUnassignedExpanded, writeUnassignedExpanded } from './unassignedSection';
 import { layoutWithoutWorkspace } from './workspaceDelete';
@@ -879,7 +880,9 @@ export function WorkspaceNav({
   // The workspace whose master-plan reference is being edited (VERM-48).
   const [masterPlanFor, setMasterPlanFor] = useState<string | null>(null);
   const [prerequisitesFor, setPrerequisitesFor] = useState<string | null>(null);
-  const [showAddProjects, setShowAddProjects] = useState(false);
+  // The workspace Add projects was opened for (VERM-268). The rail can move to
+  // another one while the dialog is open; the dialog never follows it.
+  const [addProjectsFor, setAddProjectsFor] = useState<string | null>(null);
 
   // ── On fresh install: auto-create default workspace config ──────────────────
   // Legacy storage only: per-workspace storage also reports null when its
@@ -915,9 +918,9 @@ export function WorkspaceNav({
   const wasTentative = useRef(false);
   useEffect(() => {
     if (activeContextId && activeContextId !== activeWorkspaceId) {
-      // Before the first answer the first workspace is shown. An answer naming
-      // it changes nothing on screen; any other is a real change of workspace.
-      const firstAnswer = activeWorkspaceId === '' && workspaceConfig.data?.workspaces[0]?.id === activeContextId;
+      // Before the first answer the rail already shows a workspace. An answer
+      // naming it changes nothing on screen; any other is a real change.
+      const firstAnswer = activeWorkspaceId === '' && shownWorkspace(workspaceConfig.data, '')?.id === activeContextId;
       (firstAnswer ? adoptActiveWorkspace : setActiveWorkspace)(activeContextId);
     }
     // Settled after a tentative answer: the rail's list may be a stale null
@@ -976,9 +979,8 @@ export function WorkspaceNav({
   // A cached list being read again is not known either.
   const projectListState: ProjectListState = projectListStateOf(projects, projectsFailure !== null);
 
-  const activeWorkspace =
-    config?.workspaces.find((w) => w.id === activeWorkspaceId) ??
-    config?.workspaces[0];
+  const activeWorkspace = shownWorkspace(config, activeWorkspaceId);
+  const addProjectsWorkspace = addProjectsFor ? config?.workspaces.find((w) => w.id === addProjectsFor) : undefined;
 
   // Drives the empty hint: a workspace can hold folders and still show no
   // projects, so count projects rather than folders.
@@ -1136,7 +1138,9 @@ export function WorkspaceNav({
     const updated = {
       ...base,
       workspaces: [...base.workspaces, newWorkspace],
-      activeWorkspaceId: id,
+      // The new workspace is shown once the switch below has happened, never
+      // named before it (VERM-268).
+      activeWorkspaceId: base.activeWorkspaceId || id,
     };
     void saveConfig.mutateAsync({ config: updated, base: workspaceConfig.data ?? null }).then(() => onRequestSwitchWorkspace(id)).catch(() => undefined);
     return null;
@@ -1229,7 +1233,7 @@ export function WorkspaceNav({
       {config && (
         <WorkspaceSwitcher
           workspaces={config.workspaces}
-          activeId={activeWorkspaceId || config.activeWorkspaceId}
+          activeId={activeWorkspace?.id ?? ''}
           onSwitch={handleSwitchWorkspace}
           onNewWorkspace={handleNewWorkspace}
           onManage={() => setShowManage(true)}
@@ -1384,7 +1388,7 @@ export function WorkspaceNav({
                     type="button"
                     data-testid="add-projects-btn"
                     className={styles.addFolderBtn}
-                    onClick={() => setShowAddProjects(true)}
+                    onClick={() => setAddProjectsFor(activeWorkspace.id)}
                   >
                     + Add projects
                   </button>
@@ -1553,18 +1557,20 @@ export function WorkspaceNav({
       })()}
 
       {/* Add projects picker */}
-      {showAddProjects && config && activeWorkspace && (
+      {addProjectsWorkspace && config && activeWorkspace && (
         <AddProjectsModal
+          key={addProjectsWorkspace.id}
           config={config}
-          workspaceId={activeWorkspace.id}
-          workspaceName={activeWorkspace.name}
+          workspaceId={addProjectsWorkspace.id}
+          workspaceName={addProjectsWorkspace.name}
+          notShown={openedForAnotherWorkspace(addProjectsWorkspace, activeWorkspace, storage === 'legacy')}
           allProjects={allProjects}
           unavailable={projectsFailure?.message ?? null}
           listState={projectListState}
           onRetryList={() => void projects.refetch()}
           shared={sharedMembership}
           sharedAvailable={!sharedMembership && sharedMembershipAvailable}
-          onClose={() => setShowAddProjects(false)}
+          onClose={() => setAddProjectsFor(null)}
           onSave={async (updated, from) => {
             // Awaited, so the picker stays open with its ticks if this fails (VERM-123).
             await saveConfig.mutateAsync({ config: updated, base: from });
@@ -1572,7 +1578,7 @@ export function WorkspaceNav({
             // collapsed — would otherwise swallow the projects they just added,
             // leaving the rail looking exactly as empty as before the save.
             updated.workspaces
-              .find((w) => w.id === activeWorkspace.id)
+              .find((w) => w.id === addProjectsWorkspace.id)
               ?.folders.forEach((f) => { if (f.projectIds.length > 0) expandFolder(f.id); });
           }}
         />

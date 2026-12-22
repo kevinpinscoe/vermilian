@@ -6,6 +6,7 @@ import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 import type { IsolatedProcess } from './helpers/electronLaunch';
 import { freshUserDataDir, launchAppWithUserDataDir, launchSecondInstance, startInstance } from './helpers/launch';
+import { vermilianFiles } from './helpers/profileFiles';
 
 // VERM-174 (ADR-0014 §10): one Vermilian process per application data
 // directory, owned through an OS-level lock (src/main/instanceLock.ts). A
@@ -273,21 +274,6 @@ test('two launches started at the same moment on one directory: one owner, one c
     fs.rmSync(logs, { recursive: true, force: true });
   }
 });
-
-// Vermilian's own files in a data directory (configuration, state and
-// databases), with their size, modification time and a content hash; Chromium's
-// cache and storage are not Vermilian's and are left out.
-function vermilianFiles(dir: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const name of fs.readdirSync(dir)) {
-    const file = path.join(dir, name);
-    if (!/\.(json|sqlite|sqlite-wal|sqlite-shm|sqlite-journal)$/.test(name) || !fs.statSync(file).isFile()) continue;
-    const st = fs.statSync(file);
-    const sum = createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-    out[name] = `${st.size}:${st.mtimeMs}:${sum}`;
-  }
-  return out;
-}
 
 // Waits until the open instance has finished writing its own start-up files.
 async function settled(dir: string): Promise<Record<string, string>> {

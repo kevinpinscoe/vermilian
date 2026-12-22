@@ -653,6 +653,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   layout shown now stays until the save ends. If that first save is refused, the layout also stays,
   and the rail says it could not be saved and offers **Retry**. A ticket opened or a project chosen
   before the active workspace is known also stays.
+- **Add projects saves to the workspace it was opened for** (VERM-268). While Vermilian was still
+  learning which workspace is active (at start-up, or while a fallback was re-checked), the rail
+  could name one workspace above another one's projects, and an open *Add projects* dialog followed
+  the rail to another workspace, ticks included, so Save could add and remove projects in the wrong
+  one and report success. The rail's name and projects now always come from the same workspace, a new
+  workspace is named only once it is shown, and the dialog keeps its workspace. Under per-workspace
+  storage, Save is refused, with the reason, once the project list is another workspace's.
+- **A launch that cannot use its data directory exits with its own code** (VERM-268). About 1 in 30
+  crashed on the way out instead of returning exit code 5, because it exited while Electron was still
+  starting. Nothing was opened or written in either case.
 
 ### Security
 

@@ -236,6 +236,20 @@ describe('startSingleInstance', () => {
     expect(calls).not.toContain('initialize');
   });
 
+  // Electron 45 crashed about 1 time in 30 when app.exit ran inside its ready event (VERM-268).
+  it('an acquisition error never exits inside the ready event, only on a later turn', async () => {
+    const { app, calls, ready } = fakeApp(join(root, 'Vermilian'));
+    const r = startSingleInstance(
+      app,
+      hooks(calls, { claim: () => ({ owner: false, outcome: Promise.resolve({ kind: 'error', message: 'boom', code: 'EIO' }) }) }),
+    );
+    await tick();
+    setImmediate(() => calls.push('ready event over'));
+    ready();
+    await r.settled;
+    expect(calls.slice(-3)).toEqual(['ready event over', 'reportError boom', `exit ${OWNERSHIP_ERROR_EXIT}`]);
+  });
+
   it('never claims when the directory cannot be resolved, and fails closed', async () => {
     const { app, calls, ready } = fakeApp(join(root, 'Vermilian'));
     let claimed = false;

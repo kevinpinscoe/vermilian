@@ -25,7 +25,7 @@ const G = '__verm161';
 /** Puts the app back at its first launch, with the save and later reads held. */
 async function holdFirstLaunch(app: ElectronApplication, page: Page, refuse = 0): Promise<void> {
   await page.waitForSelector('[data-testid="nav-all-tasks"]', { timeout: 15_000 });
-  await app.evaluate(({ ipcMain }, { key, refuse: refusals }) => {
+  await app.evaluate(({ ipcMain, webContents }, { key, refuse: refusals }) => {
     type Handler = (...a: unknown[]) => Promise<unknown>;
     const handlers = (ipcMain as never as { _invokeHandlers: Map<string, Handler> })._invokeHandlers;
     const gate = () => {
@@ -37,9 +37,15 @@ async function holdFirstLaunch(app: ElectronApplication, page: Page, refuse = 0)
     const save = gate();
     const g = { reads: [] as string[], saves: 0, savedOk: false, refuse: refusals, releaseReads: reads.open, releaseSave: save.open };
     (globalThis as never as Record<string, unknown>)[key] = g;
+    // Only the reloaded page is held. The page being left is still finishing its
+    // own first launch, and its save's end reads the layout again: counted here,
+    // that read took the one answer let through, and the reloaded page's first
+    // read was then held for good, with an empty rail (VERM-268).
+    let reloaded = false;
+    webContents.getAllWebContents()[0].once('did-navigate', () => { reloaded = true; });
     const wrap = (name: string, fn: (next: Handler, a: unknown[]) => Promise<unknown>) => {
       const next = handlers.get(name)!;
-      handlers.set(name, (...a: unknown[]) => fn(next, a));
+      handlers.set(name, (...a: unknown[]) => (reloaded ? fn(next, a) : next(...a)));
     };
     wrap('workspace:getConfig', async (next, a) => {
       const answer = g.savedOk ? await next(...a) : null;
@@ -64,6 +70,8 @@ async function holdFirstLaunch(app: ElectronApplication, page: Page, refuse = 0)
       return r;
     });
   }, { key: G, refuse });
+  // The read the page being left can send at any moment until it is gone.
+  await page.evaluate(() => window.vermilian.getWorkspaceConfig());
   await page.reload();
 }
 
