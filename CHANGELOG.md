@@ -377,6 +377,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A deleted workspace leaves the workspace list at once** (VERM-282). Once a delete in Manage
+  workspaces succeeds, the workspace is removed from the list, the switcher and the rail
+  straight away, and the layout is read again even if switching away from it fails, so it is
+  never left listed until a restart. On a computer whose workspaces are kept on this computer
+  (machine-local storage), a delete goes through the delete operation, which this build refuses:
+  the refusal is now shown in the confirmation panel and the workspace stays listed, instead of
+  the workspace disappearing for a moment and coming back with a message about per-workspace
+  storage. Covered by `e2e/workspace-delete-empty.spec.ts` in per-workspace, legacy and
+  machine-local storage, including a relaunch.
+
 - **A workspace whose YouTrack credential does not resolve is no longer shown as empty**
   (VERM-233). Under per-workspace storage, when the active workspace's credential reference did
   not resolve on this computer, its project list, searches and several board reads (Priority
