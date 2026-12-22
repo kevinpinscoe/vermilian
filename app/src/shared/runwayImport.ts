@@ -195,6 +195,16 @@ export interface RunwayImportApplyGroup {
    * showed it retaining, or null for a row it adds (shared/runwayImportReplace.ts).
    */
   destination?: { rows: RunwayDestinationRow[]; append: number[]; keep?: (string | null)[] };
+  /**
+   * An existing destination only (VERM-147, VERM-133): **Add referenced
+   * projects to workspace**, the membership IDs selected (YouTrack project ID,
+   * Jira project key), each the project of a verified ticket in `rows`. Apply
+   * checks that again, adds only the ones the workspace lacks, and never
+   * removes one. Absent or empty: the import adds no project, as before.
+   * Available only where workspaces are stored on this computer
+   * (machine-local, ADR-0015 D13, D4a).
+   */
+  projects?: string[];
 }
 
 export interface RunwayImportApplyArgs {
@@ -230,6 +240,8 @@ export type RunwayImportIdentifyResult =
  *   append-changed      the rows to append are not the ones the preview showed
  *   replace-changed     Replace: the rows retained, added or removed are not
  *                       the ones the preview showed (VERM-225)
+ *   projects-changed    a selected project is no longer the project of a
+ *                       verified ticket in the group (VERM-147)
  */
 export type RunwayImportApplyReason =
   | 'tickets-changed'
@@ -242,7 +254,8 @@ export type RunwayImportApplyReason =
   | 'runway-changed'
   | 'unable-to-verify'
   | 'append-changed'
-  | 'replace-changed';
+  | 'replace-changed'
+  | 'projects-changed';
 
 export interface RunwayImportApplyProblem {
   groupKey: string;
@@ -258,6 +271,24 @@ export interface RunwayImportAppliedWorkspace {
   /** Its Runway was replaced (VERM-225): `rows` is then how many it has now. */
   replaced?: boolean;
   rows: number;
+  /** Projects this Apply added to the workspace (VERM-147); absent when none was selected. */
+  projectsAdded?: string[];
+  /** The coordinated operation that added them, when there was one. */
+  operationId?: string;
+}
+
+/**
+ * The group whose rows and projects did not complete (VERM-147). Its
+ * operation, when one was recorded, waits for Kevin's choice: Complete,
+ * Discard or Leave unresolved.
+ */
+export interface RunwayImportApplyAssociation {
+  groupKey: string;
+  workspaceId: string;
+  name: string;
+  operationId: string | null;
+  status: string | null;
+  message: string;
 }
 
 export type RunwayImportApplyErrorCode =
@@ -267,7 +298,9 @@ export type RunwayImportApplyErrorCode =
   | 'review' // groups need correcting; nothing was written
   | 'backup-failed' // the backup could not be written; nothing was changed
   | 'create-failed' // a workspace could not be created; no rows were written
-  | 'write-failed'; // the rows could not be written; none were
+  | 'write-failed' // the rows could not be written; none were
+  | 'projects-unavailable' // projects were selected where association is not available; nothing was written
+  | 'association-incomplete'; // VERM-147: an Apply with projects did not complete; `applied` and `association` say how far it got
 
 export type RunwayImportApplyResult =
   | { ok: true; workspaces: RunwayImportAppliedWorkspace[]; backupPath: string }
@@ -280,6 +313,10 @@ export type RunwayImportApplyResult =
       backupPath: string | null;
       /** Workspaces this Apply created that it could not confirm removed, with any article left under their title for inspection. */
       remaining: RunwayImportApplyRemaining[];
+      /** association-incomplete: the groups that were applied before it stopped. */
+      applied?: RunwayImportAppliedWorkspace[];
+      /** association-incomplete: the group that did not complete, and its operation. */
+      association?: RunwayImportApplyAssociation;
     };
 
 /**
@@ -315,3 +352,5 @@ export function applyRecoveryLines(r: RunwayImportApplyRemaining): { workspace: 
 export const RUNWAY_IMPORT_MAX_APPLY_ROWS = 20000;
 /** At most this many existing destination rows compared by one Apply, across its groups; counted apart from imported rows. */
 export const RUNWAY_IMPORT_MAX_COMPARED_ROWS = 200000;
+/** At most this many projects selected for one group (VERM-147); a ticket has one project, so never more than its tickets. */
+export const RUNWAY_IMPORT_MAX_PROJECTS = 5000;

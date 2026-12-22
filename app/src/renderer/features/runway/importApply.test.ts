@@ -371,6 +371,45 @@ describe('Replace existing Runway (VERM-225)', () => {
   });
 });
 
+describe('Add referenced projects to workspace in the plan (VERM-147)', () => {
+  const FILE = '## Reader App\n- READ-12\n- READ-20\n\n### Later\n\nLook again.';
+  const existing = [dIssue('yt:READ-20'), dIssue('yt:READ-12'), dSec('Later', 's1'), dNote('Look again.', 'n1')];
+
+  it('a projects-only repeat import: nothing new for the Runway, a project to add, so Apply is offered and the plan carries it', async () => {
+    const s = open(FILE);
+    await flush();
+    const { groups, checks } = st(s);
+    const dest = { 'ws-reader': ready(existing) };
+    const projects = { g0: ['0-e5'] };
+    expect(addsNothing(groups[0], checks.g0, dest, {}, projects)).toBe(false);
+    expect(canApply(groups, applyBlockers(groups, checks, WS, dest), checks, dest, {}, projects)).toBe(true);
+    expect(applyPlan(groups, checks, dest, {}, projects)?.groups[0]).toMatchObject({ destination: { append: [] }, projects: ['0-e5'] });
+  });
+
+  it('no project selected: the plan has none, exactly as before', async () => {
+    const s = open(FILE + '\n\n- PLAT-1');
+    await flush();
+    const { groups, checks } = st(s);
+    const dest = { 'ws-reader': ready(existing) };
+    expect(applyPlan(groups, checks, dest, {}, { g0: [] })?.groups[0]).not.toHaveProperty('projects');
+    expect(applyPlan(groups, checks, dest)?.groups[0]).not.toHaveProperty('projects');
+  });
+
+  it('a new workspace never carries projects in the plan (they are added only to an existing workspace)', async () => {
+    const s = open('## Brand new\n- READ-30');
+    await flush();
+    const { groups, checks } = st(s);
+    expect(applyPlan(groups, checks, {}, {}, { g0: ['0-e5'] })?.groups[0]).not.toHaveProperty('projects');
+  });
+
+  it('the summary names the projects added', () => {
+    expect(appliedSummary([{ name: 'Reader App', created: false, rows: 0, projectsAdded: ['0-e5', '0-e6'] }])).toBe('Import applied: added 2 projects to Reader App.');
+    expect(appliedSummary([{ name: 'Reader App', created: false, rows: 1, projectsAdded: ['0-e5'] }])).toBe(
+      'Import applied: added to the Runway of Reader App; added 1 project to Reader App.',
+    );
+  });
+});
+
 describe('appliedSummary', () => {
   it('names what was created and what was added to', () => {
     expect(appliedSummary([{ name: 'Ship the offline reader', created: true }, { name: 'Reader App', created: false }])).toBe(

@@ -273,6 +273,16 @@ export class ImportAssociation {
     }
   }
 
+  /**
+   * The membership IDs the workspace holds now, in any folder (VERM-147);
+   * null when it is not on this computer or is not valid.
+   */
+  async members(workspaceId: string): Promise<string[] | null> {
+    const read = await this.deps.journal._read('Reading the workspace', (db) => getWorkspaceIn(db, workspaceId));
+    if (!read?.ok) return null;
+    return read.workspace.document.folders.flatMap((f) => f.projectIds);
+  }
+
   /** Every interrupted import association awaiting Kevin's decision. */
   async awaiting(): Promise<CoordinatedInspection[]> {
     return (await this.coordinator().awaitingRecovery()).filter((i) => i.kind === IMPORT_ASSOCIATION_KIND);

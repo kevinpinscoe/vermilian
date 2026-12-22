@@ -117,6 +117,9 @@ export const IPC = {
   runwayImportIdentify: 'runway-import:identify',
   runwayMarkdownOpen: 'runway-markdown:open',
   runwayMarkdownApply: 'runway-markdown:apply',
+  // An Apply with projects that did not complete, and Kevin's recovery choice (VERM-147).
+  runwayImportAssociationAwaiting: 'runway-import:association-awaiting',
+  runwayImportAssociationDecide: 'runway-import:association-decide',
   // Export Markdown… (VERM-279, VERM-278 engine).
   runwayMarkdownExport: 'runway-markdown:export',
   pickFolder: 'dialog:pickFolder',
@@ -1194,6 +1197,14 @@ export interface VermilianAPI {
   // create the new workspaces and append what each Runway does not have yet.
   // See shared/runwayImport.ts and shared/runwayImportAppend.ts.
   runwayMarkdownApply(args: import('./runwayImport').RunwayImportApplyArgs): Promise<import('./runwayImport').RunwayImportApplyResult>;
+  // An Apply with projects that did not complete (VERM-147): each one found at
+  // start, or left by an interrupted Apply, waiting for Kevin's choice; null
+  // until the operation journal is open (or where it never is: legacy and
+  // per-workspace storage).
+  runwayImportAssociationAwaiting(): Promise<RunwayImportAssociationAwaiting[] | null>;
+  // Kevin's choice for one of them: Complete, Discard (removes only what that
+  // operation added, and only while unchanged) or Leave unresolved.
+  runwayImportAssociationDecide(operationId: string, action: RunwayImportAssociationAction): Promise<RunwayImportAssociationDecision>;
   // Export Markdown… (VERM-279): the workspace's whole Runway as a Markdown
   // schedule the importer reads back (VERM-278), saved through the native
   // Save As. Read-only and offline; a cancelled dialog resolves
@@ -1269,12 +1280,6 @@ export interface VermilianAPI {
   debugGetContowerCalls?(): Promise<number>;
   /** e2e build only (VERM-204): ticket writes that reached the fake YouTrack. */
   debugGetIssueWrites?(): Promise<number>;
-  /** e2e build only (VERM-146): an import's project association, run as its coordinated operation. */
-  debugImportAssociation?(workspaceId: string, projectIds: string[]): Promise<{ ok: boolean; message?: string; operationId?: string | null; added?: string[]; alreadyMember?: string[]; status?: string }>;
-  /** e2e build only (VERM-146): interrupted import associations awaiting Kevin's decision; null until the journal is ready. */
-  debugImportAssociationAwaiting?(): Promise<Array<{ operationId: string; status: string; workspaces: string[]; discard: boolean }> | null>;
-  /** e2e build only (VERM-146): Kevin's recovery choice for one of them. */
-  debugImportAssociationDecide?(operationId: string, action: 'complete' | 'discard' | 'leave'): Promise<{ ok: boolean; status?: string; message?: string; reasons?: string[] }>;
   /** e2e build only (VERM-204): each fake ticket read, with the kind of synthetic token it used (a label, never the token). */
   debugGetTicketReads?(): Promise<Array<{ tracker: 'youtrack' | 'jira'; key: string; token: 'limited' | 'revoked' | 'replacement' | 'other' }>>;
   /** e2e build only (VERM-204): how many fake ticket reads are waiting on a "hold" fault. */
@@ -1513,3 +1518,21 @@ export interface StateSalvageResultView {
 export type WorkspaceMovePreviewResult =
   | { ok: true; preview: MigrationPreview }
   | { ok: false; refusals: PreflightRefusal[] };
+
+// ─── An Apply with projects awaiting recovery (VERM-147) ────────────────────
+
+export type RunwayImportAssociationAction = 'complete' | 'discard' | 'leave';
+
+/** One interrupted import association (local.import-association), as recovery shows it. */
+export interface RunwayImportAssociationAwaiting {
+  operationId: string;
+  status: string;
+  workspaces: string[];
+  /** Whether each action's prerequisites verify now; Leave unresolved always does. */
+  complete: boolean;
+  discard: boolean;
+  /** Items holding a value the operation did not write or start from: never overwritten. */
+  conflicts: number;
+}
+
+export type RunwayImportAssociationDecision = { ok: true; status: string } | { ok: false; message: string; reasons: string[] };
