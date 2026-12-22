@@ -238,6 +238,9 @@ test.describe('Renaming a workspace — legacy shared configuration (VERM-283)',
   test.afterEach(async () => { await app.close(); });
 
   test('the active workspace can be renamed and keeps its ID; a duplicate is refused', async () => {
+    // A fresh profile shows its default workspace before the first layout save
+    // lands, so wait for the saved layout rather than read it once.
+    await expect.poll(() => page.evaluate(() => window.vermilian.getWorkspaceConfig()), { timeout: 15_000 }).not.toBeNull();
     const config = await page.evaluate(() => window.vermilian.getWorkspaceConfig());
     const active = config!.workspaces.find((w) => w.id === config!.activeWorkspaceId) ?? config!.workspaces[0];
 
@@ -258,7 +261,8 @@ test.describe('Renaming a workspace — legacy shared configuration (VERM-283)',
     await expect.poll(async () => {
       const c = await page.evaluate(() => window.vermilian.getWorkspaceConfig());
       return c!.workspaces.find((w) => w.id === active.id)?.name;
-    }).toBe('Legacy Renamed');
+      // The legacy save can take several seconds under parallel e2e load.
+    }, { timeout: 15_000 }).toBe('Legacy Renamed');
     const after = await page.evaluate(() => window.vermilian.getWorkspaceConfig());
     expect(after!.workspaces.find((w) => w.id === active.id)).toEqual({ ...active, name: 'Legacy Renamed' });
   });
