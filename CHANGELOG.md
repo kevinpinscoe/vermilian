@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Import from old shared configuration…** (VERM-254, ADR-0015 D9, D12), in Settings ▸ Workspace
+  storage on a computer that keeps its own workspaces. It lists every workspace in the old shared
+  configuration with its article's last-change time, and imports the ones you select, with the
+  Runway rows and preferences this computer kept for them. YouTrack is only read, and only then:
+  every other configuration-article read or write on such a computer is now refused before it is
+  sent. A workspace already here is never replaced.
+- **A state database copied from another computer is reported** in Settings ▸ Workspace storage
+  (VERM-254), with the unfinished operations that were quarantined.
+
 - **Runway Markdown export engine** (VERM-278, parent VERM-269). A workspace's whole Runway can
   be written as a Markdown schedule that the Runway Markdown importer reads back as the same
   rows: sections at every depth, tickets as links on the workspace's own tracker (YouTrack

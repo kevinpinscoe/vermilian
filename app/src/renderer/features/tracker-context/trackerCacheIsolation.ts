@@ -43,7 +43,7 @@ export const TRACKER_DATA_ROOTS = [
 ] as const;
 
 /** Under 'workspace': per-workspace Jira reads are tracker data ('jira-…'); these are local. */
-export const LOCAL_WORKSPACE_SUBKEYS = ['active', 'config', 'storage-status', 'unsaved-default'] as const;
+export const LOCAL_WORKSPACE_SUBKEYS = ['active', 'config', 'state-database', 'storage-status', 'unsaved-default'] as const;
 
 /** Local data: configuration, workspace documents, board settings, Runway rows, credential status. */
 export const LOCAL_DATA_ROOTS = [

@@ -1208,6 +1208,7 @@ export async function listStorageMarkerArticles(_url: string, _token: string): P
 export async function createStorageMarkerArticle(
   _url: string, _token: string, content: string,
 ): Promise<(VermilianArticle & { summary: string }) | null> {
+  configArticleReads.push('write:storage-marker');
   return { ...addWsArticle(STORAGE_MARKER_TITLE, content) };
 }
 
@@ -1238,6 +1239,7 @@ export async function findJiraArticle(_url: string, _token: string): Promise<Ver
 export async function createJiraArticle(
   _url: string, _token: string, content: string,
 ): Promise<VermilianArticle> {
+  configArticleReads.push('write:jira-overlay');
   jiraArticle = { id: 'e2e-jira-article', content, updated: Date.now() };
   return { ...jiraArticle };
 }

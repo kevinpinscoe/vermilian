@@ -125,7 +125,7 @@ Not yet implemented. The configuration model above describes v1.x. From v2.0.0:
 - [ ] **Export workspace…** and **Import workspace…** move one workspace between computers, with
       collision choices (Replace or Import as new) and a preview; no secret or machine-specific
       credential location is ever exported.
-- [ ] **Import from old shared configuration…** brings in a workspace not selected at migration.
+- [x] **Import from old shared configuration…** (VERM-254) brings in a workspace not selected at migration.
 - [ ] A workspace whose credential does not resolve, lacks permission or whose tracker is
       unavailable shows that state, never an empty project list.
 

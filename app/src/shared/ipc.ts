@@ -27,6 +27,7 @@ import type {
   MigrationRecoveryStatus,
   PreflightRefusal,
 } from './machineLocalMigration';
+import type { LegacyImportPreviewResult, LegacyImportRequest, LegacyImportResult } from './legacyImport';
 import type { WorkspaceMigrationOptions, WorkspaceMigrationResult } from './workspaceMigration';
 import type {
   CredentialFailure,
@@ -147,6 +148,9 @@ export const IPC = {
   applyWorkspaceMove: 'workspaceMove:apply',
   getWorkspaceMoveRecovery: 'workspaceMove:recovery',
   decideWorkspaceMoveRecovery: 'workspaceMove:recoveryDecide',
+  // Import from old shared configuration (VERM-254)
+  previewLegacyImport: 'legacyImport:preview',
+  applyLegacyImport: 'legacyImport:apply',
   returnToLegacyStorage: 'workspaceStorage:returnToLegacy',
   enableSharedMembership: 'workspaceStorage:enableSharedMembership',
   disableSharedMembership: 'workspaceStorage:disableSharedMembership',
@@ -1308,6 +1312,13 @@ export interface VermilianAPI {
   /** An interrupted move, as startup found it (VERM-252, D13). */
   getWorkspaceMoveRecovery(): Promise<MigrationRecoveryStatus>;
   decideWorkspaceMoveRecovery(operationId: string, action: MigrationRecoveryAction): Promise<MigrationRecoveryResult>;
+  /**
+   * Import from old shared configuration (VERM-254): on a machine-local computer
+   * only, the one read of the configuration articles, then an import of the
+   * selected workspaces from exactly what was read. YouTrack is never written.
+   */
+  previewLegacyImport(): Promise<LegacyImportPreviewResult>;
+  applyLegacyImport(request: LegacyImportRequest): Promise<LegacyImportResult>;
   returnToLegacyStorage(args: { confirmed: boolean }): Promise<RollbackResult>;
   /** Shared project membership on or off (VERM-134); both need confirmed: true. */
   enableSharedMembership(args: { confirmed: boolean }): Promise<SharedMembershipResult>;

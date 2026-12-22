@@ -457,9 +457,10 @@ function emptyLocal(): WorkspaceLocalData {
  * Runway rows (tickets, sections, notes), Jira Desk entries and dismissals
  * from the source's copy of runway-metadata.sqlite, and per-workspace
  * preferences from its copy of app-config.json. Read from the source, never
- * the live files, so the preview is what will be applied.
+ * the live files, so the preview is what will be applied. (The legacy import,
+ * VERM-254, applies nothing to these stores and names the live files.)
  */
-export function localDataByWorkspace(dir: string, manifest: MigrationSourceManifest, preferenceKeys: readonly string[]): Record<string, WorkspaceLocalData> {
+export function localDataByWorkspace(dir: string, manifest: { files: ReadonlyArray<{ name: string; present: boolean }> }, preferenceKeys: readonly string[]): Record<string, WorkspaceLocalData> {
   const out: Record<string, WorkspaceLocalData> = {};
   const at = (id: string) => (out[id] ??= emptyLocal());
   const present = (name: string) => manifest.files.some((f) => f.name === name && f.present);
