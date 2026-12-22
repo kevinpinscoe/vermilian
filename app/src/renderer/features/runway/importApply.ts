@@ -14,8 +14,10 @@
 //     ticket leaving a new one's identity uncertain (Unable to verify);
 //   - has been checked successfully on its current connection, nothing
 //     pending, waiting or failed;
-// and at least one included group adds something: a new workspace, or a row
-// its existing Runway does not have. Otherwise it is Nothing new to add.
+// and at least one included group adds something: a new workspace, a row
+// its existing Runway does not have, or a selected project the workspace
+// lacks (VERM-147, a projects-only repeat import). Otherwise it is Nothing new
+// to add.
 //
 // What a group adds is shared/runwayImportAppend.ts: append-only, so every
 // row already on the Runway keeps its place and Runway #.
@@ -84,6 +86,16 @@ export type ImportMode = 'add' | 'replace';
 
 /** Each group's chosen mode, by group key; absent is Add to existing Runway. */
 export type ImportModes = Readonly<Record<string, ImportMode | undefined>>;
+
+/**
+ * Add referenced projects to workspace (VERM-147): by group key, the
+ * membership IDs selected that the destination does not hold yet. Only an
+ * existing destination carries them; Apply checks them again. The selection
+ * itself (defaults, per-project choice, warnings) is the preview's (VERM-148).
+ */
+export type ImportProjects = Readonly<Record<string, readonly string[] | undefined>>;
+
+const projectsOf = (g: WorkingGroup, projects: ImportProjects): string[] => (destinationOf(g) ? [...(projects[g.groupKey] ?? [])] : []);
 
 /** Whether a group replaces its destination's Runway: chosen, and going to an existing workspace. */
 export function replaces(g: WorkingGroup, modes: ImportModes): boolean {
@@ -261,8 +273,11 @@ export function addsNothing(
   check: GroupCheck | undefined,
   destinations: Readonly<Record<string, DestinationView | undefined>>,
   modes: ImportModes = {},
+  projects: ImportProjects = {},
 ): boolean {
   if (!destinationOf(g)) return false;
+  // A projects-only repeat import still adds something (VERM-147).
+  if (projectsOf(g, projects).length > 0) return false;
   if (replaces(g, modes)) return groupReplace(g, check, destinations)?.plan.unchanged === true;
   const a = groupAppend(g, check, destinations);
   return a !== null && a.plan.append.length === 0;
@@ -278,10 +293,11 @@ export function canApply(
   checks: Readonly<Record<string, GroupCheck | undefined>> = {},
   destinations: Readonly<Record<string, DestinationView | undefined>> = {},
   modes: ImportModes = {},
+  projects: ImportProjects = {},
 ): boolean {
   const included = groups.filter((g) => !g.skipped);
   if (included.length === 0 || !included.every((g) => (blockers[g.groupKey] ?? []).length === 0)) return false;
-  return included.some((g) => !addsNothing(g, checks[g.groupKey], destinations, modes));
+  return included.some((g) => !addsNothing(g, checks[g.groupKey], destinations, modes, projects));
 }
 
 const ticketNote = (text: string, hint: string | null) => (hint ? `${text} ${hint}` : text);
@@ -292,8 +308,13 @@ export function applyPlan(
   checks: Readonly<Record<string, GroupCheck | undefined>>,
   destinations: Readonly<Record<string, DestinationView | undefined>> = {},
   modes: ImportModes = {},
+  projects: ImportProjects = {},
 ): RunwayImportApplyArgs | null {
   const out: RunwayImportApplyGroup[] = [];
+  const withProjects = (g: WorkingGroup) => {
+    const p = projectsOf(g, projects);
+    return p.length > 0 ? { projects: p } : {};
+  };
   for (const g of groups) {
     if (g.skipped) continue;
     const check = checks[g.groupKey];
@@ -304,11 +325,11 @@ export function applyPlan(
     if (d && replaces(g, modes)) {
       const r = groupReplace(g, check, destinations);
       if (!r) return null;
-      out.push({ groupKey: g.groupKey, target: { kind: 'existing', workspaceId: d }, connectionKey, rows: r.rows, mode: 'replace', destination: { rows: r.destination, append: [], keep: r.plan.keep } });
+      out.push({ groupKey: g.groupKey, target: { kind: 'existing', workspaceId: d }, connectionKey, rows: r.rows, mode: 'replace', destination: { rows: r.destination, append: [], keep: r.plan.keep }, ...withProjects(g) });
     } else if (d) {
       const a = groupAppend(g, check, destinations);
       if (!a || !a.destination) return null;
-      out.push({ groupKey: g.groupKey, target: { kind: 'existing', workspaceId: d }, connectionKey, rows: a.rows, destination: { rows: a.destination, append: a.plan.append } });
+      out.push({ groupKey: g.groupKey, target: { kind: 'existing', workspaceId: d }, connectionKey, rows: a.rows, destination: { rows: a.destination, append: a.plan.append }, ...withProjects(g) });
     } else if (g.target.kind === 'new' && g.name !== null) {
       const built = planRows(g, check);
       if (!built) return null;
@@ -319,14 +340,19 @@ export function applyPlan(
 }
 
 /** A short line for the confirmation after Apply. */
-export function appliedSummary(workspaces: readonly { name: string; created: boolean; replaced?: boolean }[]): string {
+export function appliedSummary(workspaces: readonly { name: string; created: boolean; replaced?: boolean; rows?: number; projectsAdded?: readonly string[] }[]): string {
+  const projectsOnly = (w: (typeof workspaces)[number]) => w.rows === 0 && (w.projectsAdded?.length ?? 0) > 0;
   const created = workspaces.filter((w) => w.created).map((w) => w.name);
-  const filled = workspaces.filter((w) => !w.created && !w.replaced).map((w) => w.name);
+  const filled = workspaces.filter((w) => !w.created && !w.replaced && !projectsOnly(w)).map((w) => w.name);
   const replaced = workspaces.filter((w) => !w.created && w.replaced).map((w) => w.name);
   const parts = [];
   if (created.length > 0) parts.push(`created ${created.join(', ')}`);
   if (filled.length > 0) parts.push(`added to the Runway of ${filled.join(', ')}`);
   if (replaced.length > 0) parts.push(`replaced the Runway of ${replaced.join(', ')}`);
+  for (const w of workspaces) {
+    const n = w.projectsAdded?.length ?? 0;
+    if (n > 0) parts.push(`added ${n} project${n === 1 ? '' : 's'} to ${w.name}`);
+  }
   return parts.length > 0 ? `Import applied: ${parts.join('; ')}.` : 'Import applied.';
 }
 

@@ -3,6 +3,8 @@ import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
 import { classifyTicketReadError, classifyTrackerListError, trackerIpcError, TrackerReadError, type CredentialFailureDetail } from '../shared/ticketAvailability';
 import { createJiraProviderCache } from './services/jiraProviderCache';
+import { IMPORT_ASSOCIATION_KILL_POINTS, ImportAssociation, type ImportAssociationKillPoint } from './services/importAssociation';
+import { runwayParticipant } from './services/coordinatedOperation';
 import { createTrackerContext, credentialMaterial, SUPERSEDED } from './services/trackerContext';
 import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
@@ -41,7 +43,7 @@ import { inImmediateTransaction } from './services/sqliteStore';
 import { WorkspaceStore, WorkspaceCheckRefusedError, getWorkspaceIn, insertWorkspaceDocumentIn, type LocalEditResult, type LocalWorkspaceEdit, type WorkspaceRead, type WorkspaceState, type WorkspaceWriteCheck } from './services/workspaceStore';
 import { planLayoutWrites, planWorkspaceDelete } from '../shared/workspaceLayout';
 import { e2eFakeCredentialAllowed } from '../shared/e2eFakeCredentials';
-import type { ConfigSyncStatus, WorkspaceMovePreviewResult } from '../shared/ipc';
+import type { ConfigSyncStatus, RunwayImportAssociationAwaiting, RunwayImportAssociationDecision, WorkspaceMovePreviewResult } from '../shared/ipc';
 import {
   IPC,
   type CredentialStatus,
@@ -284,7 +286,7 @@ import { readRunwayMarkdownFile } from './services/runwayMarkdownFile';
 import { exportRunwayMarkdownToFile } from './services/runwayMarkdownExport';
 import { answeredWithin, knownExportWorkspace, SessionWorkspaces } from './services/runwayExportWorkspace';
 import { writeFileAtomic } from './services/atomicFile';
-import { createRunwayMarkdownApply, trackerConnectionKey, type ApplyWorkspaceStore } from './services/runwayMarkdownApply';
+import { createRunwayMarkdownApply, PROJECTS_UNAVAILABLE, trackerConnectionKey, type ApplyWorkspaceStore } from './services/runwayMarkdownApply';
 import type { LegacyWorkspaceEditDeps } from './services/legacyWorkspaceEdit';
 import { createLegacyApplyWorkspaces, createPerWorkspaceApplyWorkspaces } from './services/runwayApplyWorkspaces';
 import { RUNWAY_MARKDOWN_EXTENSIONS, type RunwayMarkdownOpenResult } from '../shared/runwayImport';
@@ -647,6 +649,33 @@ async function loadMoveSource(dir: string): Promise<{ ok: true; view: MigrationS
   const found = await discoverSourceWorkspaces(v.manifest.storageMode, articles, v.manifest.serverUrl);
   if (!found.ok) return { ok: false, message: found.message };
   return { ok: true, view: { dir, manifest: v.manifest, articles, workspaces: found.workspaces } };
+}
+
+/**
+ * An import's project association (VERM-146) as Apply runs it (VERM-147):
+ * the coordinated operation over the state database and the Runway database.
+ * Null until the state database and the journal are open. In the e2e build
+ * only, VERMILIAN_E2E_IMPORT_ASSOC_KILL names a step boundary at which the
+ * process is killed (no clean shutdown), so the isolated suite can show the
+ * next start's recovery; compiled out of every other package.
+ */
+function importAssociationService(): ImportAssociation | null {
+  if (!stateStore || stateStore.status().state !== 'ready' || !operationJournal) return null;
+  let kill: ((point: ImportAssociationKillPoint) => void) | undefined;
+  if (__VERMILIAN_E2E_BUILD__ && IS_E2E) {
+    const at = process.env.VERMILIAN_E2E_IMPORT_ASSOC_KILL as ImportAssociationKillPoint | undefined;
+    if (at && (IMPORT_ASSOCIATION_KILL_POINTS as readonly string[]).includes(at)) {
+      kill = (point) => {
+        if (point === at) process.kill(process.pid, 'SIGKILL');
+      };
+    }
+  }
+  return new ImportAssociation({
+    store: stateStore,
+    journal: operationJournal,
+    runway: runwayParticipant(() => openJiraRunwayStore().db, path.join(app.getPath('userData'), RUNWAY_BACKUP_DIRNAME)),
+    kill,
+  });
 }
 
 function moveService(): WorkspaceMigration | null {
@@ -3884,6 +3913,17 @@ export function registerIpc(): void {
     get recovery() {
       return runwayClearRecovery();
     },
+    // Add referenced projects to workspace (VERM-147): only on a machine-local
+    // computer (ADR-0015 D13, D4a), as one coordinated operation per group, run
+    // inside this Apply's write-gate turn.
+    projects: {
+      unavailable: () => (workspaceStorageMode() === 'machine-local' && importAssociationService() ? null : PROJECTS_UNAVAILABLE),
+      members: async (workspaceId) => (await importAssociationService()?.members(workspaceId)) ?? null,
+      apply: async (input) => {
+        const svc = importAssociationService();
+        return svc ? svc.apply(input) : { ok: false, message: 'The state database is not open.' };
+      },
+    },
     // e2e only: hold before verification, so the dialog's frozen state can be tested.
     beforeVerify: async () => {
       const ms = IS_E2E ? Number(process.env.VERMILIAN_E2E_RUNWAY_APPLY_HOLD_MS ?? 0) : 0;
@@ -3891,6 +3931,31 @@ export function registerIpc(): void {
     },
   });
   ipcMain.handle(IPC.runwayMarkdownApply, (_e, args) => applyRunwayImport(args));
+
+  // An Apply with projects that did not complete (VERM-147): the interrupted
+  // import associations and Kevin's choice for each, inside the write gate's
+  // exclusive turn (the operation owns the workspace lock). Nothing is
+  // replayed automatically.
+  ipcMain.handle(IPC.runwayImportAssociationAwaiting, async (): Promise<RunwayImportAssociationAwaiting[] | null> => {
+    const svc = importAssociationService();
+    if (!svc) return null;
+    const all = await applicationWriteGate.exclusive(() => svc.awaiting());
+    return all.map((i) => ({
+      operationId: i.operationId,
+      status: i.status,
+      workspaces: i.workspaces,
+      complete: i.options.complete.offered,
+      discard: i.options.discard.offered,
+      conflicts: i.conflicts.length,
+    }));
+  });
+  ipcMain.handle(IPC.runwayImportAssociationDecide, async (_e, operationId: unknown, action: unknown): Promise<RunwayImportAssociationDecision> => {
+    if (typeof operationId !== 'string' || !/^[0-9a-f-]{36}$/.test(operationId)) return { ok: false, message: 'An operation ID is required.', reasons: [] };
+    if (action !== 'complete' && action !== 'discard' && action !== 'leave') return { ok: false, message: 'Choose Complete, Discard or Leave unresolved.', reasons: [] };
+    const svc = importAssociationService();
+    if (!svc) return { ok: false, message: 'The state database is not open.', reasons: [] };
+    return applicationWriteGate.exclusive(() => svc.decide(operationId, action));
+  });
 
   // Export Markdown… (VERM-279, engine VERM-278): the workspace's whole
   // Runway, read under the write gate and written as Markdown in this

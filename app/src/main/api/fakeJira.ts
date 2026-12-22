@@ -283,7 +283,12 @@ export async function searchJql(
     const keys = [...keyList[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
     const hits = keys.map((k) => issueByKey(k));
     if (hits.some((i) => !i)) throw { status: 400, message: "An issue with key does not exist for field 'key'." };
-    return (hits as JiraSearchIssue[]).map(answer);
+    // Like Jira, the project only when it was asked for (VERM-145).
+    const withProject = (i: JiraSearchIssue): JiraSearchIssue => {
+      const project = _fields.includes('project') ? FAKE_JIRA_PROJECTS.find((p) => i.key.startsWith(`${p.key}-`)) : undefined;
+      return project ? { ...i, fields: { ...i.fields, project: { ...project } } as JiraSearchIssue['fields'] } : i;
+    };
+    return (hits as JiraSearchIssue[]).map(answer).map(withProject);
   }
   // One project's open issues (`project = "X" …`), the shape the provider's
   // priority-scheme probe uses (VERM-93): like Jira, only that project's, so

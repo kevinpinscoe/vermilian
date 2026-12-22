@@ -433,8 +433,8 @@ between computers; finished snapshots may be copied.
       merged or dropped (VERM-100, VERM-104).
 - [x] A key on the other tracker, or one the workspace's credential cannot read, is listed as
       unmatched and becomes a note (VERM-101, VERM-104).
-- [x] Importing a ticket never adds its project to the workspace (VERM-104).
-  Planned (ADR-0013 and VERM-133, Proposed): only when the import option is selected.
+- [x] Importing a ticket never adds its project to the workspace (VERM-104), unless the
+      **Add referenced projects to workspace** option below is selected (VERM-133).
 - [x] **Repeat import is additive and append-only:** into a non-empty Runway, tickets new to it
       are offered **at the end**, in file order. Every existing ticket keeps its Runway #;
       nothing is inserted between existing rows, removed or reordered. Tickets missing from the
@@ -476,6 +476,56 @@ between computers; finished snapshots may be copied.
       record's place.
 - [ ] Replace never changes tracker issues, workspace project membership, other workspaces'
       Runways, the Jira Desk, Focus, dismissals, stand-up data or unrelated configuration.
+
+#### Project association (VERM-133)
+
+Amended by VERM-144 (Kevin, 2026-12-02, VERM-133 decisions D1–D5 with D4a; restructured
+2026-12-10 under ADR-0015 D13; VERM-280, 2026-12-17).
+
+- [ ] The preview offers **Add referenced projects to workspace** for each group. It lists every
+      project its verified tickets belong to, with the project's name, its identifier (YouTrack
+      short name, Jira key), how many of the group's tickets are in it, and whether it is already
+      in the destination workspace. Each project can be selected or deselected on its own, and
+      the summary counts the projects to add.
+- [ ] Projects come from the **tracker metadata of verified tickets**, read on the group's own
+      connection by the same matcher as the tickets (VERM-101) — never from a key's prefix alone.
+      A ticket whose key moved (`READ-101` now `READ-12`) counts for the project it is in now. A
+      project that cannot be verified — its ticket is unmatched, unreadable or on the other
+      tracker, or its project metadata cannot be read — is listed with a warning and cannot be
+      selected.
+- [ ] Defaults: a **new** workspace has the option on, with every verified project selected; an
+      **existing** workspace has it off.
+- [ ] Association only ever **adds**. It never removes an association, never adds a project the
+      workspace already has (no duplicate), and never moves a project out of another workspace:
+      membership is non-exclusive (VERM-134, ADR-0013), so a project shared with another workspace
+      stays there unchanged. Associating a project puts none of its other tickets on the Runway;
+      they show in All tasks through the project, as any project's do.
+- [ ] Runway order, the append-only Add, Replace and duplicate prevention are unchanged by the
+      option. A **projects-only** repeat import — a file whose tickets are already on the Runway —
+      may still add projects; with nothing to add to the Runway and no project selected it is
+      *Nothing new to add*.
+- [ ] Clear Runway, Replace and Add never remove an existing association, with or without the
+      option, and a ticket left out of a Runway stays in All tasks while its project belongs to
+      the workspace (VERM-280; `runway-membership.spec.ts`).
+- [ ] **Where it is available (D4a, ADR-0015 D13).** Project association is a coordinated local
+      operation, so it is offered only on a computer whose workspaces are **machine-local**
+      (migrated). Under per-workspace or legacy shared storage the option is shown disabled, with
+      the reason, and the import is exactly as it was: tickets only, no projects.
+- [ ] **Recovery.** An Apply with projects is one coordinated operation (`local.import-association`)
+      in the operation journal: a unique operation ID, its intent with before- and after-images
+      of each workspace's membership and of the Runway rows, recorded durably before anything
+      changes, and the affected workspaces locked until it is final. Each store's step leaves its
+      own evidence. The journal keeps the operation until every write is confirmed.
+- [ ] An interrupted Apply is found at the next start and before another Apply. Vermilian shows
+      what it reached and offers only the actions whose evidence verifies — **Complete**,
+      **Discard**, or **Leave unresolved** — and Kevin chooses; nothing is replayed automatically.
+      Discard removes only the memberships this operation added and only while they are unchanged
+      since; a project that was already there, or that another change has touched, is never
+      removed and is reported as a conflict. Running a recovery action twice changes nothing more.
+- [ ] The import never reports an unconfirmed Apply as complete. No atomicity across stores, and
+      no protection against every concurrent change, is claimed: the guarantee is old state, new
+      state, or a reported recoverable state.
+- [ ] Nothing is written to the tracker by the option, its Apply or its recovery.
 
 ### Markdown export (VERM-269: VERM-278 engine, VERM-279 action)
 
@@ -631,7 +681,8 @@ no board projects), with Desk slots set afterwards using today's Desk controls:
 
 ### Out of scope
 
-Any Priority Desk change; project-ownership or Add-projects changes; automatic cross-machine
+Any Priority Desk change; project-ownership or Add-projects changes (the import's own project
+association above is the one exception); automatic cross-machine
 sync; writing to Jira; creating or editing tracker links; mixed-tracker Runways; Markdown export;
 ConTower implementation; starting an agent from any Runway, sort or import action (the separate,
 explicit Work in ConTower button is specified in `work-in-contower.md`); new sorts on project boards.

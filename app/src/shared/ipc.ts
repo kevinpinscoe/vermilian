@@ -117,6 +117,9 @@ export const IPC = {
   runwayImportIdentify: 'runway-import:identify',
   runwayMarkdownOpen: 'runway-markdown:open',
   runwayMarkdownApply: 'runway-markdown:apply',
+  // An Apply with projects that did not complete, and Kevin's recovery choice (VERM-147).
+  runwayImportAssociationAwaiting: 'runway-import:association-awaiting',
+  runwayImportAssociationDecide: 'runway-import:association-decide',
   // Export Markdown… (VERM-279, VERM-278 engine).
   runwayMarkdownExport: 'runway-markdown:export',
   pickFolder: 'dialog:pickFolder',
@@ -1194,6 +1197,14 @@ export interface VermilianAPI {
   // create the new workspaces and append what each Runway does not have yet.
   // See shared/runwayImport.ts and shared/runwayImportAppend.ts.
   runwayMarkdownApply(args: import('./runwayImport').RunwayImportApplyArgs): Promise<import('./runwayImport').RunwayImportApplyResult>;
+  // An Apply with projects that did not complete (VERM-147): each one found at
+  // start, or left by an interrupted Apply, waiting for Kevin's choice; null
+  // until the operation journal is open (or where it never is: legacy and
+  // per-workspace storage).
+  runwayImportAssociationAwaiting(): Promise<RunwayImportAssociationAwaiting[] | null>;
+  // Kevin's choice for one of them: Complete, Discard (removes only what that
+  // operation added, and only while unchanged) or Leave unresolved.
+  runwayImportAssociationDecide(operationId: string, action: RunwayImportAssociationAction): Promise<RunwayImportAssociationDecision>;
   // Export Markdown… (VERM-279): the workspace's whole Runway as a Markdown
   // schedule the importer reads back (VERM-278), saved through the native
   // Save As. Read-only and offline; a cancelled dialog resolves
@@ -1507,3 +1518,21 @@ export interface StateSalvageResultView {
 export type WorkspaceMovePreviewResult =
   | { ok: true; preview: MigrationPreview }
   | { ok: false; refusals: PreflightRefusal[] };
+
+// ─── An Apply with projects awaiting recovery (VERM-147) ────────────────────
+
+export type RunwayImportAssociationAction = 'complete' | 'discard' | 'leave';
+
+/** One interrupted import association (local.import-association), as recovery shows it. */
+export interface RunwayImportAssociationAwaiting {
+  operationId: string;
+  status: string;
+  workspaces: string[];
+  /** Whether each action's prerequisites verify now; Leave unresolved always does. */
+  complete: boolean;
+  discard: boolean;
+  /** Items holding a value the operation did not write or start from: never overwritten. */
+  conflicts: number;
+}
+
+export type RunwayImportAssociationDecision = { ok: true; status: string } | { ok: false; message: string; reasons: string[] };
