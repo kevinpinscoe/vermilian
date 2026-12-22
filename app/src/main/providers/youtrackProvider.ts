@@ -18,6 +18,8 @@ import type { StandupPlan } from '../../shared/youtrackStandup';
 export interface YouTrackProvider extends WritableTrackerProvider {
   readonly kind: 'youtrack';
   getWorklogTypes(): Promise<string[]>;
+  /** Whether time tracking is on for the issue's project (VERM-290). */
+  getIssueTimeTrackingEnabled(issueId: string): Promise<boolean>;
   createIssue(payload: YouTrackClient.CreateIssuePayload): Promise<YouTrackClient.CreateIssueResult>;
   getIssuesForRecommendation(issueIds: string[]): Promise<YouTrackClient.RecommendationIssue[]>;
   /** A project's own field configuration (VERM-114); the Priority order is read from the same call. */
@@ -52,6 +54,7 @@ export function createYouTrackProvider(
     postWorklog: (issueId, minutes, worklogType) =>
       client.postWorklog(url, token, issueId, minutes, worklogType),
     getWorklogTypes: () => client.getWorklogTypes(url, token),
+    getIssueTimeTrackingEnabled: (issueId) => client.getIssueTimeTrackingEnabled(url, token, issueId),
     createIssue: (payload) => client.createIssue(url, token, payload),
     getIssuesForRecommendation: (issueIds) => client.getIssuesForRecommendation(url, token, issueIds),
     getProjectFieldMetadata: (projectShortName) => client.getProjectFieldMetadata(url, token, projectShortName),

@@ -157,7 +157,8 @@ against its spec and shipping as of v1.0.0 (see [Status](#status)):
 
 - **Pomodoro focus timer** — a single-task focus tool built around ADHD work patterns. Running
   a timer puts the app into a focus mode; stopping it logs the elapsed minutes as a YouTrack
-  work item. Defaults to Pomodoro cycles (25-minute work blocks, breaks, long break every four),
+  work item, or, after a confirmation, stops it without logging (for example on a project with
+  time tracking turned off). Defaults to Pomodoro cycles (25-minute work blocks, breaks, long break every four),
   with an open-ended mode as well.
 - **monday.com-style board** — a high-density task board with colour-coded status, priority, and
   category chips, grouping, filtering, and sorting; table and Kanban views.

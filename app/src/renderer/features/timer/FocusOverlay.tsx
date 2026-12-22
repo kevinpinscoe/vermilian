@@ -51,12 +51,14 @@ interface FocusOverlayProps {
   soundEnabled: boolean;
   osNotifications: boolean;
   onStopAndLog: () => Promise<void>;
+  /** Asks to stop without logging (VERM-290); the caller confirms first. */
+  onStopWithoutLogging: () => void;
   onCheckpoint: () => void;
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export function FocusOverlay({ pomodoro, soundEnabled, osNotifications, onStopAndLog, onCheckpoint }: FocusOverlayProps) {
+export function FocusOverlay({ pomodoro, soundEnabled, osNotifications, onStopAndLog, onStopWithoutLogging, onCheckpoint }: FocusOverlayProps) {
   const timer = useTimerStore((s) => s.timer);
   const pauseTimer = useTimerStore((s) => s.pauseTimer);
   const resumeTimer = useTimerStore((s) => s.resumeTimer);
@@ -185,6 +187,16 @@ export function FocusOverlay({ pomodoro, soundEnabled, osNotifications, onStopAn
             className={styles.actionBtn}
           >
             Stop &amp; log
+          </Button>
+
+          <Button
+            data-testid="focus-stop-no-log-btn"
+            kind="tertiary"
+            onClick={onStopWithoutLogging}
+            disabled={stopping}
+            className={styles.actionBtn}
+          >
+            Stop without logging
           </Button>
         </div>
       </div>

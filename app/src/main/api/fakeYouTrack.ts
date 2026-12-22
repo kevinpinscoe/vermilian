@@ -629,6 +629,14 @@ let worklogGoneLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_GONE ?? 0) || 0;
 // VERMILIAN_E2E_WORKLOG_UNAUTHORIZED=<n> (VERM-207): the next n posts are
 // refused with HTTP 401. Nothing is created.
 let worklogUnauthorizedLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_UNAUTHORIZED ?? 0) || 0;
+// VERMILIAN_E2E_TIME_TRACKING_OFF=1 (VERM-290): every project has time
+// tracking turned off, as on a real instance where it is disabled: every
+// worklog post is refused with HTTP 403 and the project setting reads as off.
+const timeTrackingOff = process.env.VERMILIAN_E2E_TIME_TRACKING_OFF === '1';
+// VERMILIAN_E2E_WORKLOG_FORBIDDEN=<n> (VERM-290): the next n posts are refused
+// with HTTP 403 while time tracking is on, as when the account lacks the
+// permission to add work items. Nothing is created.
+let worklogForbiddenLeft = Number(process.env.VERMILIAN_E2E_WORKLOG_FORBIDDEN ?? 0) || 0;
 // VERMILIAN_E2E_YT_ME_401=<n> (VERM-207): the next n credential checks
 // (getCurrentUser) fail with HTTP 401.
 let currentUserFailuresLeft = Number(process.env.VERMILIAN_E2E_YT_ME_401 ?? 0) || 0;
@@ -656,6 +664,11 @@ export async function postWorklog(
     worklogUnauthorizedLeft -= 1;
     throw { status: 401, message: 'Unauthorized' };
   }
+  if (timeTrackingOff) throw { status: 403, message: 'Forbidden' };
+  if (worklogForbiddenLeft > 0) {
+    worklogForbiddenLeft -= 1;
+    throw { status: 403, message: 'Forbidden' };
+  }
   postedWorklogs.push({ issueId, minutes, worklogType });
   if (worklogUnknownLeft > 0) {
     worklogUnknownLeft -= 1;
@@ -665,6 +678,10 @@ export async function postWorklog(
     worklogServerErrorLeft -= 1;
     throw { status: 500, message: 'Internal Server Error' };
   }
+}
+
+export async function getIssueTimeTrackingEnabled(_url: string, _token: string, _issueId: string): Promise<boolean> {
+  return !timeTrackingOff;
 }
 
 export function getPostedWorklogsForTests(): Array<{ issueId: string; minutes: number; worklogType: string }> {

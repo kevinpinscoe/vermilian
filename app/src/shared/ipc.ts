@@ -61,6 +61,8 @@ export const IPC = {
   timerCheckpoint: 'timer:checkpoint',
   timerClearCheckpoint: 'timer:clearCheckpoint',
   timerStopAndLog: 'timer:stopAndLog',
+  // Stop a running timer without logging its time (VERM-290); needs confirmed: true.
+  timerStopWithoutLogging: 'timer:stopWithoutLogging',
   timerRecover: 'timer:recover',
   timerResolveUncertain: 'timer:resolveUncertain',
   timerResolveHeld: 'timer:resolveHeld',
@@ -964,10 +966,24 @@ export interface UncertainWorklog {
   reason: 'no-answer' | 'interrupted';
 }
 
+/**
+ * Why the tracker refused a worklog, where Vermilian can tell (VERM-290):
+ * - time-tracking-off: the issue's project has time tracking turned off (its
+ *   setting was read as off after a 400 or 403);
+ * - forbidden: a 403 not known to be time tracking, so most likely a permission
+ *   problem. Not every 403 means time tracking is off.
+ */
+export type WorklogRefusalReason = 'time-tracking-off' | 'forbidden';
+
 export type TimerStopResult =
   | { status: 'logged'; minutes: number }
-  | { status: 'refused'; error: string }
+  | { status: 'refused'; error: string; reason?: WorklogRefusalReason }
   | { status: 'uncertain'; error: string; entry: UncertainWorklog };
+
+/** Stop without logging (VERM-290): nothing is sent; only the running timer's checkpoint is removed. */
+export type TimerStopWithoutLoggingResult =
+  | { status: 'stopped'; minutes: number }
+  | { status: 'error'; error: string };
 
 // Held time (VERM-207): time YouTrack definitively refused, so nothing was
 // logged. It is kept with the timer's recovery files until the user decides,
@@ -982,6 +998,8 @@ export interface HeldWorklog {
   cause: 'rejected' | 'unauthorized';
   /** The tracker's message. */
   error: string;
+  /** Why, where Vermilian could tell (VERM-290). */
+  reason?: WorklogRefusalReason;
   startedAt: number;
   heldAt: number;
 }
@@ -1078,6 +1096,8 @@ export interface VermilianAPI {
   timerClearCheckpoint(): Promise<void>;
   /** Stop & log (VERM-168): posts the timer's time at most once. */
   timerStopAndLog(data: TimerCheckpointData, minutes: number): Promise<TimerStopResult>;
+  /** Stop without logging (VERM-290): sends nothing; refused unless `confirmed` is true. */
+  timerStopWithoutLogging(data: TimerCheckpointData, confirmed: true): Promise<TimerStopWithoutLoggingResult>;
   /** Recovery runs once per app run; later calls return only the open questions. */
   timerRecover(): Promise<TimerRecoveryReport>;
   timerResolveUncertain(id: string, action: UncertainWorklogAction): Promise<UncertainWorklogResult>;

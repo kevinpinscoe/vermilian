@@ -392,6 +392,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A timer can always be stopped, with or without logging** (VERM-290). *Stop without logging*
+  (focus overlay and break banner) ends a running timer after a confirmation that shows its
+  elapsed time; nothing is sent to YouTrack, and the toast says the time was not logged. When
+  *Stop & log* is refused, the timer is no longer stuck with a bare `HTTP 403 Forbidden` toast:
+  a dialog says why in plain English and offers *Stop without logging* or *Keep timer running*.
+  Vermilian reads the issue's project time-tracking setting to tell "time tracking is turned off
+  for this project" from a 403 that is more likely a permission problem, and says only what it
+  knows. Stopping without logging removes the running timer's own checkpoint, so a crash cannot
+  log it later; held and "Was this time logged?" time is never touched, and a Stop whose post may
+  have reached YouTrack is never discarded. Held time refused because time tracking is off says
+  so too.
 - **A deleted workspace leaves the workspace list at once** (VERM-282). Once a delete in Manage
   workspaces succeeds, the workspace is removed from the list, the switcher and the rail
   straight away, and the layout is read again even if switching away from it fails, so it is

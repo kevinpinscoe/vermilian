@@ -123,8 +123,14 @@ test.describe('Task timer — refused worklog', () => {
     await startFirstRowTimer(page);
     await page.locator('[data-testid="focus-stop-btn"]').click();
 
-    await expect(page.getByText(/Failed to log worklog: Time tracking is disabled/)).toBeVisible();
+    // VERM-290: the refusal is put to the user with YouTrack's reason and the
+    // choice to stop without logging; keeping the timer changes nothing.
+    await expect(page.locator('[data-testid="stop-without-logging-why"]')).toContainText('Time tracking is disabled for this project');
+    await expect(page.locator('[data-testid="stop-without-logging-why"]')).toContainText('Nothing was logged');
     await expect(page.getByText(/Logged \d+ min/)).toHaveCount(0);
+    await expect(page.locator('[data-testid="focus-overlay"]')).toBeVisible();
+    await page.locator('[data-testid="stop-without-logging-keep"]').click();
+    await expect(page.locator('[data-testid="stop-without-logging-modal"]')).toBeHidden();
     await expect(page.locator('[data-testid="focus-overlay"]')).toBeVisible();
 
     // Stopping again succeeds once the refusal clears, and only then reports success.
@@ -146,7 +152,9 @@ test.describe('Task timer — refused worklog', () => {
     await rows.nth(1).locator('[data-testid="row-start-timer"]').click();
     await page.getByRole('button', { name: 'Stop and start new' }).click();
 
-    await expect(page.getByText(/Failed to log worklog: Time tracking is disabled/)).toBeVisible();
+    await expect(page.locator('[data-testid="stop-without-logging-why"]')).toContainText('Time tracking is disabled for this project');
+    await page.locator('[data-testid="stop-without-logging-keep"]').click();
+    await expect(page.locator('[data-testid="stop-without-logging-modal"]')).toBeHidden();
     await expect(rows.nth(0).locator('[data-testid="timer-badge"]')).toBeVisible();
     await expect(rows.nth(1).locator('[data-testid="timer-badge"]')).toHaveCount(0);
     await expect(page.locator('[data-testid="focus-overlay"]')).toBeHidden();

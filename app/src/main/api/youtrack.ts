@@ -677,6 +677,22 @@ export async function postWorklog(
   );
 }
 
+// Whether time tracking is on for an issue's project (VERM-290). Read only to
+// explain a refused worklog: a 403 alone does not prove time tracking is off.
+// An answer without the setting is an error, never a guess.
+export async function getIssueTimeTrackingEnabled(url: string, token: string, issueId: string): Promise<boolean> {
+  const issue = await request<{ project?: { id?: string } | null }>(url, token, `/api/issues/${issueId}?fields=project(id)`);
+  const projectId = issue.project?.id;
+  if (!projectId) throw new Error('The issue\'s project could not be read.');
+  const settings = await request<{ enabled?: unknown }>(
+    url,
+    token,
+    `/api/admin/projects/${projectId}/timeTrackingSettings?fields=enabled`,
+  );
+  if (typeof settings.enabled !== 'boolean') throw new Error('The project\'s time-tracking setting could not be read.');
+  return settings.enabled;
+}
+
 // --- Stand-up issue fetch ---
 
 export interface StandupTask {

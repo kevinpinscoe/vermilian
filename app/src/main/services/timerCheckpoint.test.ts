@@ -37,6 +37,7 @@ vi.mock('fs/promises', async () => {
 
 import {
   classifyWorklogError,
+  explainWorklogRefusal,
   TimerCheckpointStore,
   type PostOutcome,
   type TimerCheckpointData,
@@ -415,5 +416,187 @@ describe('idle (VERM-204: exit on a signal)', () => {
     await s.idle();
     expect(liveRecord().checkpointWorkMs).toBe(185_000);
     s.end();
+  });
+});
+
+// VERM-290: a running timer can be stopped without logging, after an explicit
+// confirmation. Only the running timer's own checkpoint is cleared; held and
+// uncertain time (VERM-206/207) and an in-flight or unknown post are never discarded.
+describe('stop without logging (VERM-290)', () => {
+  it('needs an explicit confirmation: without it nothing is stopped or removed', async () => {
+    const r = run();
+    const t = timer(125_000);
+    await r.write(t);
+    const res = await r.stopWithoutLogging(t, false as unknown as true);
+    expect(res.status).toBe('error');
+    expect(liveRecord()).toMatchObject({ phase: 'running', checkpointWorkMs: 125_000 });
+    expect(posted).toEqual([]);
+  });
+
+  it('ends the timer, removes its checkpoint, sends nothing, and a late tick cannot bring it back', async () => {
+    const r = run();
+    const t = timer(125_000);
+    await r.write(t);
+    const stop = r.stopWithoutLogging(t, true);
+    const late = r.write({ ...t, checkpointWorkMs: 130_000 }); // a tick already on its way
+    expect(await stop).toEqual({ status: 'stopped', minutes: 2 });
+    await late;
+    expect(files()).toEqual([]);
+    r.end();
+    expect(await run().recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
+    expect(posted).toEqual([]);
+  });
+
+  it('after a Stop & log refused because time tracking is off, it clears the kept checkpoint', async () => {
+    const r = run();
+    const t = timer(125_000);
+    await r.write(t);
+    answers = [{ kind: 'refused', cause: 'unauthorized', error: 'Forbidden', reason: 'time-tracking-off' }];
+    expect(await r.stopAndLog(t, 2)).toEqual({ status: 'refused', error: 'Forbidden', reason: 'time-tracking-off' });
+    expect(liveRecord()).toMatchObject({ phase: 'running' });
+    expect(await r.stopWithoutLogging(t, true)).toEqual({ status: 'stopped', minutes: 2 });
+    expect(files()).toEqual([]);
+    r.end();
+    expect(await run().recover()).toEqual({ logged: [], refused: [], uncertain: [], held: [] });
+    expect(posted).toEqual([]);
+  });
+
+  it('clears a refused Stop whose checkpoint could not be put back to running (known not logged)', async () => {
+    const pid = nextPid++;
+    alive.add(pid);
+    const r = new TimerCheckpointStore({
+      dir: () => dir, pid, isAlive: (p) => alive.has(p),
+      post: async () => {
+        fail('writeFile', 'ENOSPC'); // the checkpoint cannot be put back to running
+        return { kind: 'refused', cause: 'rejected', error: 'Time tracking is disabled' };
+      },
+    });
+    const t = timer(125_000);
+    await r.write(t);
+    expect((await r.stopAndLog(t, 2)).status).toBe('refused');
+    expect(liveRecord()).toMatchObject({ phase: 'posting' });
+    expect(await r.stopWithoutLogging(t, true)).toEqual({ status: 'stopped', minutes: 2 });
+    expect(files()).toEqual([]);
+  });
+
+  it('never discards a post whose outcome is not known: the next start still asks about it', async () => {
+    const pid = nextPid++;
+    alive.add(pid);
+    const r = new TimerCheckpointStore({
+      dir: () => dir, pid, isAlive: (p) => alive.has(p),
+      post: async (issueId, minutes) => {
+        posted.push({ issueId, minutes });
+        fail('writeFile', 'ENOSPC'); // the recovery file cannot be written: `posting` stays as the checkpoint
+        return { kind: 'unknown', error: 'fetch failed' };
+      },
+    });
+    const t = timer(125_000);
+    await r.write(t);
+    expect((await r.stopAndLog(t, 2)).status).toBe('uncertain');
+    expect(liveRecord()).toMatchObject({ phase: 'posting' });
+    expect((await r.stopWithoutLogging(t, true)).status).toBe('error');
+    expect(liveRecord()).toMatchObject({ phase: 'posting' });
+    alive.delete(pid);
+    const next = run();
+    const report = await next.recover();
+    expect(report.uncertain).toHaveLength(1);
+    expect(posted).toHaveLength(1);
+  });
+
+  it('leaves held and uncertain time alone: both are still put to the user at the next start', async () => {
+    const a = run();
+    await a.write(timer(125_000, 1000));
+    a.end();
+    const b = run();
+    answers = [{ kind: 'refused', cause: 'rejected', error: 'Issue not found' }];
+    expect((await b.recover()).held).toHaveLength(1);
+    const lost = timer(185_000, 2000);
+    await b.write(lost);
+    answers = [{ kind: 'unknown', error: 'fetch failed' }];
+    expect((await b.stopAndLog(lost, 3)).status).toBe('uncertain');
+    expect(recoveryFiles()).toHaveLength(2);
+
+    const t = timer(65_000, 3000);
+    await b.write(t);
+    expect(await b.stopWithoutLogging(t, true)).toEqual({ status: 'stopped', minutes: 1 });
+    expect(recoveryFiles()).toHaveLength(2);
+    expect(realFs.existsSync(live())).toBe(false);
+    b.end();
+    const report = await run().recover();
+    expect(report.held).toHaveLength(1);
+    expect(report.uncertain).toHaveLength(1);
+    expect(posted).toHaveLength(1); // only the post whose answer was lost
+  });
+
+  it('when the checkpoint cannot be removed, the timer is not reported stopped and stays recoverable', async () => {
+    const r = run();
+    const t = timer(125_000);
+    await r.write(t);
+    fail('unlink', 'EACCES');
+    const res = await r.stopWithoutLogging(t, true);
+    expect(res.status).toBe('error');
+    expect(liveRecord()).toMatchObject({ phase: 'running' });
+    await r.write({ ...t, checkpointWorkMs: 130_000 }); // the timer runs on
+    expect(liveRecord()).toMatchObject({ checkpointWorkMs: 130_000 });
+  });
+
+  it('a timer that has already ended is not stopped again, and nothing is removed', async () => {
+    const r = run();
+    const t = timer(125_000);
+    await r.write(t);
+    expect((await r.stopAndLog(t, 2)).status).toBe('logged');
+    expect((await r.stopWithoutLogging(t, true)).status).toBe('error');
+    expect(posted).toHaveLength(1);
+  });
+});
+
+// VERM-290: not every 403 means time tracking is off. The project's own
+// time-tracking setting decides; when it cannot be read, a 403 is reported as
+// a permission refusal that may also be time tracking.
+describe('explainWorklogRefusal (VERM-290)', () => {
+  const refused403: PostOutcome = { kind: 'refused', cause: 'unauthorized', error: 'Forbidden' };
+  const refused400: PostOutcome = { kind: 'refused', cause: 'rejected', error: 'Bad Request' };
+
+  it('a 403 on a project whose time tracking is off says so', async () => {
+    const read = vi.fn(async () => false);
+    expect(await explainWorklogRefusal({ status: 403 }, refused403, read)).toEqual({ ...refused403, reason: 'time-tracking-off' });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('a 403 on a project whose time tracking is on is a permission refusal, not "time tracking off"', async () => {
+    expect(await explainWorklogRefusal({ status: 403 }, refused403, async () => true)).toEqual({ ...refused403, reason: 'forbidden' });
+  });
+
+  it('a 403 whose project setting cannot be read is a permission refusal', async () => {
+    expect(await explainWorklogRefusal({ status: 403 }, refused403, async () => { throw new Error('nope'); })).toEqual({ ...refused403, reason: 'forbidden' });
+  });
+
+  it('a 400 is explained only when the project setting reads as off', async () => {
+    expect(await explainWorklogRefusal({ status: 400 }, refused400, async () => false)).toEqual({ ...refused400, reason: 'time-tracking-off' });
+    expect(await explainWorklogRefusal({ status: 400 }, refused400, async () => true)).toEqual(refused400);
+  });
+
+  it('other answers are unchanged and never read the setting', async () => {
+    const read = vi.fn(async () => false);
+    const r401: PostOutcome = { kind: 'refused', cause: 'unauthorized', error: 'Unauthorized' };
+    const r404: PostOutcome = { kind: 'refused', cause: 'rejected', error: 'Issue not found' };
+    const notSent: PostOutcome = { kind: 'refused', cause: 'not-sent', error: 'Could not read the work item types.' };
+    const unknown: PostOutcome = { kind: 'unknown', error: 'Internal Server Error' };
+    expect(await explainWorklogRefusal({ status: 401 }, r401, read)).toEqual(r401);
+    expect(await explainWorklogRefusal({ status: 404 }, r404, read)).toEqual(r404);
+    expect(await explainWorklogRefusal({ status: 403, notSent: true }, notSent, read)).toEqual(notSent);
+    expect(await explainWorklogRefusal({ status: 500 }, unknown, read)).toEqual(unknown);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('held time keeps the reason, so the held dialog can say time tracking is off', async () => {
+    const a = run();
+    await a.write(timer(125_000));
+    a.end();
+    answers = [{ kind: 'refused', cause: 'unauthorized', error: 'Forbidden', reason: 'time-tracking-off' }];
+    const b = run();
+    expect((await b.recover()).held).toEqual([expect.objectContaining({ cause: 'unauthorized', reason: 'time-tracking-off' })]);
+    b.end();
+    expect((await run().recover()).held).toEqual([expect.objectContaining({ reason: 'time-tracking-off' })]);
   });
 });
