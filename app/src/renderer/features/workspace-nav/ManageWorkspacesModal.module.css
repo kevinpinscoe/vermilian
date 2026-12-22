@@ -242,3 +242,22 @@
   color: var(--negative-color, #d83a52);
   font-size: 13px;
 }
+
+/* Renaming a workspace (VERM-283): the name field with its Save and Cancel. */
+.renameRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.renameRow .nameInput {
+  flex: 1 1 200px;
+  width: auto;
+}
+
+.renameError {
+  flex-basis: 100%;
+  color: var(--negative-color, #d83a52);
+  font-size: 13px;
+}

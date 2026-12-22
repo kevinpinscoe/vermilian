@@ -49,6 +49,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   temporary file, read back and checked, then renamed into place, so a failure or Cancel leaves
   no partial file and never damages an existing one. Works with a broken tracker connection.
   New dependency: `fflate` 0.8.4 (pure JavaScript, no dependencies, no install scripts).
+- **Rename a workspace** (VERM-283). Manage workspaces has a *Rename* action for each workspace
+  (clicking the name still works too). Only the display name changes: the workspace keeps its
+  ID, projects, Runway and its order, tracker connection, credential references and other
+  settings. The new name shows straight away in the rail, the switcher, Manage workspaces,
+  Stand-up and the Runway heading, and is saved through the existing workspace write path of
+  each storage mode (per-workspace articles, machine-local in the application write gate, or the
+  legacy shared layout). An empty or whitespace-only name, or one another workspace already
+  has (ignoring case and surrounding spaces), is refused with a message, and nothing is saved;
+  the main process checks again before writing. Covered by `e2e/workspace-rename.spec.ts`,
+  including a relaunch.
 
 - **File ▸ Restore…: put back a Backup… ZIP** (VERM-272, VERM-270). Choose a backup in the native
   file dialog; Vermilian validates it first. From the ZIP's directory alone, before anything is
