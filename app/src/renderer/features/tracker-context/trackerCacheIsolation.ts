@@ -50,6 +50,7 @@ export const LOCAL_DATA_ROOTS = [
   'tracker-context', 'config', 'cred-status', 'settings-damage', 'openbao-state', 'board-config',
   'credential-ref-status', 'credential-ref-save-error', 'runway-items', 'runway-clear-recovery',
   'priorityDesk', 'save-workspace-config', 'saveConfig', 'move-recovery',
+  'recovered-workspaces', // VERM-259: what this computer's state database records, checked here
 ] as const;
 
 /**

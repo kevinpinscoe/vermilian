@@ -873,7 +873,7 @@ example after a disk loss with no host backup. It is never the way to move works
 computers; use workspace export and import for that.
 
 It is done only through the recovery path (in **Settings ▸ Health and Consistency ▸ Restore** once
-that tab exists; VERM-175, VERM-259), never by copying, renaming or moving files to steer which
+that tab exists; VERM-175), never by copying, renaming or moving files to steer which
 backup is used:
 
 1. Quit Vermilian on the computer being recovered, copy the other computer's verified backup file
@@ -893,10 +893,53 @@ backup is used:
    a worklog already sent to the tracker. **Not yet done automatically:** listing the worklogs
    submitted since the backup was taken (they are in the tracker, not on this computer); check them
    in the tracker before confirming.
-5. Confirm each restored workspace's identity, and fix any credential reference Vermilian could not
-   resolve on this computer, before using that workspace.
+5. Confirm each restored workspace in **Settings ▸ Recovered workspaces** (VERM-259, below) before
+   using it. Until then nothing is sent to its tracker. Fix any credential reference that does not
+   resolve on this computer yourself, in Settings; Vermilian never copies or rebinds one.
 6. Reconcile each quarantined operation against the tracker by hand before starting any new
    operation that touches the same objects.
+
+#### Recovered workspaces wait for confirmation (VERM-259, Kevin's D3 of 2026-12-21)
+
+Every workspace held by a state database written by another computer is recorded as **awaiting
+confirmation**. This happens whichever way the database arrived:
+
+- **a restore** through the recovery path above (the preview lists the workspaces, and the
+  workspace-identity and destination-credentials checks are required: a restore is refused if
+  either is missing);
+- **a database found at start-up** whose installation ID is another computer's (for example, a
+  live database file copied over). Vermilian adopts it, quarantines its unfinished operations and
+  records its workspaces, all in one transaction;
+- **a salvage** of a damaged database, which carries every confirmation still owed. When the
+  damaged database came from another computer, or that cannot be read, every salvaged workspace
+  waits.
+
+Until a workspace is confirmed, **no credential is resolved for it and nothing is sent to its
+tracker**, for reads and writes alike. This applies on a machine-local computer, where workspaces
+come from the state database. Every YouTrack and Jira connection refuses with a message naming
+*Settings ▸ Recovered workspaces*.
+
+That section appears only while a workspace waits. For each one it shows:
+
+- the workspace's name and ID;
+- the installation it came from, and how (start-up, restore or salvage);
+- its tracker (YouTrack or Jira), server or site, and Jira account;
+- its credential reference and whether it is valid here: it must resolve on this computer and be
+  usable for that tracker;
+- every unfinished or quarantined operation recorded for it, and any other conflict: a held lock,
+  a hidden state, or an invalid document.
+
+**Confirm this workspace** confirms exactly what is shown. If anything changed in the meantime
+(tracker, credential, operations or state), the confirmation is refused and the section shows the
+current state. A problem shown must be acknowledged first. Confirming changes nothing but the
+record. A reference that does not work here stays as it is: the workspace's connection then fails
+on the credential until you fix it in Settings. Existing local workspaces and same-computer
+restores are unaffected. A backup taken while a workspace was still waiting keeps it waiting when
+that backup is restored.
+
+The record is one row per workspace in the state database's `finding` table
+(`check_id = 'workspace-recovery-identity'`, `resolved_at` empty until confirmed). It is a safety
+record, never a rebuildable diagnostic: do not delete those rows by hand.
 
 ### State database backups
 

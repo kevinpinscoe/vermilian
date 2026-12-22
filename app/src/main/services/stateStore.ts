@@ -72,7 +72,7 @@ export type StateStatus =
       state: 'ready';
       installationId: string;
       created: boolean;
-      foreignInstallation?: { source: string; quarantined: string[] };
+      foreignInstallation?: { source: string; quarantined: string[]; recoveredWorkspaces?: string[] };
       migratedFrom?: { version: number; backupPath: string };
       lastBackup?: { name: string; kind: BackupKind; takenAt: string };
       /** The most recent backup or maintenance failure, for the local checks (VERM-178). */

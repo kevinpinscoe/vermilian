@@ -35,6 +35,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { writeFileAtomicSync } from './stateFiles';
+import { recordRecoveredWorkspacesIn, type RecoveryVia } from './workspaceRecovery';
 import { applyDurabilitySettings, DurabilitySettingsError, verifyDurabilitySettings } from './sqliteDurability';
 import { DATA_BUILD } from '../../shared/storageActivation';
 import {
@@ -672,7 +673,7 @@ export type StateOpenResult =
       installationId: string;
       created: boolean;
       /** Set when the database was written by another installation; its unfinished operations were quarantined. */
-      foreignInstallation?: { source: string; quarantined: string[] };
+      foreignInstallation?: ForeignInstallation;
       /** Set when the database was migrated; the verified pre-migration copy. */
       migratedFrom?: { version: number; backupPath: string };
     }
@@ -1211,13 +1212,15 @@ export function quarantineForeign(
   db: DatabaseSync,
   installationId: string,
   now: () => Date,
-): { source: string; quarantined: string[] } | undefined {
+  via: RecoveryVia = 'startup',
+): ForeignInstallation | undefined {
   const row = db.prepare('SELECT installation_id FROM installation WHERE singleton = 1').get() as
     | { installation_id: string }
     | undefined;
   if (row && row.installation_id === installationId) return undefined;
   const source = row?.installation_id ?? 'unknown';
   const quarantined: string[] = [];
+  let recoveredWorkspaces: string[] = [];
   inImmediateTransaction(db, () => {
     const at = now().toISOString();
     for (const op of unfinishedOperations(db)) {
@@ -1225,9 +1228,23 @@ export function quarantineForeign(
       transitionOperation(db, op.operation_id, 'quarantined', at, `written by installation ${op.installation_id}; never replayed`);
       quarantined.push(op.operation_id);
     }
+    // Its workspaces await confirmation before any tracker use (VERM-259, D3),
+    // recorded in the same transaction that adopts the database, so the
+    // adoption can never be seen without the record.
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace'").get()) {
+      recoveredWorkspaces = recordRecoveredWorkspacesIn(db, { source, via, at });
+    }
     db.prepare('INSERT OR REPLACE INTO installation (singleton, installation_id, created_at) VALUES (1, ?, ?)').run(installationId, at);
   });
-  return { source, quarantined };
+  return recoveredWorkspaces.length > 0 ? { source, quarantined, recoveredWorkspaces } : { source, quarantined };
+}
+
+/** What adopting another installation's database did. */
+export interface ForeignInstallation {
+  source: string;
+  quarantined: string[];
+  /** Its workspaces, now awaiting confirmation (VERM-259); absent when it held none. */
+  recoveredWorkspaces?: string[];
 }
 
 /**

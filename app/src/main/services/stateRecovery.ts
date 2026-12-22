@@ -72,6 +72,7 @@ import { listPublishedBackups, type BackupKind } from './stateBackup';
 import { dismissalKey, type Dismissals } from '../../shared/boardConfig';
 import { isValidWorkspaceId, parseWorkspaceDocument, type WorkspaceValidationError } from '../../shared/workspaceSchema';
 import { quarantineWorkspaceIn, type QuarantineInput } from './workspaceStore';
+import { pendingRecoveredWorkspacesIn, recordRecoveredWorkspacesIn, type PendingRecoveredWorkspace } from './workspaceRecovery';
 
 export const STATE_RESTORE_STAGING_DIRNAME = 'state-restore';
 
@@ -295,6 +296,8 @@ export interface RestoreResult {
   destinationKept: { kind: 'pre-recovery-backup' | 'preserved' | 'none'; path: string | null };
   quarantined: string[];
   markedAppliedUnverified: string[];
+  /** Workspaces from another computer's database, now awaiting confirmation before any tracker use (VERM-259). */
+  recoveredWorkspaces: string[];
 }
 
 /**
@@ -353,6 +356,8 @@ export interface SalvageResult {
   complete: boolean;
   markedAppliedUnverified: string[];
   quarantined: string[];
+  /** Salvaged workspaces awaiting confirmation before any tracker use (VERM-259). */
+  recoveredWorkspaces: string[];
 }
 
 interface Pending {
@@ -644,6 +649,7 @@ export class StateRecovery {
     const tmp = `${this.paths.db}.restore-${randomUUID()}.tmp`;
     copyFileSync(pending.staged, tmp, fsConstants.COPYFILE_EXCL);
     let quarantined: string[];
+    let recoveredWorkspaces: string[];
     let markedAppliedUnverified: string[] = [];
     try {
       const db = new DatabaseSync(tmp);
@@ -653,7 +659,12 @@ export class StateRecovery {
           db.exec('DELETE FROM backup_meta');
           markedAppliedUnverified = markOwnUnfinished(db, this.opts.installationId, this.now(), `restored from backup ${p.backup.sha256.slice(0, 12)}; outcome not recorded`);
         });
-        quarantined = quarantineForeign(db, this.opts.installationId, this.now)?.quarantined ?? [];
+        // Another computer's database: its operations are quarantined and its
+        // workspaces await confirmation (VERM-259), recorded in the restored
+        // file itself before it replaces the live one.
+        const adopted = quarantineForeign(db, this.opts.installationId, this.now, 'restore');
+        quarantined = adopted?.quarantined ?? [];
+        recoveredWorkspaces = adopted?.recoveredWorkspaces ?? [];
         const integrity = checkIntegrity(db, 'full');
         if (!integrity.ok || verifyJournalChecksums(db).length > 0) throw new Error('the restored database failed verification');
       } finally {
@@ -665,7 +676,7 @@ export class StateRecovery {
     }
     this.discardPending();
     this.finish(tmp, 'restore', [destinationKept.path].filter((x): x is string => !!x));
-    return { restoredFrom: p.backup.path, destinationKept, quarantined, markedAppliedUnverified };
+    return { restoredFrom: p.backup.path, destinationKept, quarantined, markedAppliedUnverified, recoveredWorkspaces };
   }
 
   /**
@@ -724,6 +735,7 @@ export class StateRecovery {
     const tmp = `${this.paths.db}.salvage-${randomUUID()}.tmp`;
     let markedAppliedUnverified: string[] = [];
     let quarantined: string[];
+    let recoveredWorkspaces: string[] = [];
     let source: DatabaseSync;
     try {
       source = new DatabaseSync(join(preservedDir, basename(this.paths.db)), { readOnly: true });
@@ -785,6 +797,7 @@ export class StateRecovery {
             }
           }
           this.salvageWorkspaces(target, scan, tables, workspaceRows);
+          recoveredWorkspaces = carryRecoveredWorkspaces(source, target, this.opts.installationId, this.now().toISOString());
           // The minimum build survives salvage (R1): the salvaged database
           // requires what the live data required (liveMinimum, established
           // before anything was changed), never less.
@@ -830,6 +843,7 @@ export class StateRecovery {
       complete: incompleteReasons.length === 0,
       markedAppliedUnverified,
       quarantined,
+      recoveredWorkspaces,
     };
   }
 
@@ -1097,6 +1111,42 @@ function markOwnUnfinished(db: DatabaseSync, installationId: string, now: Date, 
     .all(installationId) as { operation_id: string }[];
   for (const r of rows) transitionOperation(db, r.operation_id, 'applied-unverified', now.toISOString(), note);
   return rows.map((r) => r.operation_id);
+}
+
+/**
+ * Salvage does not copy diagnostic data, so the confirmations still owed for
+ * recovered workspaces (VERM-259) are carried over here: each salvaged
+ * workspace that was awaiting confirmation still is. When the damaged
+ * database was written by another installation, or whether it was, or what
+ * awaited confirmation, cannot be read, every salvaged workspace awaits
+ * confirmation (fail closed). Returns the workspaces awaiting confirmation.
+ */
+function carryRecoveredWorkspaces(source: DatabaseSync, target: DatabaseSync, installationId: string, at: string): string[] {
+  const salvaged = new Set((target.prepare('SELECT id FROM workspace').all() as { id: string }[]).map((r) => r.id));
+  if (salvaged.size === 0) return [];
+  let sourceInstallation: string | null;
+  try {
+    const row = source.prepare('SELECT installation_id FROM installation WHERE singleton = 1').get() as { installation_id: unknown } | undefined;
+    sourceInstallation = typeof row?.installation_id === 'string' ? row.installation_id : null;
+  } catch {
+    sourceInstallation = null;
+  }
+  let pending: PendingRecoveredWorkspace[] | null;
+  try {
+    pending = pendingRecoveredWorkspacesIn(source);
+  } catch {
+    pending = null;
+  }
+  if (sourceInstallation !== installationId || pending === null) {
+    return recordRecoveredWorkspacesIn(target, { source: sourceInstallation ?? 'unknown', via: 'salvage', at, workspaceIds: [...salvaged] });
+  }
+  const carried: string[] = [];
+  for (const p of pending) {
+    if (!salvaged.has(p.workspaceId)) continue;
+    recordRecoveredWorkspacesIn(target, { source: p.sourceInstallationId, via: p.via, at: p.detectedAt, workspaceIds: [p.workspaceId] });
+    carried.push(p.workspaceId);
+  }
+  return carried.sort();
 }
 
 function quarantineForeignOperations(db: DatabaseSync, installationId: string, now: Date): string[] {

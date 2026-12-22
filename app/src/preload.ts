@@ -6,6 +6,7 @@
 import type { RunwayAddByReferenceArgs } from './shared/runwayAdd';
 import type { RunwayImportApplyArgs, RunwayImportIdentifyArgs, RunwayImportMatchArgs } from './shared/runwayImport';
 import type { RunwayMarkdownExportArgs } from './shared/runwayMarkdownExport';
+import type { ConfirmRecoveredWorkspaceArgs } from './shared/workspaceRecovery';
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   IPC,
@@ -142,6 +143,8 @@ const api: VermilianAPI = {
   stateRecoveryCancel: () => ipcRenderer.invoke(IPC.stateRecoveryCancel),
   stateRecoverySalvage: (args: { confirmed: boolean }) => ipcRenderer.invoke(IPC.stateRecoverySalvage, args),
   stateRecoveryStartNew: (args: { acceptLossOfUnresolvedRecords: boolean }) => ipcRenderer.invoke(IPC.stateRecoveryStartNew, args),
+  recoveredWorkspacesList: () => ipcRenderer.invoke(IPC.recoveredWorkspacesList),
+  recoveredWorkspaceConfirm: (args: ConfirmRecoveredWorkspaceArgs) => ipcRenderer.invoke(IPC.recoveredWorkspaceConfirm, args),
   runwayItemsList: (args: RunwayItemsListArgs) => ipcRenderer.invoke(IPC.runwayItemsList, args),
   runwayItemsAddIssue: (args: RunwayItemsAddIssueArgs) => ipcRenderer.invoke(IPC.runwayItemsAddIssue, args),
   runwayItemsAddIssueAtNumber: (args: RunwayItemsAddIssueAtNumberArgs) =>
