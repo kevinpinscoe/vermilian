@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createSignalTerminator } from './signalTerminate';
+import { createSignalTerminator, quitWithDeadline } from './signalTerminate';
 
 describe('ending on a termination signal (VERM-204)', () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -53,5 +53,20 @@ describe('ending on a termination signal (VERM-204)', () => {
     const t = createSignalTerminator();
     await Promise.all([t(d), t(d)]);
     expect(calls).toEqual(['settle', 'final', 'quit']);
+  });
+});
+
+describe('quitting after a restore (VERM-272)', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('quits at once, waiting on nothing, and exits hard if the quit does not finish', () => {
+    const calls: string[] = [];
+    quitWithDeadline({ quit: () => calls.push('quit'), exit: (c) => calls.push(`exit ${c}`), hardExitMs: 10_000 });
+    expect(calls).toEqual(['quit']);
+    vi.advanceTimersByTime(9_999);
+    expect(calls).toEqual(['quit']);
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(['quit', 'exit 0']);
   });
 });

@@ -49,6 +49,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   temporary file, read back and checked, then renamed into place, so a failure or Cancel leaves
   no partial file and never damages an existing one. Works with a broken tracker connection.
   New dependency: `fflate` 0.8.4 (pure JavaScript, no dependencies, no install scripts).
+- **Rename a workspace** (VERM-283). Manage workspaces has a *Rename* action for each workspace
+  (clicking the name still works too). Only the display name changes: the workspace keeps its
+  ID, projects, Runway and its order, tracker connection, credential references and other
+  settings. The new name shows straight away in the rail, the switcher, Manage workspaces,
+  Stand-up and the Runway heading, and is saved through the existing workspace write path of
+  each storage mode (per-workspace articles, machine-local in the application write gate, or the
+  legacy shared layout). An empty or whitespace-only name, or one another workspace already
+  has (ignoring case and surrounding spaces), is refused with a message, and nothing is saved;
+  the main process checks again before writing. Covered by `e2e/workspace-rename.spec.ts`,
+  including a relaunch.
+
+- **File ▸ Restore…: put back a Backup… ZIP** (VERM-272, VERM-270). Choose a backup in the native
+  file dialog; Vermilian validates it first. From the ZIP's directory alone, before anything is
+  decompressed: no more entries than a backup holds, plain known file names (no path traversal,
+  absolute names, folders or links), no duplicate names even after case and Unicode
+  normalization, and each declared size and their total within fixed limits. Each file is then
+  decompressed with a hard stop at its declared size, and every checksum must match; both
+  databases pass `integrity_check` and none is newer than this build; and the minimum-build
+  guards (VERM-249) apply. The backup's workspace storage mode must be this computer's: a restore
+  never moves a computer between legacy, per-workspace and machine-local storage, and never
+  writes `workspace-storage.json` (ADR-0015). No unfinished operation may hold a workspace lock,
+  and the state database's own restore preview (VERM-175) must pass, so a held or uncertain
+  worklog still refuses. The confirmation names the backup's time, app version and storage mode
+  and what will be replaced. The confirmed restore then holds one exclusive turn of the
+  application write gate, and the settings files and state database queue that some saves reach
+  without it, for its whole apply, any put-back and its result message, so no other write lands
+  between its steps. When it ends in a restart they stay held until the app exits: a queued or
+  background save from before the restore is dropped, never written over the restored data. Inside that turn, before anything changes, everything it
+  described is checked again (no timer or unsaved edit, the backup file, its extracted copy,
+  this computer's settings files, the locks); any change refuses with nothing changed. The restore then goes through the existing paths: the state
+  database restore (keeps a pre-recovery backup), the Runway snapshot import (keeps its
+  pre-import backup), and atomic replacement of each settings file (checked unchanged, kept first
+  as `<file>.pre-restore-…`). If a step fails, including after its replacement already
+  happened, what was changed is put back from the kept copies and verified, and the message lists
+  what was applied, what was put back, anything that could not be put back or verified, and where
+  the kept copies are. Vermilian then restarts on the restored data; an AppImage is started again by
+  its own file, with the same command line. One Backup… or Restore… runs at a time; a second request is refused with a message. Refused while a timer runs or an edit is
+  unsaved. Cancel, an invalid archive or a refusal changes nothing. Nothing is sent to a
+  tracker. The Backup… message, the Restore… confirmation, the manifest, the README and the
+  RUNBOOK all carry the same warning: the encrypted credential store and separate secret files
+  are excluded; configuration may contain sensitive information, including secrets embedded in
+  credential-source commands; backups are unencrypted; keep backups private and restore only
+  archives you trust.
 
 - **Find on Runways** (VERM-281): which workspaces' Runways hold a ticket, and a jump to it. The
   top bar's *Find on Runways* (Ctrl+Shift+F, Cmd+Shift+F on macOS) takes a YouTrack or Jira key,
@@ -337,6 +380,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Export Markdown… opens its Save dialog in `~/tmp`** (VERM-291), the home directory's `tmp`
+  folder (`%USERPROFILE%\tmp` on Windows), when that is an existing folder; otherwise in Documents,
+  as before. `~/tmp` is never created. The suggested file name, the replacement prompts and the
+  exported file are unchanged, and the other Save and Open dialogs still start in Documents.
+
 - **A new Jira workspace starts from your existing Jira connection** (VERM-215). Choosing
   **Jira** in the new-workspace form now fills in the site URL, account email and credential
   reference from the active workspace when it is a Jira workspace, otherwise from the first Jira
@@ -353,6 +401,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unsigned, so the Gatekeeper workaround in the README is unchanged.
 
 ### Fixed
+
+- **A deleted workspace leaves the workspace list at once** (VERM-282). Once a delete in Manage
+  workspaces succeeds, the workspace is removed from the list, the switcher and the rail
+  straight away, and the layout is read again even if switching away from it fails, so it is
+  never left listed until a restart. On a computer whose workspaces are kept on this computer
+  (machine-local storage), a delete goes through the delete operation, which this build refuses:
+  the refusal is now shown in the confirmation panel and the workspace stays listed, instead of
+  the workspace disappearing for a moment and coming back with a message about per-workspace
+  storage. Covered by `e2e/workspace-delete-empty.spec.ts` in per-workspace, legacy and
+  machine-local storage, including a relaunch.
 
 - **A workspace whose YouTrack credential does not resolve is no longer shown as empty**
   (VERM-233). Under per-workspace storage, when the active workspace's credential reference did
@@ -620,6 +678,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   layout shown now stays until the save ends. If that first save is refused, the layout also stays,
   and the rail says it could not be saved and offers **Retry**. A ticket opened or a project chosen
   before the active workspace is known also stays.
+- **Add projects saves to the workspace it was opened for** (VERM-268). While Vermilian was still
+  learning which workspace is active (at start-up, or while a fallback was re-checked), the rail
+  could name one workspace above another one's projects, and an open *Add projects* dialog followed
+  the rail to another workspace, ticks included, so Save could add and remove projects in the wrong
+  one and report success. The rail's name and projects now always come from the same workspace, a new
+  workspace is named only once it is shown, and the dialog keeps its workspace. Under per-workspace
+  storage, Save is refused, with the reason, once the project list is another workspace's.
+- **A launch that cannot use its data directory exits with its own code** (VERM-268). About 1 in 30
+  crashed on the way out instead of returning exit code 5, because it exited while Electron was still
+  starting. Nothing was opened or written in either case.
 
 ### Security
 

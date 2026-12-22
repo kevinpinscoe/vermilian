@@ -5,6 +5,8 @@ import { setWorkspaceProjects } from '../../../shared/workspace';
 import type { WorkspaceStorageMode } from '../../../shared/activeWorkspace';
 import styles from './ManageWorkspacesModal.module.css';
 import modalLayout from '../../components/ModalLayout.module.css';
+import { workspaceNameRefusal } from '../../../shared/workspaceName';
+import { deleteRouteFor } from './workspaceDelete';
 
 // Sentinel destination: leave the projects in no workspace at all. They keep
 // existing and resurface under "Unassigned" in the rail.
@@ -87,6 +89,7 @@ export function ManageWorkspacesModal({
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Workspace | null>(null);
   const [confirmText, setConfirmText] = useState('');
   const [destination, setDestination] = useState<string>(UNASSIGNED);
@@ -104,12 +107,30 @@ export function ManageWorkspacesModal({
   function startRename(ws: Workspace) {
     setEditingId(ws.id);
     setDraft(ws.name);
+    setRenameError(null);
   }
 
+  function cancelRename() {
+    setEditingId(null);
+    setRenameError(null);
+  }
+
+  // Only the display name changes: the workspace keeps its ID, projects,
+  // Runway and connection (VERM-283). An empty, blank or already-used name is
+  // refused here and nothing is saved; the main process checks again.
   function commitRename(ws: Workspace) {
     const name = draft.trim();
-    setEditingId(null);
-    if (name && name !== ws.name) onSave(renameWorkspace(config, ws.id, name), config);
+    if (name === ws.name) {
+      cancelRename();
+      return;
+    }
+    const refused = workspaceNameRefusal(name, config.workspaces.filter((w) => w.id !== ws.id).map((w) => w.name));
+    if (refused) {
+      setRenameError(refused);
+      return;
+    }
+    cancelRename();
+    onSave(renameWorkspace(config, ws.id, name), config);
   }
 
   function handleMove(ws: Workspace, dir: -1 | 1) {
@@ -139,12 +160,20 @@ export function ManageWorkspacesModal({
   async function confirmDelete() {
     if (!deleteTarget || deleting || confirmText.trim() !== deleteTarget.name) return;
 
-    if (perWorkspace && onDeletePerWorkspace) {
+    if (deleteRouteFor(storage) === 'delete-operation' && onDeletePerWorkspace) {
       // Stays open on failure: nothing is switched or removed until it succeeds.
+      // Machine-local storage takes this path too, so a delete it refuses says
+      // so here instead of vanishing and coming back (VERM-282).
       setDeleting(true);
       setDeleteError(null);
-      const error = await onDeletePerWorkspace(deleteTarget.id, destination === UNASSIGNED ? null : destination);
-      setDeleting(false);
+      let error: string | null;
+      try {
+        error = await onDeletePerWorkspace(deleteTarget.id, destination === UNASSIGNED ? null : destination);
+      } catch (e) {
+        error = e instanceof Error && e.message ? e.message : 'The workspace could not be deleted.';
+      } finally {
+        setDeleting(false);
+      }
       if (error) setDeleteError(error);
       else cancelDelete();
       return;
@@ -201,17 +230,34 @@ export function ManageWorkspacesModal({
 
                     <div className={styles.main}>
                       {editingId === ws.id ? (
-                        <input
-                          autoFocus
-                          className={styles.nameInput}
-                          value={draft}
-                          onChange={(e) => setDraft(e.target.value)}
-                          onBlur={() => commitRename(ws)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') commitRename(ws);
-                            if (e.key === 'Escape') setEditingId(null);
-                          }}
-                        />
+                        <div className={styles.renameRow}>
+                          <input
+                            autoFocus
+                            data-testid="workspace-rename-input"
+                            aria-label="Workspace name"
+                            aria-invalid={renameError ? true : undefined}
+                            className={styles.nameInput}
+                            value={draft}
+                            onChange={(e) => { setDraft(e.target.value); setRenameError(null); }}
+                            onBlur={() => commitRename(ws)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitRename(ws);
+                              if (e.key === 'Escape') { e.stopPropagation(); cancelRename(); }
+                            }}
+                          />
+                          {/* mousedown is prevented so the input does not blur and save first. */}
+                          <button
+                            type="button" data-testid="workspace-rename-save" className={styles.deleteBtn}
+                            onMouseDown={(e) => e.preventDefault()} onClick={() => commitRename(ws)}
+                          >Save</button>
+                          <button
+                            type="button" data-testid="workspace-rename-cancel" className={styles.deleteBtn}
+                            onMouseDown={(e) => e.preventDefault()} onClick={cancelRename}
+                          >Cancel</button>
+                          {renameError && (
+                            <div className={styles.renameError} role="alert" data-testid="workspace-rename-error">{renameError}</div>
+                          )}
+                        </div>
                       ) : (
                         <button type="button" className={styles.name} onClick={() => startRename(ws)} title={`${ws.name} — click to rename`}>
                           <span className={styles.nameText} data-testid="workspace-name">{ws.name}</span>
@@ -221,6 +267,15 @@ export function ManageWorkspacesModal({
 
                       <div className={styles.actions}>
                         <span className={styles.count}>{count} {count === 1 ? 'project' : 'projects'}</span>
+
+                        <button
+                          type="button"
+                          data-testid="workspace-rename-btn"
+                          className={styles.deleteBtn}
+                          title="Change this workspace's name. Its projects, Runway and settings are kept."
+                          disabled={editingId === ws.id}
+                          onClick={() => startRename(ws)}
+                        >Rename</button>
 
                         {(storage === 'per-workspace' || storage === 'machine-local') && onEditTrackerCredential && (
                           <button

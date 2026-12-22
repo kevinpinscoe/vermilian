@@ -9,8 +9,10 @@ import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitS
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { BackupSources } from './services/backupArchive';
+import { markdownExportFolder } from './services/markdownExportFolder';
+import { RESTORE_STAGING_DIRNAME, replaceRunwayData, type RestoreDeps } from './services/backupRestore';
 import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type WorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
 import {
   activateWorkspaceStorage,
@@ -39,6 +41,7 @@ import { listLocalWorkspaces, readLocalWorkspace } from './services/machineLocal
 import { inImmediateTransaction } from './services/sqliteStore';
 import { WorkspaceStore, WorkspaceCheckRefusedError, getWorkspaceIn, insertWorkspaceDocumentIn, type LocalEditResult, type LocalWorkspaceEdit, type WorkspaceRead, type WorkspaceState, type WorkspaceWriteCheck } from './services/workspaceStore';
 import { planLayoutWrites, planWorkspaceDelete } from '../shared/workspaceLayout';
+import { layoutRenameRefusal } from '../shared/workspaceName';
 import { e2eFakeCredentialAllowed } from '../shared/e2eFakeCredentials';
 import type { ConfigSyncStatus, WorkspaceMovePreviewResult } from '../shared/ipc';
 import {
@@ -801,6 +804,15 @@ function importSession(): RunwayImportSession {
 // which the rail shows a layout the main process does not hold is wide enough
 // to reproduce every time (VERM-191). Later saves are not held. Ignored
 // outside VERMILIAN_E2E.
+/** Whether `p` is an existing directory (a symlink to one counts); false on any error. */
+function isDirectorySync(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function e2eFirstLayoutSaveHoldMs(): number {
   if (!IS_E2E) return 0;
   const ms = Number(process.env.VERMILIAN_E2E_FIRST_LAYOUT_SAVE_HOLD_MS ?? 0);
@@ -1516,6 +1528,9 @@ export function registerIpc(): void {
         const r = await savePerWorkspaceLayout(config, base);
         return r.ok ? { ok: true } : { ok: false, error: r.error };
       }
+      // A rename must leave a name no other workspace has (VERM-283).
+      const renameRefused = layoutRenameRefusal(config, base);
+      if (renameRefused) return { ok: false, error: renameRefused };
       return saveLegacyWorkspaceConfig(config);
     },
   );
@@ -3964,7 +3979,8 @@ export function registerIpc(): void {
         chooseFile: async (suggestedName) => {
           const options: Electron.SaveDialogOptions = {
             title: 'Export Runway as Markdown',
-            defaultPath: path.join(app.getPath('documents'), suggestedName),
+            // ~/tmp when it is a folder, else Documents (VERM-291).
+            defaultPath: path.join(markdownExportFolder(app.getPath('home'), app.getPath('documents'), isDirectorySync), suggestedName),
             buttonLabel: 'Export',
             filters: [{ name: 'Markdown', extensions: ['md'] }],
             properties: ['createDirectory', 'showOverwriteConfirmation'],
@@ -4217,4 +4233,50 @@ export function backupSources(): BackupSources {
   const runwayFile = path.join(app.getPath('userData'), RUNWAY_DB_FILENAME);
   const runway = runwayDb || existsSync(runwayFile) ? openJiraRunwayStore().db : null;
   return { state, runway };
+}
+
+// ─── Restore… (VERM-272) ─────────────────────────────────────────────────────
+// What File ▸ Restore… replaces through, each used as it is: the state
+// store's restore path (VERM-175; keeps a pre-recovery backup) and the Runway
+// snapshot import (VERM-51; keeps its automatic pre-import backup and every
+// Clear Runway recovery backup). The restore holds ONE exclusive turn of the
+// application write gate for its whole apply and any put-back (`exclusive`);
+// inside it, the state store's recovery enters only the store's queue
+// (withHeldGate) and the Runway import takes no gate, so nothing is acquired
+// twice. `checkWritable` is the gate's own lock check for every workspace,
+// failing closed: it refuses while an unfinished coordinated operation or
+// migration holds a lock, or while the locks cannot be read. Throws, with a
+// reason to show, when the state database is not open.
+
+export function restorePorts(): Omit<RestoreDeps, 'beforeStep' | 'afterReplace'> {
+  if (!stateStore) throw new Error('The state database is not open, so nothing can be restored.');
+  const store = stateStore;
+  const dataDir = app.getPath('userData');
+  const backupDir = path.join(dataDir, RUNWAY_BACKUP_DIRNAME);
+  // Inside the restore's gate turn the recovery enters only the store's queue
+  // (StateStore.withHeldGate): the gate is never taken twice (VERM-272).
+  const held = <T>(work: () => Promise<T>): Promise<T> => (applicationWriteGate.inside() ? store.withHeldGate(work) : work());
+  return {
+    dataDir,
+    state: {
+      preview: (p) => held(() => store.recovery.preview(p)),
+      apply: (token, confirmation) => held(() => store.recovery.apply(token, confirmation)),
+      cancel: () => held(() => store.recovery.cancel()),
+    },
+    replaceRunway: async (snapshot) => {
+      // Only ever called inside the restore's gate turn, which it does not take again.
+      if (!applicationWriteGate.inside()) throw new Error('The Runway data is replaced only inside the restore. Nothing was changed.');
+      const { db } = openJiraRunwayStore();
+      const protectedBackups = createRunwayClearRecoveryStore(dataDir, backupDir).protectedBackups();
+      return replaceRunwayData(db, snapshot, {
+        stagingDir: path.join(dataDir, RESTORE_STAGING_DIRNAME, 'runway'),
+        backupDir,
+        pruneBackups: (dir, keep, protect) => pruneRunwayBackups(dir, keep, [...(typeof protect === 'string' ? [protect] : protect ?? []), ...protectedBackups]),
+      });
+    },
+    exclusive: (work) => applicationWriteGate.exclusive(work),
+    holdState: () => store.holdOthers(),
+    // The gate's own lock check: in its turn when called outside one, without taking it again inside the restore's.
+    checkWritable: () => (applicationWriteGate.inside() ? applicationWriteGate.assertWritable('all') : applicationWriteGate.run(() => undefined, 'all')),
+  };
 }

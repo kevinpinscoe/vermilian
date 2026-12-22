@@ -8,10 +8,11 @@
 //   runway-metadata.sqlite      the Runway database, as a Runway snapshot
 //   app-config.json …           the settings and workspace files on a fixed allowlist
 //
-// Nothing else is ever written into it. In particular, credential secrets are
-// never included: no safeStorage blobs (`credentials/`), tokens or secret
-// files. Settings keep only the names of credential references and the
-// commands and paths that resolve them, as they always have.
+// Nothing else is ever written into it. The encrypted credential store
+// (`credentials/`, safeStorage blobs) and separate secret files are excluded.
+// The settings files are copied as they are, with the credential references
+// and the commands and paths that resolve them, so a secret embedded in a
+// credential-source command is in the backup (BACKUP_CREDENTIAL_WARNING).
 
 import type { WorkspaceStorageMode } from './storageActivation';
 
@@ -42,11 +43,22 @@ export type BackupEntryName = BackupDatabaseName | BackupPlainFileName;
 export const BACKUP_ENTRY_NAMES: readonly BackupEntryName[] = [...BACKUP_DATABASES, ...BACKUP_FILES];
 
 /**
+ * Shown when a backup is saved and before a restore, and in the README and
+ * RUNBOOK, and the manifest's first exclusion (Kevin, 2026-12-20,
+ * VERM-272): the archive is a plain ZIP, and a secret embedded in a
+ * credential-source command is part of the configuration it copies.
+ */
+export const BACKUP_CREDENTIAL_WARNING =
+  'The encrypted credential store and separate secret files are excluded. Configuration may contain sensitive information, ' +
+  'including secrets embedded in credential-source commands. Backups are unencrypted. Keep backups private and restore only ' +
+  'archives you trust.';
+
+/**
  * What a backup leaves out on purpose, stated in its manifest so a reader of
  * the archive knows without reading the code.
  */
 export const BACKUP_EXCLUSIONS = [
-  'Credential secrets: tokens, API keys and the encrypted credential store are never included.',
+  BACKUP_CREDENTIAL_WARNING,
   'Timer recovery files and worklogs still to be logged: they are never restored onto another start.',
   'Automatic database backups, recovery copies, caches, locks and logs.',
 ] as const;
