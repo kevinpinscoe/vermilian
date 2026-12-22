@@ -9,7 +9,40 @@ import * as articleConfig from './services/articleConfig';
 import { readConfig } from './services/config';
 import { workspaceStorageMode } from './services/activeWorkspace';
 import { timerStore } from './services/timerCheckpoint';
-import { createSignalTerminator } from './signalTerminate';
+import { relaunchOptions } from './relaunch';
+import { createSignalTerminator, quitWithDeadline } from './signalTerminate';
+import { applicationMenuTemplate } from './applicationMenu';
+import { runBackupAction } from './backupAction';
+import { runRestoreAction } from './restoreAction';
+import { IS_E2E } from './e2e';
+
+/** The application menu: File ▸ Backup… and Restore… plus the default Edit, View and Window menus (VERM-271, VERM-272). */
+export function installApplicationMenu(): void {
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(
+      applicationMenuTemplate(process.platform, {
+        backup: () => void runBackupAction(),
+        restore: () => void runRestoreAction({ restart: restartAfterRestore, flushPendingWrites }),
+      }),
+    ),
+  );
+}
+
+/**
+ * After a restore (VERM-272): quit and start again, so every store and cache
+ * reads the restored data. The restore has already refused while a timer ran
+ * or an edit was unsaved, so the quit asks nothing; it still closes the
+ * databases on the way out. Every other write is still held (applyRestore), so
+ * nothing changes the restored data first; the quit waits on none of them, and
+ * has a deadline. An AppImage is started again by its own file
+ * (relaunchOptions). The isolated e2e build only quits, so it never starts a
+ * process the test harness does not own, unless a test asks for the relaunch
+ * and owns what it starts.
+ */
+function restartAfterRestore(): void {
+  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E) || process.env.VERMILIAN_E2E_RELAUNCH === '1') app.relaunch(relaunchOptions());
+  quitWithDeadline({ quit: finishQuit, exit: (code) => app.exit(code) });
+}
 
 export function createWindow(): BrowserWindow {
   const win = new BrowserWindow({

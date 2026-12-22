@@ -47,6 +47,9 @@ export function isTrackerKind(value: unknown): value is TrackerKind {
   return typeof value === 'string' && (TRACKER_KINDS as readonly string[]).includes(value);
 }
 
+/** A YouTrack internal entity ID (`2-45`), unique only on its own server. */
+export const isYouTrackInternalId = (localId: string): boolean => YOUTRACK_ENTITY_RE.test(localId);
+
 export function isValidLocalId(kind: TrackerKind, localId: string): boolean {
   switch (kind) {
     case 'youtrack':

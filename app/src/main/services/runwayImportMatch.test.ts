@@ -608,3 +608,18 @@ describe('scheduleCandidates', () => {
     ]);
   });
 });
+
+describe('a ticket scheduled by its YouTrack internal ID (VERM-279)', () => {
+  it('is stored under that ID, wherever the group also names it; its key scheduled later is a duplicate', async () => {
+    const seven = issue('READ-7', 'Seven', '2-45');
+    const r = fakeReader({ 'READ-7': seven, 'READ-8': issue('READ-8', 'Eight', '2-46') }, { answers: { '2-45': seven } });
+    const { d } = deps({ [YT_A]: { ok: true, reader: r.reader } });
+    const link = 'https://yt.example.test/issue/2-45';
+    const [g] = okGroups(
+      await createRunwayImportMatch(d)({ groups: [{ groupKey: 'g', workspaceId: YT_A, candidates: [ref('READ-7', 1), sched(link, 2), sched('READ-7', 3), sched('READ-8', 4)] }] }),
+    );
+    expect(summary(g)).toEqual(['L1 reference/prose matched READ-7', 'L2 scheduled matched READ-7', 'L3 scheduled duplicate READ-7 of L2', 'L4 scheduled matched READ-8']);
+    const ids = g.ok ? g.candidates.map((c) => (c.status === 'unmatched' ? null : c.ticket.issueId)) : [];
+    expect(ids).toEqual(['yt:2-45', 'yt:2-45', 'yt:2-45', 'yt:READ-8']);
+  });
+});

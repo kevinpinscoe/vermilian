@@ -9,7 +9,9 @@ import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitS
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import type { BackupSources } from './services/backupArchive';
+import { RESTORE_STAGING_DIRNAME, replaceRunwayData, type RestoreDeps } from './services/backupRestore';
 import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type WorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
 import {
   activateWorkspaceStorage,
@@ -279,6 +281,9 @@ import { createRunwayClearRecoveryStore } from './services/runwayClear';
 import { createRunwayAddByReference } from './services/runwayAddByReference';
 import { createRunwayImportIdentify, createRunwayImportMatch, type RunwayImportConnection } from './services/runwayImportMatch';
 import { readRunwayMarkdownFile } from './services/runwayMarkdownFile';
+import { exportRunwayMarkdownToFile } from './services/runwayMarkdownExport';
+import { answeredWithin, knownExportWorkspace, SessionWorkspaces } from './services/runwayExportWorkspace';
+import { writeFileAtomic } from './services/atomicFile';
 import { createRunwayMarkdownApply, trackerConnectionKey, type ApplyWorkspaceStore } from './services/runwayMarkdownApply';
 import type { LegacyWorkspaceEditDeps } from './services/legacyWorkspaceEdit';
 import { createLegacyApplyWorkspaces, createPerWorkspaceApplyWorkspaces } from './services/runwayApplyWorkspaces';
@@ -2000,10 +2005,22 @@ export function registerIpc(): void {
     return store ? () => new WorkspaceStore(store).list() : null;
   }
 
+  const sessionWorkspaces = new SessionWorkspaces();
+
   async function workspaceListing(): Promise<ListWorkspaceArticlesResult> {
     if (workspaceStorageMode() === 'machine-local') return listLocalWorkspaces(localWorkspaceList());
+    const { youtrackUrl } = await readConfig();
     const client = await workspaceArticleClient();
-    return client ? workspaceArticles.listWorkspaceArticles(client) : NOT_CONFIGURED_WS;
+    if (!client) return NOT_CONFIGURED_WS;
+    const listed = await workspaceArticles.listWorkspaceArticles(client);
+    // Kept in memory for a Runway export while the articles cannot be read (VERM-279); used for nothing else.
+    if (listed.ok) {
+      sessionWorkspaces.remember(
+        youtrackUrl,
+        listed.workspaces.flatMap((e) => (e.status === 'ok' ? [{ id: e.workspaceId, name: e.document.name, backend: backendContextOf(e.document) }] : [])),
+      );
+    }
+    return listed;
   }
 
   async function workspaceEntry(workspaceId: string): Promise<ReadWorkspaceArticleResult> {
@@ -3875,6 +3892,72 @@ export function registerIpc(): void {
   });
   ipcMain.handle(IPC.runwayMarkdownApply, (_e, args) => applyRunwayImport(args));
 
+  // Export Markdown… (VERM-279, engine VERM-278): the workspace's whole
+  // Runway, read under the write gate and written as Markdown in this
+  // process (services/runwayMarkdownExport.ts), then the native Save As and an
+  // atomic write. Read-only for Vermilian state; no tracker call. The Save
+  // dialog is replaced in the main process by e2e, never shown in tests.
+  // Under per-workspace storage the configuration is in YouTrack articles; when
+  // they cannot be read the export goes by what is already known here (VERM-279).
+  const EXPORT_CONFIG_TIMEOUT_MS = 10_000;
+  const exportOffline = {
+    activeId: readStoredActiveWorkspaceId,
+    known: (id: string) =>
+      knownExportWorkspace(
+        {
+          session: sessionWorkspaces,
+          server: async () => (await readConfig()).youtrackUrl,
+          activeId: readStoredActiveWorkspaceId,
+          localNames: async () => new Map(((await readWorkspaceConfig())?.workspaces ?? []).map((w) => [w.id, w.name])),
+          hasRows: (ws) => openRunwayItemStore().list(ws).length > 0,
+        },
+        id,
+      ),
+  };
+  ipcMain.handle(IPC.runwayMarkdownExport, (e, args) =>
+    exportRunwayMarkdownToFile(
+      {
+        workspaces: async () => {
+          const perWorkspace = workspaceStorageMode() === 'per-workspace';
+          const read = perWorkspace ? await answeredWithin(workspaceChoices().catch(() => null), EXPORT_CONFIG_TIMEOUT_MS) : await workspaceChoices();
+          return read?.listingOk ? read.choices : null;
+        },
+        ...(workspaceStorageMode() === 'per-workspace' ? exportOffline : {}),
+        store: openRunwayItemStore,
+        gate: applicationWriteGate,
+        chooseFile: async (suggestedName) => {
+          const options: Electron.SaveDialogOptions = {
+            title: 'Export Runway as Markdown',
+            defaultPath: path.join(app.getPath('documents'), suggestedName),
+            buttonLabel: 'Export',
+            filters: [{ name: 'Markdown', extensions: ['md'] }],
+            properties: ['createDirectory', 'showOverwriteConfirmation'],
+          };
+          const parent = BrowserWindow.fromWebContents(e.sender);
+          const choice = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
+          return choice.canceled || !choice.filePath ? null : choice.filePath;
+        },
+        confirmReplace: async (file) => {
+          const options: Electron.MessageBoxOptions = {
+            type: 'warning',
+            title: 'Export Runway as Markdown',
+            message: `“${path.basename(file)}” already exists. Replace it?`,
+            detail: `.md was added to the name you typed, and ${path.dirname(file)} already has a file with that name. Replacing it overwrites its contents.`,
+            buttons: ['Cancel', 'Replace'],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          };
+          const parent = BrowserWindow.fromWebContents(e.sender);
+          const { response } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+          return response === 1;
+        },
+        write: (file, text) => writeFileAtomic(file, text),
+      },
+      args,
+    ),
+  );
+
   ipcMain.handle(IPC.runwayExportSnapshot, async (e): Promise<RunwayExportSnapshotResult> => {
     try {
       const { db } = openJiraRunwayStore();
@@ -4082,4 +4165,66 @@ export function registerIpc(): void {
       // Best-effort — article may be unavailable (offline, no KB access, first run).
     }
   })();
+}
+
+// ─── Backup… (VERM-271) ──────────────────────────────────────────────────────
+// The open connections the File ▸ Backup… ZIP copies from
+// (services/backupArchive.ts), each the one the app itself uses. The state
+// database must be ready: a damaged or unavailable one is refused with the
+// store's own reason, never copied. A Runway database that was never created
+// is recorded in the backup as absent rather than created here.
+
+/** Throws, with a reason to show, when the state database cannot be backed up. */
+export function backupSources(): BackupSources {
+  if (!stateStore) throw new Error('The state database is not open.');
+  const state = stateStore.requireJournal('The backup');
+  const runwayFile = path.join(app.getPath('userData'), RUNWAY_DB_FILENAME);
+  const runway = runwayDb || existsSync(runwayFile) ? openJiraRunwayStore().db : null;
+  return { state, runway };
+}
+
+// ─── Restore… (VERM-272) ─────────────────────────────────────────────────────
+// What File ▸ Restore… replaces through, each used as it is: the state
+// store's restore path (VERM-175; keeps a pre-recovery backup) and the Runway
+// snapshot import (VERM-51; keeps its automatic pre-import backup and every
+// Clear Runway recovery backup). The restore holds ONE exclusive turn of the
+// application write gate for its whole apply and any put-back (`exclusive`);
+// inside it, the state store's recovery enters only the store's queue
+// (withHeldGate) and the Runway import takes no gate, so nothing is acquired
+// twice. `checkWritable` is the gate's own lock check for every workspace,
+// failing closed: it refuses while an unfinished coordinated operation or
+// migration holds a lock, or while the locks cannot be read. Throws, with a
+// reason to show, when the state database is not open.
+
+export function restorePorts(): Omit<RestoreDeps, 'beforeStep' | 'afterReplace'> {
+  if (!stateStore) throw new Error('The state database is not open, so nothing can be restored.');
+  const store = stateStore;
+  const dataDir = app.getPath('userData');
+  const backupDir = path.join(dataDir, RUNWAY_BACKUP_DIRNAME);
+  // Inside the restore's gate turn the recovery enters only the store's queue
+  // (StateStore.withHeldGate): the gate is never taken twice (VERM-272).
+  const held = <T>(work: () => Promise<T>): Promise<T> => (applicationWriteGate.inside() ? store.withHeldGate(work) : work());
+  return {
+    dataDir,
+    state: {
+      preview: (p) => held(() => store.recovery.preview(p)),
+      apply: (token, confirmation) => held(() => store.recovery.apply(token, confirmation)),
+      cancel: () => held(() => store.recovery.cancel()),
+    },
+    replaceRunway: async (snapshot) => {
+      // Only ever called inside the restore's gate turn, which it does not take again.
+      if (!applicationWriteGate.inside()) throw new Error('The Runway data is replaced only inside the restore. Nothing was changed.');
+      const { db } = openJiraRunwayStore();
+      const protectedBackups = createRunwayClearRecoveryStore(dataDir, backupDir).protectedBackups();
+      return replaceRunwayData(db, snapshot, {
+        stagingDir: path.join(dataDir, RESTORE_STAGING_DIRNAME, 'runway'),
+        backupDir,
+        pruneBackups: (dir, keep, protect) => pruneRunwayBackups(dir, keep, [...(typeof protect === 'string' ? [protect] : protect ?? []), ...protectedBackups]),
+      });
+    },
+    exclusive: (work) => applicationWriteGate.exclusive(work),
+    holdState: () => store.holdOthers(),
+    // The gate's own lock check: in its turn when called outside one, without taking it again inside the restore's.
+    checkWritable: () => (applicationWriteGate.inside() ? applicationWriteGate.assertWritable('all') : applicationWriteGate.run(() => undefined, 'all')),
+  };
 }
