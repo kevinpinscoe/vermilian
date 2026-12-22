@@ -105,6 +105,19 @@ export interface BoardIssue {
   // (Jira), which the Runway shows as Unavailable or Not applicable, never
   // as an empty value.
   fieldRefs?: import('./affectedHost').IssueFieldRef[];
+  // The tracker project the issue is in now, as the tracker itself reports it
+  // (VERM-145): YouTrack's project(id, shortName, name), Jira's fields.project.
+  // Absent when the read did not return it — never derived from the key's
+  // prefix, which a moved issue no longer matches.
+  trackerProject?: TrackerProjectRef;
+}
+
+/** A tracker project as the tracker reports it: YouTrack ID and short name, or Jira ID and key. */
+export interface TrackerProjectRef {
+  id: string;
+  /** YouTrack short name, Jira project key. */
+  key: string;
+  name: string;
 }
 
 /** What a status means to Vermilian, whatever the workflow calls it. */

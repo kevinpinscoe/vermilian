@@ -1057,6 +1057,27 @@ describe('getIssuesByIds / getBoardIssue', () => {
     expect(issues.map((i) => i.idReadable)).toEqual(['READ-12']);
   });
 
+  it('asks for each issue\'s project and carries it as the tracker reported it (VERM-145)', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes([
+      { id: '2-1', idReadable: 'READ-12', summary: 'a', customFields: [], project: { id: '0-5', name: 'Reader App', shortName: 'READ' } },
+      // A moved issue answers under its old key with the project it is in now.
+      { id: '2-9', idReadable: 'SYNC-30', summary: 'b', customFields: [], project: { id: '0-6', name: 'Sync Engine', shortName: 'SYNC' } },
+      // No project in the answer: none is guessed from the key.
+      { id: '2-7', idReadable: 'PLAT-40', summary: 'c', customFields: [] },
+      { id: '2-8', idReadable: 'PLAT-41', summary: 'd', customFields: [], project: { id: '', shortName: 'PLAT' } },
+    ]));
+    const issues = await getIssuesByIds(URL, TOKEN, ['READ-12', 'READ-101', 'PLAT-40', 'PLAT-41']);
+    expect(decodeURIComponent(lastCall()[0])).toContain('project(id,name,shortName)');
+    expect(issues.map((i) => i.trackerProject)).toEqual([
+      { id: '0-5', key: 'READ', name: 'Reader App' },
+      { id: '0-6', key: 'SYNC', name: 'Sync Engine' },
+      undefined,
+      undefined,
+    ]);
+    fetchMock.mockResolvedValueOnce(jsonRes({ id: '2-1', idReadable: 'READ-12', summary: 'a', customFields: [], project: { id: '0-5', shortName: 'READ' } }));
+    expect((await getBoardIssue(URL, TOKEN, 'READ-12')).trackerProject).toEqual({ id: '0-5', key: 'READ', name: 'READ' });
+  });
+
   it('makes no request when no valid ID is left', async () => {
     await expect(getIssuesByIds(URL, TOKEN, ['not an id'])).resolves.toEqual([]);
     expect(fetchMock).not.toHaveBeenCalled();

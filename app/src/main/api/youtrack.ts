@@ -180,11 +180,12 @@ interface RawIssue {
   resolved: number | null;
   customFields: RawCustomField[];
   links?: RawIssueLink[];
+  project?: { id?: string; name?: string; shortName?: string } | null;
 }
 
 import { mapYouTrackLinkTypes, type TrackerLinkType } from '../../shared/workspacePrerequisites';
 import type { ArticleFetch } from '../services/masterPlan';
-import type { BoardIssue, IssueDetail, ParentEpic } from '../../shared/workspace';
+import type { BoardIssue, IssueDetail, ParentEpic, TrackerProjectRef } from '../../shared/workspace';
 import type { IssueFieldRef } from '../../shared/affectedHost';
 import { buildIssueIdsQuery, buildIssueSearchQuery } from '../../shared/search';
 import { isValidLocalId } from '../../shared/tracker';
@@ -211,7 +212,7 @@ import {
 // can be read for parent-Epic resolution below; its `resolved` and the link
 // type's wording and direction feed the provider-neutral links (VERM-94).
 const ISSUE_FIELDS =
-  'id,idReadable,summary,resolved,customFields(name,$type,value(id,name,isResolved,login),projectCustomField(field(id))),' +
+  'id,idReadable,summary,resolved,project(id,name,shortName),customFields(name,$type,value(id,name,isResolved,login),projectCustomField(field(id))),' +
   'links(direction,linkType(name,sourceToTarget,targetToSource,directed),' +
   'issues(id,idReadable,summary,resolved,customFields(name,value(name))))';
 
@@ -323,7 +324,15 @@ function rawToBoardIssue(issue: RawIssue): BoardIssue {
     isEpic: typeNameOf(issue.customFields) === 'Epic',
     // Absent when the response carried no links at all: not read, never "none".
     links: issue.links === undefined ? undefined : mapYouTrackLinks(issue.links),
+    ...trackerProjectOf(issue.project),
   };
+}
+
+// The project the issue is in, as YouTrack answered it (VERM-145); nothing
+// when the answer had no complete project.
+function trackerProjectOf(p: RawIssue['project']): { trackerProject?: TrackerProjectRef } {
+  if (!p || typeof p.id !== 'string' || !p.id || typeof p.shortName !== 'string' || !p.shortName) return {};
+  return { trackerProject: { id: p.id, key: p.shortName, name: typeof p.name === 'string' && p.name ? p.name : p.shortName } };
 }
 
 export async function getIssues(

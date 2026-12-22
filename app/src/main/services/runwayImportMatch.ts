@@ -251,6 +251,8 @@ async function matchGroup(deps: RunwayImportMatchDeps, config: RunwayWorkspaces,
         const ids = aliasesOf(tracker, p.localId, read.issue);
         aliases[i] = ids;
         const ticket: RunwayImportTicket = { issueId: ids[0], key: read.issue.idReadable, summary: read.issue.summary, aliases: ids };
+        // The project the tracker says it is in now (VERM-145); absent when the read did not say.
+        if (read.issue.trackerProject) ticket.project = { ...read.issue.trackerProject };
         return { ...base, status: 'matched', ticket };
       }
       case 'not-readable':
