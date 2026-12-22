@@ -26,22 +26,65 @@ export interface WriteOptions {
   mode?: number;
   /** Makes the directory first when it is missing. */
   mkdir?: boolean;
+  /** The hold on this file, when the caller is the one that took it (holdFiles). */
+  hold?: FileHold;
+}
+
+// ─── Holding files for a restore (VERM-272) ──────────────────────────────────
+// Some settings files are written without the application write gate (the
+// active workspace, the layout cache, the storage mode), so a restore that
+// holds the gate must also hold the files. A held file accepts writes only
+// from the hold's owner; any other waits until the hold is released, and is
+// never made when the app exits first.
+
+export interface FileHold {
+  /** Settles once every write asked for before the hold has finished. */
+  readonly drained: Promise<void>;
+  readonly released: Promise<void>;
+  release(): void;
+}
+
+const holds = new Map<string, FileHold>();
+
+/** Holds `files` from now on. Refused when one of them is held already. */
+export function holdFiles(files: readonly string[]): FileHold {
+  if (files.some((f) => holds.has(f))) throw new Error('These files are already held by a restore');
+  let letGo!: () => void;
+  const released = new Promise<void>((r) => (letGo = r));
+  const hold: FileHold = {
+    drained: Promise.all(files.map((f) => queues.get(f))).then(() => undefined),
+    released,
+    release: () => {
+      for (const f of files) if (holds.get(f) === hold) holds.delete(f);
+      letGo();
+    },
+  };
+  for (const f of files) holds.set(f, hold);
+  return hold;
+}
+
+/** Whether a restore holds `file`; for a synchronous writer, which cannot wait. */
+export function isFileHeld(file: string): boolean {
+  return holds.has(file);
 }
 
 /** Replaces `file` with `data`. On failure the file there before is unchanged. */
 export function writeFileAtomic(file: string, data: string | Uint8Array, options: WriteOptions = {}): Promise<void> {
-  return inTurn(file, async () => {
+  return inTurn(file, options.hold, async () => {
     if (options.mkdir) await fs.mkdir(path.dirname(file), { recursive: true });
     await replace(file, data, options.mode);
   });
 }
 
 /** Removes `file` in turn with its writes, so an earlier write cannot bring it back. Missing is success. */
-export function removeFile(file: string): Promise<void> {
-  return inTurn(file, () => fs.rm(file, { force: true }));
+export function removeFile(file: string, hold?: FileHold): Promise<void> {
+  return inTurn(file, hold, () => fs.rm(file, { force: true }));
 }
 
-function inTurn(file: string, work: () => Promise<void>): Promise<void> {
+function inTurn(file: string, owner: FileHold | undefined, work: () => Promise<void>): Promise<void> {
+  const held = holds.get(file);
+  // Waits outside the file's queue, so the owner's own writes never wait behind it.
+  if (held && held !== owner) return held.released.then(() => inTurn(file, owner, work));
   const previous = queues.get(file) ?? Promise.resolve();
   const next = previous.then(work);
   // A failed write reaches its own caller and does not block the next one.

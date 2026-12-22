@@ -28,6 +28,7 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AffectedHostPin } from '../../shared/affectedHost';
+import { isFileHeld } from './atomicFile';
 
 export const FIELD_IDENTITY_FILENAME = 'field-identity.json';
 
@@ -97,6 +98,8 @@ export function createFieldIdentityStore(stateDir: string): FieldIdentityStore {
   return {
     read: (serverKey) => entry(load(), serverKey),
     write(serverKey, pin) {
+      // A restore owns the file (VERM-272); a later read pins again.
+      if (isFileHeld(file)) throw new Error('The field identity was not saved: a restore is replacing it.');
       const pins = load() ?? {};
       if (entry(pins, serverKey)) return; // never replaced
       const data = { version: 1, affectedHost: { ...pins, [serverKey]: { prototypeId: pin.prototypeId, name: pin.name } } };

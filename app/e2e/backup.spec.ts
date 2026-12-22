@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { unzipSync } from 'fflate';
+import { BACKUP_CREDENTIAL_WARNING } from '../src/shared/backupArchive';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 
 const SECRET_SAFESTORAGE = 'SYNTHETIC-E2E-SAFESTORAGE-SECRET-91ab';
@@ -121,6 +122,9 @@ test.describe('File ▸ Backup…', () => {
     expect(msg.detail).toContain(`Saved to ${dest}`);
     // Before the move to this computer, the message says what is not in it.
     expect(msg.detail).toContain('Workspace configuration held in YouTrack');
+    // Kevin, 2026-12-20 (VERM-272): no unconditional claim that secrets are never in a backup.
+    expect(msg.detail).toContain(BACKUP_CREDENTIAL_WARNING);
+    expect(msg.detail).not.toMatch(/never (in it|included)/);
     expect(fs.readdirSync(outDir)).toEqual(['vermilian-backup.zip']);
 
     const raw = fs.readFileSync(dest);
@@ -128,10 +132,13 @@ test.describe('File ▸ Backup…', () => {
     const manifest = JSON.parse(new TextDecoder().decode(entries['manifest.json'])) as {
       kind: string;
       trackerConfigurationExcluded: boolean;
+      exclusions: string[];
       files: Array<{ name: string; present: boolean; sha256?: string; size?: number }>;
     };
     expect(manifest.kind).toBe('vermilian-backup');
     expect(manifest.trackerConfigurationExcluded).toBe(true);
+    // The manifest states the same credential caveat as the messages (VERM-272).
+    expect(manifest.exclusions[0]).toBe(BACKUP_CREDENTIAL_WARNING);
     const present = manifest.files.filter((f) => f.present).map((f) => f.name);
     expect(present).toEqual(expect.arrayContaining(['vermilian-state.sqlite', 'runway-metadata.sqlite', 'app-config.json']));
     expect(Object.keys(entries).sort()).toEqual(['manifest.json', ...present].sort());
