@@ -11,6 +11,7 @@ export const SETTINGS_DAMAGE_QUERY_KEY = ['settings-damage'] as const;
 export const JIRA_PROFILE_QUERY_KEY = ['jira-profile'] as const;
 export const OPENBAO_STATE_QUERY_KEY = ['openbao-state'] as const;
 export const MOVE_RECOVERY_QUERY_KEY = ['move-recovery'] as const;
+export const MIGRATION_RESTORE_QUERY_KEY = ['migration-restore'] as const;
 
 export function useConfig() {
   return useQuery({
@@ -30,6 +31,14 @@ export function useSettingsDamage() {
   return useQuery({
     queryKey: SETTINGS_DAMAGE_QUERY_KEY,
     queryFn: () => window.vermilian.getSettingsDamage(),
+  });
+}
+
+/** A restore to before migration that is waiting, or what the last one did (VERM-253). */
+export function useMigrationRestoreState() {
+  return useQuery({
+    queryKey: MIGRATION_RESTORE_QUERY_KEY,
+    queryFn: () => window.vermilian.getMigrationRestoreState(),
   });
 }
 

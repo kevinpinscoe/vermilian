@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader } from '@vibe/core';
-import { useConfig, useCredentialStatus, useMoveRecovery, useSettingsDamage } from './features/settings/api';
+import { useConfig, useCredentialStatus, useMigrationRestoreState, useMoveRecovery, useSettingsDamage } from './features/settings/api';
+import { MigrationRestoreBanner } from './features/settings/MigrationRestoreBanner';
 import { MoveRecoveryBanner } from './features/settings/MoveRecoveryBanner';
 import { SettingsDamageBanner } from './features/settings/SettingsDamageBanner';
 import { SettingsView } from './features/settings/SettingsView';
@@ -16,6 +17,7 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   const { data: damage, isLoading: damageLoading } = useSettingsDamage();
   const { data: moveRecovery } = useMoveRecovery();
+  const { data: migrationRestore } = useMigrationRestoreState();
   // A form opened on the defaults must not outlive the recovery (VERM-166).
   const [recoveries, setRecoveries] = useState(0);
 
@@ -41,6 +43,7 @@ export function App() {
     <div className={styles.shell}>
       {damage && <SettingsDamageBanner damage={damage} onRecovered={() => setRecoveries((n) => n + 1)} />}
       {moveRecovery && <MoveRecoveryBanner status={moveRecovery} />}
+      {migrationRestore && <MigrationRestoreBanner status={migrationRestore} />}
       <div className={styles.view}>
         {!connected || showSettings ? (
           <SettingsView
