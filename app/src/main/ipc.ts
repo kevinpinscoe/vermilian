@@ -252,6 +252,15 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openRunwayDb, RUNWAY_DB_FILENAME } from './services/runwayDb';
 import { StateStore, timerSafeguardParticipant, timerWorklogBlockers } from './services/stateStore';
+import { isRecoveredWorkspaceUnconfirmedIn } from './services/workspaceRecovery';
+import {
+  confirmRecoveredWorkspace,
+  destinationCredentialParticipant,
+  recoveredWorkspaceFacts,
+  recoveredWorkspaceViews,
+  workspaceIdentityParticipant,
+} from './services/workspaceRecoveryConfirmation';
+import { unconfirmedRecoveredWorkspaceMessage, type ConfirmRecoveredWorkspaceResult, type RecoveredWorkspacesResult } from '../shared/workspaceRecovery';
 import { applicationWriteGate, setWriteGateLockSource, WorkspaceWriteRefusedError, type WriteScope } from './services/applicationWriteGate';
 import { withFreshBindingCheck } from './services/localBindingWrite';
 import { OperationJournal } from './services/operationJournal';
@@ -595,15 +604,57 @@ function e2eSeedMachineLocalWorkspaces(store: StateStore): void {
   });
 }
 
+// ─── Workspaces recovered from another computer (VERM-259, D3) ───────────────
+
+/**
+ * Whether a workspace's credential reference resolves on this computer: null
+ * when it does, or why not. Runs the configured source as a read would; the
+ * value goes nowhere. Used for another computer's workspaces only.
+ */
+async function credentialResolvesHere(doc: WorkspaceDocument): Promise<string | null> {
+  const credentialRef = doc.backend.credentialRef;
+  if (credentialRef === null) return 'The workspace names no credential reference.';
+  const r = await resolveWorkspaceCredential({ workspaceId: doc.workspaceId, credentialRef }, await readConfig(), credentialSourceIO);
+  if (r.ok) return null;
+  if (IS_E2E && e2eFakeCredentialAllowed(credentialRef, r.reason)) return null;
+  return r.message;
+}
+
+/**
+ * Why nothing may be sent to `doc`'s tracker because it was recovered from
+ * another computer's state database and is not confirmed yet, or null. Only
+ * machine-local storage reads workspaces from the state database. Fails
+ * closed: when the record cannot be read, the tracker is not used.
+ */
+async function recoveredWorkspaceRefusal(doc: WorkspaceDocument): Promise<string | null> {
+  if (workspaceStorageMode() !== 'machine-local') return null;
+  const store = stateStore;
+  try {
+    if (!store) throw new Error('the state database is not open');
+    const unconfirmed = await store.run(() =>
+      isRecoveredWorkspaceUnconfirmedIn(store.requireJournal('Checking for a workspace recovered from another computer'), doc.workspaceId),
+    );
+    return unconfirmed ? unconfirmedRecoveredWorkspaceMessage(doc.name) : null;
+  } catch (err) {
+    return `Whether "${doc.name}" was recovered from another computer cannot be checked (${(err as Error).message}), so nothing is sent to its tracker.`;
+  }
+}
+
 /** Opens the state database. Called once by initialize(), before registerIpc(). */
 export function openStateStore(): void {
   const dataDir = app.getPath('userData');
   stateStore = new StateStore({
     dataDir,
-    participants: [timerSafeguardParticipant(dataDir)],
-    // Workspace and credential checks join when their data enters the state
-    // database (VERM-245, VERM-259); a backup holding such data is refused until then.
-    requiredParticipants: ['timer-worklogs'],
+    participants: [
+      timerSafeguardParticipant(dataDir),
+      // Another computer's backup (VERM-259, ADR-0014 §2): its workspaces are
+      // listed for exact confirmation, and its credential references are
+      // resolved against this computer, never copied or rebound.
+      workspaceIdentityParticipant(),
+      destinationCredentialParticipant(credentialResolvesHere),
+    ],
+    // A check that is missing refuses every restore rather than passing it.
+    requiredParticipants: ['timer-worklogs', 'workspace-identity', 'destination-credentials'],
     backupFaults: e2eBackupFaults(),
     // Restore, salvage and start new take the application write gate before
     // the store's queue (VERM-247): no write overlaps a database replacement.
@@ -1354,6 +1405,16 @@ export function registerIpc(): void {
    * read the binding is unknown, and the reference is not used.
    */
   async function trackerBindingRefusal(doc: WorkspaceDocument, previous: WorkspaceDocument['backend'] | null = null, cfg?: AppConfig): Promise<string | null> {
+    // A workspace recovered from another computer is not used with any
+    // credential until it is confirmed (VERM-259, D3): checked first, so no
+    // credential is resolved for it and nothing reaches its tracker.
+    const recovered = await recoveredWorkspaceRefusal(doc);
+    if (recovered) return recovered;
+    return credentialBindingRefusal(doc, previous, cfg);
+  }
+
+  /** Whether `doc`'s credential reference may be used for its tracker on this computer (VERM-233), or why not. */
+  async function credentialBindingRefusal(doc: WorkspaceDocument, previous: WorkspaceDocument['backend'] | null = null, cfg?: AppConfig): Promise<string | null> {
     if (doc.backend.credentialRef === null) return null;
     const listed = await workspaceListing();
     if (!listed?.ok) {
@@ -4092,6 +4153,49 @@ export function registerIpc(): void {
   ipcMain.handle(IPC.stateRecoveryStartNew, (_e, args: { acceptLossOfUnresolvedRecords?: unknown }) =>
     stateCall((s) => s.recovery.startNew({ acceptLossOfUnresolvedRecords: args?.acceptLossOfUnresolvedRecords === true })),
   );
+
+  // Workspaces recovered from another computer's state database (VERM-259,
+  // D3): what each holds, checked against this computer, and its confirmation.
+  // The credential check is the one a connection makes (binding, then
+  // resolution), without the recovery refusal itself.
+  const recoveredCredentialCheck = async (doc: WorkspaceDocument): Promise<string | null> =>
+    (await credentialBindingRefusal(doc)) ?? (await credentialResolvesHere(doc));
+  ipcMain.handle(IPC.recoveredWorkspacesList, async (): Promise<RecoveredWorkspacesResult> => {
+    const store = stateStore;
+    if (!store) return { ok: false, error: 'The state database is not open.' };
+    try {
+      // Read in the queue, checked outside it: the credential check reads the workspace listing, which queues too.
+      const facts = await store.run(() => recoveredWorkspaceFacts(store.requireJournal('Reading recovered workspaces')));
+      return { ok: true, workspaces: await recoveredWorkspaceViews(facts, recoveredCredentialCheck) };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  });
+  ipcMain.handle(IPC.recoveredWorkspaceConfirm, async (_e, args: unknown): Promise<ConfirmRecoveredWorkspaceResult> => {
+    const store = stateStore;
+    if (!store) return { ok: false, code: 'unavailable', error: 'The state database is not open.' };
+    const a = (typeof args === 'object' && args !== null ? args : {}) as Record<string, unknown>;
+    try {
+      const r = await confirmRecoveredWorkspace(
+        { workspaceId: String(a.workspaceId ?? ''), fingerprint: String(a.fingerprint ?? ''), acknowledgeProblems: a.acknowledgeProblems === true },
+        {
+          read: (work) => store.run(() => work(store.requireJournal('Reading recovered workspaces'))),
+          write: (work) =>
+            store.run(() => {
+              const db = store.requireJournal('Confirming a recovered workspace');
+              return inImmediateTransaction(db, () => work(db));
+            }),
+          checkCredential: recoveredCredentialCheck,
+          now: () => store.clock(),
+        },
+      );
+      // Reads refused before the confirmation are asked again.
+      if (r.ok) trackerContext.invalidate();
+      return r;
+    } catch (err) {
+      return { ok: false, code: 'unavailable', error: (err as Error).message };
+    }
+  });
 
   ipcMain.handle(IPC.saveDismissal, async (_e, entry: NotThisWeekDismissal): Promise<void> => {
     if (isDocumentStorage(workspaceStorageMode())) {

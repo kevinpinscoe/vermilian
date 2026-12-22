@@ -27,6 +27,7 @@ import { AppearanceSection } from './sections/AppearanceSection';
 import { AdvancedSection } from './sections/AdvancedSection';
 import { AboutDialog } from '../about/AboutDialog';
 import { WorkspaceStorageSection } from './sections/WorkspaceStorageSection';
+import { RecoveredWorkspacesSection } from './sections/RecoveredWorkspacesSection';
 import { OpenBaoSection } from './sections/OpenBaoSection';
 import { ACTIVE_WORKSPACE_QUERY_KEY, useActiveWorkspace } from '../workspace-nav/api';
 import styles from './SettingsView.module.css';
@@ -418,6 +419,7 @@ export function SettingsView({ canCancel, settingsUnreadable = false, onClose }:
         )}
         <AppearanceSection />
         {canCancel && <WorkspaceStorageSection />}
+        {canCancel && <RecoveredWorkspacesSection />}
         {canCancel && <OpenBaoSection />}
         <AdvancedSection onReset={handleReset} />
       </div>

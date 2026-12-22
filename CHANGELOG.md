@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Recovered workspaces wait for confirmation** (VERM-259, Kevin's D3 of 2026-12-21). A workspace
+  that comes from another computer's state database is unavailable for tracker use until it is
+  confirmed in *Settings ▸ Recovered workspaces*. This covers a restore through the recovery path,
+  a database found at start-up with another computer's installation ID, and a salvage. Until then,
+  no credential is resolved for it and nothing is sent to its tracker. The confirmation shows the
+  workspace's identity, its tracker and server or site, whether its credential reference is valid
+  on this computer, and every unfinished or quarantined operation or other conflict. A problem
+  must be acknowledged, and a change since it was shown asks again. Credentials are never copied,
+  substituted or rebound. A restore of another computer's backup now lists its workspaces for exact
+  confirmation and reports each credential reference that does not resolve here; both checks are
+  required. Existing local workspaces and same-computer restores are unaffected. Export and Import
+  remains the way to move workspaces between computers.
 - **Runway Markdown export engine** (VERM-278, parent VERM-269). A workspace's whole Runway can
   be written as a Markdown schedule that the Runway Markdown importer reads back as the same
   rows: sections at every depth, tickets as links on the workspace's own tracker (YouTrack

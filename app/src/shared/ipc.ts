@@ -28,6 +28,7 @@ import type {
   PreflightRefusal,
 } from './machineLocalMigration';
 import type { WorkspaceMigrationOptions, WorkspaceMigrationResult } from './workspaceMigration';
+import type { ConfirmRecoveredWorkspaceArgs, ConfirmRecoveredWorkspaceResult, RecoveredWorkspacesResult } from './workspaceRecovery';
 import type {
   CredentialFailure,
   CredentialRefStatus,
@@ -90,6 +91,9 @@ export const IPC = {
   stateRecoveryCancel: 'state:recovery-cancel',
   stateRecoverySalvage: 'state:recovery-salvage',
   stateRecoveryStartNew: 'state:recovery-start-new',
+  // Workspaces recovered from another computer's state database (VERM-259).
+  recoveredWorkspacesList: 'state:recovered-workspaces-list',
+  recoveredWorkspaceConfirm: 'state:recovered-workspace-confirm',
   // Workspace Runway order (VERM-82): the runway_item rows, sections and notes.
   runwayItemsList: 'runway-items:list',
   runwayItemsAddIssue: 'runway-items:add-issue',
@@ -1144,6 +1148,10 @@ export interface VermilianAPI {
   stateRecoveryCancel(): Promise<StateIpcResult<null>>;
   stateRecoverySalvage(args: { confirmed: boolean }): Promise<StateIpcResult<StateSalvageResultView>>;
   stateRecoveryStartNew(args: { acceptLossOfUnresolvedRecords: boolean }): Promise<StateIpcResult<{ preservedDir: string | null }>>;
+  // Workspaces recovered from another computer's state database (VERM-259,
+  // D3): each is unavailable for tracker use until confirmed, exactly as shown.
+  recoveredWorkspacesList(): Promise<RecoveredWorkspacesResult>;
+  recoveredWorkspaceConfirm(args: ConfirmRecoveredWorkspaceArgs): Promise<ConfirmRecoveredWorkspaceResult>;
   // Workspace Runway order (VERM-82): list, add, remove and move rows on a
   // workspace's Runway (local SQLite only; never writes to the tracker or the
   // workspace's projects). See RunwayItemsResult for the rules.
@@ -1422,7 +1430,7 @@ export type StateStatusView =
       state: 'ready';
       installationId: string;
       created: boolean;
-      foreignInstallation?: { source: string; quarantined: string[] };
+      foreignInstallation?: { source: string; quarantined: string[]; recoveredWorkspaces?: string[] };
       migratedFrom?: { version: number; backupPath: string };
       lastBackup?: { name: string; kind: string; takenAt: string };
       lastFailure?: string;
@@ -1482,6 +1490,8 @@ export interface StateRestoreResultView {
   destinationKept: { kind: string; path: string | null };
   quarantined: string[];
   markedAppliedUnverified: string[];
+  /** Workspaces from another computer's database, awaiting confirmation before any tracker use (VERM-259). */
+  recoveredWorkspaces: string[];
 }
 
 export interface StateSalvageResultView {
@@ -1501,6 +1511,8 @@ export interface StateSalvageResultView {
   complete: boolean;
   markedAppliedUnverified: string[];
   quarantined: string[];
+  /** Salvaged workspaces awaiting confirmation before any tracker use (VERM-259). */
+  recoveredWorkspaces: string[];
 }
 
 /** The move preview, or every reason it refused (nothing changed). */
