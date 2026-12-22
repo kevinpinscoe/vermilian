@@ -31,7 +31,7 @@
 // Pure TypeScript: no Electron, no React.
 
 import { FIELD_KEYS, type BoardIssueFields, type FieldKey } from './fields';
-import type { BoardIssue, IssueDetail, ParentEpic } from './workspace';
+import type { BoardIssue, IssueDetail, ParentEpic, TrackerProjectRef } from './workspace';
 import { JIRA_SYSTEM_DUE_DATE_FIELD, jiraStatusRole, type JiraProjectSettings, type JiraStatusValue } from './jiraProjectSettings';
 import { mapJiraLinks, type JiraStatusRolesFor } from './jiraLinks';
 
@@ -181,7 +181,18 @@ export function mapJiraIssue(issue: JiraIssue, options: JiraMappingOptions = {},
     updated: timestampMs(f.updated),
     assigneeName: fields.assignee ? (str(assignee?.displayName) ?? fields.assignee) : null,
     links: mapJiraLinks(f.issuelinks, statusRolesFor),
+    ...jiraTrackerProject(f.project),
   };
+}
+
+// The project Jira says the issue is in (VERM-145), when the read requested
+// it; nothing otherwise. Never the key's prefix: a moved issue keeps old keys.
+function jiraTrackerProject(v: unknown): { trackerProject?: TrackerProjectRef } {
+  const p = (v ?? null) as { id?: unknown; key?: unknown; name?: unknown } | null;
+  const id = str(p?.id);
+  const key = str(p?.key);
+  if (!id || !key) return {};
+  return { trackerProject: { id, key, name: str(p?.name) ?? key } };
 }
 
 /**

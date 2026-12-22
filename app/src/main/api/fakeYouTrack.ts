@@ -362,7 +362,14 @@ function toBoardIssue(i: FakeIssue): BoardIssue {
     parentEpic: i.parentEpic,
     isEpic: i.isEpic,
     links: fakeLinksOf(i.idReadable),
+    ...fakeTrackerProject(i.projectId),
   };
+}
+
+// As the real client reads it (VERM-145): the issue's own project.
+function fakeTrackerProject(projectId: string): Pick<BoardIssue, 'trackerProject'> {
+  const p = PROJECTS.find((x) => x.id === projectId);
+  return p ? { trackerProject: { id: p.id, key: p.shortName, name: p.name } } : {};
 }
 
 export async function getIssues(

@@ -441,6 +441,30 @@ describe('runwayImportMatch — connection failures', () => {
   });
 });
 
+describe('runwayImportMatch — verified project identity (VERM-145)', () => {
+  it('each matched ticket carries the project the tracker reported, a moved one its current project; none is guessed', async () => {
+    const withProject = (i: BoardIssue, id: string, key: string, name: string): BoardIssue => ({ ...i, trackerProject: { id, key, name } });
+    const moved = withProject(issue('SYNC-30', 'Moved', 'id-moved'), '0-6', 'SYNC', 'Sync Engine');
+    const r = fakeReader(
+      { 'READ-12': withProject(issue('READ-12'), '0-5', 'READ', 'Reader App'), 'PLAT-40': issue('PLAT-40') },
+      { answers: { 'READ-101': moved } },
+    );
+    const { d } = deps({ [YT_A]: { ok: true, reader: r.reader } });
+    const [g] = okGroups(
+      await createRunwayImportMatch(d)({
+        groups: [{ groupKey: 'g', workspaceId: YT_A, candidates: [sched('READ-12', 1), sched('READ-101', 2), sched('PLAT-40', 3), sched('GONE-1', 4)] }],
+      }),
+    );
+    if (!g.ok) throw new Error('group failed');
+    expect(g.candidates.map((c) => (c.status === 'unmatched' ? c.code : c.ticket.project ?? null))).toEqual([
+      { id: '0-5', key: 'READ', name: 'Reader App' },
+      { id: '0-6', key: 'SYNC', name: 'Sync Engine' },
+      null,
+      'missing-or-unreadable',
+    ]);
+  });
+});
+
 describe('runwayImportMatch — read-only', () => {
   it('adds no project and changes no workspace: the configuration is untouched and only reads are made', async () => {
     const before = JSON.stringify(CONFIG);

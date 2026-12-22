@@ -9,6 +9,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Markdown import preview: Add referenced projects to workspace** (VERM-148, parent VERM-133;
+  builds on VERM-147). Each group in the preview lists the projects of its verified tickets with
+  their name, key, ticket count and whether the workspace already has them; tickets whose project
+  cannot be verified are listed as warnings and cannot be selected. The option is off for an
+  existing workspace; turned on, every project the workspace lacks is selected and each can be
+  deselected on its own, and the preview counts the projects to add. It is offered only where
+  workspaces are stored on this computer: under legacy or per-workspace storage it is shown
+  disabled with the reason and the import is unchanged. A new workspace is refused with its
+  reason, because a workspace cannot yet be created on a machine-local computer. An import with
+  projects that did not finish is shown in the preview as not complete, blocks another Apply, and
+  offers Complete, Discard and Leave unresolved, each only when its prerequisites verify; a
+  partial Apply is reported as not complete with what was applied.
+- **Markdown import: Apply with projects** (VERM-147, parent VERM-133; builds on VERM-145 and
+  VERM-146). The import's Apply accepts, per existing destination, the referenced projects
+  selected in the preview, and adds the ones the workspace lacks. Each selected project is checked
+  again just before Apply against the tracker's answer for the file's tickets (never a key
+  prefix), and a group whose project no longer verifies goes back to the preview with nothing
+  written. A group that adds projects writes its Runway rows and its projects as one coordinated
+  local operation (`local.import-association`) with a journal record, a workspace lock and
+  recovery: an interrupted Apply is found at the next start, never shown as complete, and Kevin
+  chooses Complete, Discard (which removes only what that Apply added) or Leave unresolved. Runway
+  order, the append-only Add, Replace and duplicate prevention are unchanged; a projects-only
+  repeat import works; no association is ever removed; associating a project puts none of its
+  other tickets on the Runway. When one group does not complete, the result names what was
+  applied, the group that stopped and its operation. Available only where workspaces are stored on
+  this computer; elsewhere a selection is refused and the import is exactly as before. The
+  preview's project controls are VERM-148. No atomicity across stores is claimed.
 - **Runway Markdown export engine** (VERM-278, parent VERM-269). A workspace's whole Runway can
   be written as a Markdown schedule that the Runway Markdown importer reads back as the same
   rows: sections at every depth, tickets as links on the workspace's own tracker (YouTrack
