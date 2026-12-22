@@ -14,6 +14,7 @@
  * appears. Under per-workspace storage (VERM-279) export also works with the
  * configuration articles unreadable, after a good reading and from a cold
  * start; and adding `.md` to the typed name asks before replacing that file.
+ * Save As opens in ~/tmp when that is a folder, else in Documents (VERM-291).
  *
  * Synthetic keys, names and host names only.
  */
@@ -325,5 +326,48 @@ test.describe('Export Markdown… (VERM-279)', () => {
     await expect(tid(page, 'runway-export-success')).toContainText(existing);
     expect(fs.readFileSync(existing, 'utf8')).toContain('/issue/TEST-1');
     expect(fs.readdirSync(dir)).toEqual(['plan.md']);
+  });
+
+  test('Save As opens in ~/tmp when it is a folder, else in Documents; ~/tmp is never created (VERM-291)', async () => {
+    // A synthetic home directory: the profile's own, so nothing of the user's is read or made.
+    const home = freshUserDataDir();
+    app = await launchAppWithUserDataDir(home, { ...ENV, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') });
+    const page = await app.firstWindow();
+    await waitForWorkspaceReady(page);
+    const first = (await page.evaluate(() => window.vermilian.getActiveWorkspace())).workspaceId;
+    await seed(page, first, [{ issue: 'yt:TEST-1' }]);
+    await openRunway(page);
+    const paths = await app.evaluate(({ app: a }) => ({ home: a.getPath('home'), documents: a.getPath('documents') }));
+    expect(paths.home).toBe(home);
+    const tmp = path.join(home, 'tmp');
+    expect(paths.documents).not.toBe(tmp);
+
+    /** Opens Save As, cancels it, and returns the defaultPath it was shown. */
+    const shownPath = async () => {
+      await stubSave(app!, null);
+      await tid(page, 'runway-export-markdown').click();
+      await expect.poll(async () => (await saveOptions(app!)).length).toBe(1);
+      await expect(tid(page, 'runway-export-markdown')).toBeEnabled();
+      await expect(tid(page, 'runway-export-result')).toHaveCount(0);
+      return (await saveOptions(app!))[0].defaultPath ?? '';
+    };
+
+    // No ~/tmp: Documents, as before, and ~/tmp is not created.
+    const absent = await shownPath();
+    expect(path.dirname(absent)).toBe(paths.documents);
+    expect(path.basename(absent)).toMatch(/^Workspace-runway-\d{8}-\d{6}\.md$/);
+    expect(fs.existsSync(tmp)).toBe(false);
+
+    // ~/tmp is a file: Documents.
+    fs.writeFileSync(tmp, 'not a folder');
+    expect(path.dirname(await shownPath())).toBe(paths.documents);
+    fs.rmSync(tmp);
+
+    // ~/tmp is a folder: there, with the same suggested name.
+    fs.mkdirSync(tmp);
+    const present = await shownPath();
+    expect(path.dirname(present)).toBe(tmp);
+    expect(path.basename(present)).toMatch(/^Workspace-runway-\d{8}-\d{6}\.md$/);
+    expect(fs.readdirSync(tmp)).toEqual([]);
   });
 });

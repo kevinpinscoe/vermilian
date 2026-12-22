@@ -9,8 +9,9 @@ import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitS
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { BackupSources } from './services/backupArchive';
+import { markdownExportFolder } from './services/markdownExportFolder';
 import { RESTORE_STAGING_DIRNAME, replaceRunwayData, type RestoreDeps } from './services/backupRestore';
 import { NO_WORKSPACE_MESSAGE, resolveWorkspaceYouTrackConnection, type WorkspaceYouTrackConnection, type YouTrackUnavailableCode } from './services/workspaceYouTrack';
 import {
@@ -802,6 +803,15 @@ function importSession(): RunwayImportSession {
 // which the rail shows a layout the main process does not hold is wide enough
 // to reproduce every time (VERM-191). Later saves are not held. Ignored
 // outside VERMILIAN_E2E.
+/** Whether `p` is an existing directory (a symlink to one counts); false on any error. */
+function isDirectorySync(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function e2eFirstLayoutSaveHoldMs(): number {
   if (!IS_E2E) return 0;
   const ms = Number(process.env.VERMILIAN_E2E_FIRST_LAYOUT_SAVE_HOLD_MS ?? 0);
@@ -3932,7 +3942,8 @@ export function registerIpc(): void {
         chooseFile: async (suggestedName) => {
           const options: Electron.SaveDialogOptions = {
             title: 'Export Runway as Markdown',
-            defaultPath: path.join(app.getPath('documents'), suggestedName),
+            // ~/tmp when it is a folder, else Documents (VERM-291).
+            defaultPath: path.join(markdownExportFolder(app.getPath('home'), app.getPath('documents'), isDirectorySync), suggestedName),
             buttonLabel: 'Export',
             filters: [{ name: 'Markdown', extensions: ['md'] }],
             properties: ['createDirectory', 'showOverwriteConfirmation'],

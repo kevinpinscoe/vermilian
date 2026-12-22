@@ -370,6 +370,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Export Markdown… opens its Save dialog in `~/tmp`** (VERM-291), the home directory's `tmp`
+  folder (`%USERPROFILE%\tmp` on Windows), when that is an existing folder; otherwise in Documents,
+  as before. `~/tmp` is never created. The suggested file name, the replacement prompts and the
+  exported file are unchanged, and the other Save and Open dialogs still start in Documents.
+
 - **A new Jira workspace starts from your existing Jira connection** (VERM-215). Choosing
   **Jira** in the new-workspace form now fills in the site URL, account email and credential
   reference from the active workspace when it is a Jira workspace, otherwise from the first Jira

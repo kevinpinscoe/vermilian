@@ -163,6 +163,7 @@ below).
 | Tracker unavailable: export succeeds, no tracker read; Cancel writes nothing; a read-only folder leaves the existing file intact and shows why | ✅ E2E | `runway-markdown-export.spec.ts` "offline: …" |
 | Per-workspace storage with the configuration articles unreadable: export after a good reading keeps name and links; from a cold start the Runway entry stays and tickets are keys; tabs in a note kept | ✅ E2E | `runway-markdown-export.spec.ts` "per-workspace storage with the configuration articles unreadable: …"; every source and refusal in `src/main/services/runwayMarkdownExport.test.ts` |
 | `.md` added to the typed name asks before replacing the file of that name | ✅ E2E | `runway-markdown-export.spec.ts` ".md added to the typed name asks …" |
+| Save As opens in `~/tmp` when it is a folder; in Documents when it is absent or a file; `~/tmp` never created; suggested name unchanged (VERM-291) | ✅ E2E + Unit | `runway-markdown-export.spec.ts` "Save As opens in ~/tmp …"; the choice in `src/main/services/markdownExportFolder.test.ts` |
 | A YouTrack internal ID, leading tabs and carriage returns through export and import | ✅ Unit | `src/main/services/runwayMarkdownExport.test.ts`, `src/main/services/runwayImportMatch.test.ts` |
 | Refused while locked; database byte-identical; workspace isolation; credential exclusion | ✅ Unit | `src/main/services/runwayMarkdownExport.test.ts` |
 | No agent, tmux or ConTower | ✅ E2E | `runway-process-boundary.spec.ts` step 6 `runwayMarkdownExport` |
