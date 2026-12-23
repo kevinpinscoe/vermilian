@@ -16,6 +16,11 @@ set -euo pipefail
 # by both checks, or nothing is planned; a build whose compatibility cannot be determined is
 # retired like an incompatible one.
 #
+# --state-schema is for planning only. With --apply the data's actual state-database schema is read
+# from this computer's data directory first; when it cannot be read, nothing is done. The schema
+# applied is the actual one, or a higher --state-schema: an override can make the check stricter,
+# never weaker, so a recovery build that cannot read the actual data is never selected.
+#
 # What it does, with --apply:
 #   1. Moves every incompatible or unidentified build out of the launcher and rollback directories
 #      into the historical archive (~/Applications/vermilian-historical/ on Fedora,
@@ -43,8 +48,8 @@ die() { echo "ERROR: $*" >&2; exit 2; }
 H=${VERMILIAN_FIXTURE_HOME:-$HOME}
 SYS=${VERMILIAN_FIXTURE_SYSTEM_APPS:-/Applications}
 case ${VERMILIAN_FIXTURE_PLATFORM:-$(uname -s)} in
-  linux|Linux) PLATFORM=linux; ARCHIVE=$H/Applications/vermilian-historical;;
-  darwin|Darwin) PLATFORM=darwin; ARCHIVE=$H/.vermilian-historical;;
+  linux|Linux) PLATFORM=linux; ARCHIVE=$H/Applications/vermilian-historical; DATA=$H/.config/Vermilian;;
+  darwin|Darwin) PLATFORM=darwin; ARCHIVE=$H/.vermilian-historical; DATA="$H/Library/Application Support/Vermilian";;
   *) die "unsupported platform";;
 esac
 REPO=${VERMILIAN_FIXTURE_REPO:-$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null)} || die "run it from a clone of the vermilian repository"
@@ -63,6 +68,26 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$RECOVERY" ] && [ -n "$RSHA" ] || die "$USAGE"
+[ -z "$SCHEMA" ] || case $SCHEMA in *[!0-9]*) die "--state-schema must be a whole number";; esac
+
+# With --apply, the actual state schema governs (the override may only raise it).
+if [ $APPLY -eq 1 ]; then
+  ACTUAL=$(rc_state_schema "$DATA")
+  case $ACTUAL in
+    unknown:*) die "the data's actual state-database schema cannot be determined (${ACTUAL#unknown:}); --apply needs it, and --state-schema is for planning only. Nothing changed.";;
+    ''|*[!0-9]*) die "the data's actual state-database schema cannot be determined; nothing changed.";;
+  esac
+  if [ -n "$SCHEMA" ] && [ "$SCHEMA" -ne "$ACTUAL" ]; then
+    if [ "$SCHEMA" -lt "$ACTUAL" ]; then
+      echo "  --state-schema $SCHEMA is below the data's actual schema $ACTUAL; applying with $ACTUAL."
+      SCHEMA=$ACTUAL
+    else
+      echo "  --state-schema $SCHEMA is above the data's actual schema $ACTUAL; applying with the stricter $SCHEMA."
+    fi
+  else
+    SCHEMA=$ACTUAL
+  fi
+fi
 
 inventory() {  # <tsv-out>: runs the inventory; 0 or 3 are both results, anything else an error
   local rc=0 args=(--tsv "$1")
@@ -201,9 +226,9 @@ echo "  Record: $LOG"
 # ---- Verify --------------------------------------------------------------------------------------------
 echo "== Verify (inventory)"
 rc=0
-if [ -n "$REQUIRED" ]; then bash "$HERE/vermilian-inventory.sh" --required-build "$REQUIRED" || rc=$?
-else bash "$HERE/vermilian-inventory.sh" || rc=$?
-fi
+vargs=(--state-schema "$SCHEMA")
+[ -z "$REQUIRED" ] || vargs+=(--required-build "$REQUIRED")
+bash "$HERE/vermilian-inventory.sh" "${vargs[@]}" || rc=$?
 if grep -q $'^manual\t' "$PLAN"; then
   echo "Still to do by hand, then rerun the inventory:"
   sed -n 's/^manual\t/  - /p' "$PLAN"

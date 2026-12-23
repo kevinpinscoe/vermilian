@@ -317,10 +317,22 @@ export interface SalvageProvenanceReport {
   recovered: number;
   /** Rows read but contradicted by what was salvaged (checksum, operation, tracker or membership). */
   rejected: ProvenanceNotKept[];
-  /** Rows read whose operation or workspace was not salvaged, or whose workspace's tracker cannot be determined. */
+  /**
+   * Rows read whose operation or workspace was not salvaged, or whose
+   * workspace's tracker cannot be determined; and every row, when the damaged
+   * database's provenance triggers cannot be verified (withdrawnBecause).
+   */
   cannotBeVerified: ProvenanceNotKept[];
   /** Rows that could not be read at all ('unknown' when not countable). */
   unreadable: number | 'unknown';
+  /**
+   * Why no provenance at all was taken from the damaged database: its
+   * provenance triggers are missing, altered or unreadable, so a membership
+   * could have been removed and independently re-added without its record
+   * being withdrawn. Null when the triggers were verified (or the source has
+   * no provenance table).
+   */
+  withdrawnBecause: string | null;
 }
 
 /**
@@ -753,7 +765,7 @@ export class StateRecovery {
     const tmp = `${this.paths.db}.salvage-${randomUUID()}.tmp`;
     let markedAppliedUnverified: string[] = [];
     let quarantined: string[];
-    let provenance: SalvageProvenanceReport = { recovered: 0, rejected: [], cannotBeVerified: [], unreadable: 0 };
+    let provenance: SalvageProvenanceReport = { recovered: 0, rejected: [], cannotBeVerified: [], unreadable: 0, withdrawnBecause: null };
     let source: DatabaseSync;
     try {
       source = new DatabaseSync(join(preservedDir, basename(this.paths.db)), { readOnly: true });
@@ -823,7 +835,12 @@ export class StateRecovery {
             }
           }
           this.salvageWorkspaces(target, scan, tables, workspaceRows);
-          provenance = salvageProvenance(target, provenanceRows, operations, tables.membership_provenance);
+          // Provenance is only as good as the triggers that withdraw it: with one
+          // missing or altered in the damaged database, a membership could have
+          // been removed and re-added without its record being withdrawn. Then
+          // no record from that source is trusted (fail closed).
+          const withdrawnBecause = sourceTables.has('membership_provenance') ? sourceProvenanceTriggerProblem(source) : null;
+          provenance = salvageProvenance(target, provenanceRows, operations, tables.membership_provenance, withdrawnBecause);
           salvaged.membership_provenance += provenance.recovered;
           rejected.membership_provenance += provenance.rejected.length + provenance.cannotBeVerified.length;
           // The minimum build survives salvage (R1): the salvaged database
@@ -1219,6 +1236,9 @@ function salvageIncompleteReasons(
   if (provenance && provenance.rejected.length > 0) {
     reasons.push(`${provenance.rejected.length} membership provenance records were contradicted by the salvaged data and were not kept; those memberships are kept but not proven to be any operation's.`);
   }
+  if (provenance?.withdrawnBecause) {
+    reasons.push(`No membership provenance was taken from the damaged database, because ${provenance.withdrawnBecause}; its memberships are kept but not proven to be any operation's.`);
+  }
   if (provenance && provenance.cannotBeVerified.length > 0) {
     reasons.push(`${provenance.cannotBeVerified.length} membership provenance records could not be verified and were not kept; those memberships are kept but not proven to be any operation's.`);
   }
@@ -1230,16 +1250,24 @@ function salvageIncompleteReasons(
  * target, after its operations and workspaces: a row is kept only when its
  * checksum is valid, its operation was salvaged, and it proves its membership
  * against the salvaged operation, workspace, tracker and membership
- * (membershipProvenance.ts). Ownership is never reconstructed from a
- * project's presence: a membership without a kept row is not proven to be
- * any operation's.
+ * (membershipProvenance.ts). When the damaged database's provenance
+ * triggers cannot be verified, no row is kept at all (withdrawnBecause).
+ * Ownership is never reconstructed from a project's presence: a membership
+ * without a kept row is not proven to be any operation's, so Discard keeps it.
  */
-function salvageProvenance(target: DatabaseSync, rows: Row[], operations: ReadonlySet<string>, report: SalvageTableReport): SalvageProvenanceReport {
-  const out: SalvageProvenanceReport = { recovered: 0, rejected: [], cannotBeVerified: [], unreadable: report.unreadable };
+function salvageProvenance(
+  target: DatabaseSync,
+  rows: Row[],
+  operations: ReadonlySet<string>,
+  report: SalvageTableReport,
+  withdrawnBecause: string | null,
+): SalvageProvenanceReport {
+  const out: SalvageProvenanceReport = { recovered: 0, rejected: [], cannotBeVerified: [], unreadable: report.unreadable, withdrawnBecause };
   for (const row of rows) {
     const ids = { workspaceId: String(row.workspace_id), projectId: String(row.project_id) };
     let check: ProvenanceCheck;
-    if (row.checksum !== rowChecksum('membership_provenance', row)) check = { ok: false, outcome: 'rejected', reason: 'the record fails its checksum' };
+    if (withdrawnBecause !== null) check = { ok: false, outcome: 'cannot-be-verified', reason: `withdrawn: ${withdrawnBecause}` };
+    else if (row.checksum !== rowChecksum('membership_provenance', row)) check = { ok: false, outcome: 'rejected', reason: 'the record fails its checksum' };
     else if (!operations.has(String(row.operation_id))) check = { ok: false, outcome: 'cannot-be-verified', reason: `its operation ${String(row.operation_id)} was not salvaged` };
     else check = checkProvenance(target, row as unknown as ProvenanceRow);
     if (check.ok) {
@@ -1252,6 +1280,20 @@ function salvageProvenance(target: DatabaseSync, rows: Row[], operations: Readon
     report.rejected++;
   }
   return out;
+}
+
+/**
+ * Why the damaged database's provenance cannot be trusted at all, or null
+ * when its provenance triggers are present as this build creates them.
+ */
+function sourceProvenanceTriggerProblem(source: DatabaseSync): string | null {
+  let problems: string[];
+  try {
+    problems = provenanceTriggerProblems(source);
+  } catch (err) {
+    return `its provenance triggers cannot be determined (${(err as Error).message})`;
+  }
+  return problems.length === 0 ? null : `its provenance triggers cannot be trusted: ${problems.join('; ')}`;
 }
 
 function insertRow(db: DatabaseSync, table: JournalTable | WorkspaceTable, row: Row): void {

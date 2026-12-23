@@ -7,7 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { DatabaseSync as DatabaseSyncCtor, type DatabaseSync } from 'node:sqlite';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WORKSPACE_SCHEMA_VERSION, workspaceProjectIds, type WorkspaceDocument } from '../../shared/workspaceSchema';
 import { CoordinatedOperations, canonicalJson, runwayParticipant, type CoordinatedFaults } from './coordinatedOperation';
@@ -864,6 +864,17 @@ function rawFile(h: H, sql: string, ...params: (string | number | null)[]) {
     db.close();
   }
 }
+/** Rewrites one workspace's stored document in the closed database file, bypassing the store and its lock. */
+function rawDocument(h: H, id: string, change: (d: WorkspaceDocument) => void) {
+  const db = new DatabaseSyncCtor(statePaths(h.dataDir).db);
+  try {
+    const d = JSON.parse((db.prepare('SELECT document FROM workspace WHERE id = ?').get(id) as { document: string }).document) as WorkspaceDocument;
+    change(d);
+    db.prepare('UPDATE workspace SET document = ? WHERE id = ?').run(JSON.stringify(d), id);
+  } finally {
+    db.close();
+  }
+}
 const setServerSql = (server: string) => `UPDATE workspace SET document = json_set(document, '$.backend.serverUrl', '${server}') WHERE id = ?`;
 
 describe('provenance integrity through validation, restore and salvage (VERM-146 review)', () => {
@@ -890,7 +901,7 @@ describe('provenance integrity through validation, restore and salvage (VERM-146
     }
   });
 
-  it('salvage keeps only provenance it can verify, and reports what it rejected and what it could not verify', async () => {
+  it('salvage from a source with verifiable triggers keeps only provenance it can verify, and reports what it rejected and what it could not verify', async () => {
     const h = await setup();
     const op = await interruptedAfterMemberships(h); // ws-a: 0-2 and 0-3, proven
     const seed = await seedOperation(h); // ws-b: 0-7, proven
@@ -902,9 +913,19 @@ describe('provenance integrity through validation, restore and salvage (VERM-146
     }
     expect(provenance(h, 'ws-c')).toHaveLength(1);
     h.store.close();
-    // The damage: the update trigger is gone, so ws-c's server change leaves stale provenance in the file.
+    // Stale provenance in the file: the update trigger was dropped for ws-c's server change, then put back
+    // exactly as created, so the source's triggers verify and salvage judges each record on its own.
+    const trigger = (() => {
+      const db = new DatabaseSyncCtor(statePaths(h.dataDir).db);
+      try {
+        return (db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'membership_provenance_on_workspace_update'").get() as { sql: string }).sql;
+      } finally {
+        db.close();
+      }
+    })();
     rawFile(h, 'DROP TRIGGER membership_provenance_on_workspace_update');
     rawFile(h, setServerSql(OTHER_SERVER), 'ws-c');
+    rawFile(h, trigger);
     // ws-d's document no longer validates: salvage quarantines it.
     rawFile(h, "UPDATE workspace SET document = json_set(document, '$.schema', 999) WHERE id = ?", 'ws-d');
     // The seed operation's record fails its checksum: it is not salvaged.
@@ -915,6 +936,7 @@ describe('provenance integrity through validation, restore and salvage (VERM-146
     expect(h.store.status().state).toBe('damaged');
     const r = await h.store.recovery.salvage({ confirmed: true });
     expect(r.provenance.recovered).toBe(1);
+    expect(r.provenance.withdrawnBecause).toBeNull();
     const byKey = (xs: { workspaceId: string; projectId: string; reason: string }[]) => Object.fromEntries(xs.map((x) => [`${x.workspaceId}/${x.projectId}`, x.reason]));
     expect(byKey(r.provenance.rejected)).toEqual({
       'ws-a/0-3': expect.stringMatching(/checksum/),
@@ -937,6 +959,67 @@ describe('provenance integrity through validation, restore and salvage (VERM-146
     expect(d).toMatchObject({ ok: false, conflicts: [expect.objectContaining({ projectId: '0-3' })] });
     expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
   });
+
+  for (const [damage, sql, reason] of [
+    ['missing', 'DROP TRIGGER membership_provenance_on_workspace_update', /trigger membership_provenance_on_workspace_update is missing/],
+    [
+      'altered',
+      'DROP TRIGGER membership_provenance_on_workspace_update; CREATE TRIGGER membership_provenance_on_workspace_update AFTER UPDATE ON workspace BEGIN SELECT 1; END',
+      /trigger membership_provenance_on_workspace_update is not the one/,
+    ],
+  ] as const) {
+    it(`salvage takes no provenance from a source whose trigger is ${damage}: a membership removed and re-added meanwhile is not removed by Discard`, async () => {
+      const h = await setup();
+      const op = await interruptedAfterMemberships(h); // ws-a: 0-1 before; 0-2 and 0-3 added by op, proven
+      expect(provenance(h).map((p) => (p as { project_id: string }).project_id)).toEqual(['0-2', '0-3']);
+      h.store.close();
+      const file = new DatabaseSyncCtor(statePaths(h.dataDir).db);
+      file.exec(sql);
+      file.close();
+      // While the trigger cannot withdraw it, 0-3 is removed and then independently added back to the same folder.
+      // The file's provenance for 0-3 still names op, although op no longer added the membership that is there.
+      let folderId = '';
+      rawDocument(h, 'ws-a', (d) => {
+        const f = d.folders.find((x) => x.projectIds.includes('0-3'))!;
+        folderId = f.id;
+        f.projectIds = f.projectIds.filter((id) => id !== '0-3');
+      });
+      rawDocument(h, 'ws-a', (d) => {
+        d.folders.find((x) => x.id === folderId)!.projectIds.push('0-3');
+      });
+      const damaged = readFileSync(statePaths(h.dataDir).db);
+      h.store.open();
+      expect(h.store.status()).toMatchObject({ state: 'damaged', cause: 'incomplete-schema' });
+      const r = await h.store.recovery.salvage({ confirmed: true });
+      // Withdrawn, reported as unverifiable with the reason; nothing reactivated.
+      expect(r.provenance.recovered).toBe(0);
+      expect(r.provenance.rejected).toEqual([]);
+      expect(r.provenance.withdrawnBecause).toMatch(reason);
+      expect(r.provenance.cannotBeVerified.map((x) => [x.workspaceId, x.projectId, x.outcome]).sort()).toEqual([
+        ['ws-a', '0-2', 'cannot-be-verified'],
+        ['ws-a', '0-3', 'cannot-be-verified'],
+      ]);
+      for (const x of r.provenance.cannotBeVerified) expect(x.reason).toMatch(reason);
+      expect(r.complete).toBe(false);
+      expect(r.incompleteReasons.join(' ')).toMatch(/No membership provenance was taken from the damaged database, because its provenance triggers cannot be trusted/);
+      // The damaged database is preserved as it was; everything else recoverable was salvaged.
+      expect(readFileSync(join(r.preservedDir, basename(statePaths(h.dataDir).db))).equals(damaged)).toBe(true);
+      expect(r.salvaged.operation).toBeGreaterThan(0);
+      expect(r.tables.workspace).toMatchObject({ quarantined: 0, rejected: 0 });
+      expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
+      expect(h.store.status().state).toBe('ready');
+      const db = h.store.requireJournal('t');
+      expect(provenanceTriggerProblems(db)).toEqual([]);
+      expect(db.prepare('SELECT count(*) AS n FROM membership_provenance').get()).toEqual({ n: 0 });
+      expect(db.prepare('SELECT count(*) AS n FROM operation WHERE operation_id = ?').get(op)).toEqual({ n: 1 });
+      // Discard cannot use withdrawn provenance: 0-3 (and 0-2) stay, reported as not proven; a repeat changes nothing.
+      for (let i = 0; i < 2; i++) {
+        const d = await h.assoc.decide(op, 'discard');
+        expect(d.ok).toBe(false);
+        expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
+      }
+    });
+  }
 
   it('a restored backup never reactivates stale or orphaned provenance; the removals are reported and no membership changes', async () => {
     const h = await setup();

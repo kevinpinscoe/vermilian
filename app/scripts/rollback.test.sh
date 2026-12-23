@@ -379,6 +379,25 @@ check "retire: a schema-4 recovery build is refused for schema-5 data although i
 out=$(sret --recovery "$S6" --recovery-sha256 "$(sha "$S6")" --apply); rc=$?
 [ $rc -ne 0 ] && grep -q "compatibility cannot be determined" <<<"$out" && [ "$before" = "$(snap "$SH")" ]
 check "retire: a recovery build whose state schema cannot be determined is refused; nothing changed" $? "$out"
+# --state-schema plans, but never weakens --apply: the actual schema governs (VERM-146 review B).
+out=$(sret --recovery "$S4" --recovery-sha256 "$(sha "$S4")" --state-schema 4); rc=$?
+[ $rc -eq 0 ] && grep -q "Plan only" <<<"$out" && grep -q "state schema 4 (data 4)" <<<"$out" && [ "$before" = "$(snap "$SH")" ]
+check "retire: --state-schema 4 still plans read-only against schema-5 data; nothing changed" $? "$out"
+out=$(sret --recovery "$S4" --recovery-sha256 "$(sha "$S4")" --state-schema 4 --apply); rc=$?
+[ $rc -ne 0 ] && grep -q "below the data's actual schema 5" <<<"$out" && grep -q "reads state schema 4) is not compatible with required build 1 and state schema 5. Nothing changed." <<<"$out" \
+  && [ "$before" = "$(snap "$SH")" ] && [ ! -e "$SH/Applications/vermilian-historical" ]
+check "retire: --state-schema 4 --apply cannot select a schema-4 recovery build for actual schema-5 data; files and launchers unchanged" $? "$out"
+out=$(sret --recovery "$S5" --recovery-sha256 "$(sha "$S5")" --state-schema 6 --apply); rc=$?
+[ $rc -ne 0 ] && grep -q "applying with the stricter 6" <<<"$out" && grep -q "not compatible with required build 1 and state schema 6" <<<"$out" && [ "$before" = "$(snap "$SH")" ]
+check "retire: a higher --state-schema makes --apply stricter, never weaker; nothing changed" $? "$out"
+cp "$SH/.config/Vermilian/vermilian-state.sqlite" "$ROOT/sh-state.keep"; echo "not a database" > "$SH/.config/Vermilian/vermilian-state.sqlite"; b3=$(snap "$SH")
+out=$(sret --recovery "$S5" --recovery-sha256 "$(sha "$S5")" --required-build 1 --state-schema 5 --apply); rc=$?
+[ $rc -ne 0 ] && grep -q "actual state-database schema cannot be determined" <<<"$out" && [ "$b3" = "$(snap "$SH")" ] && [ ! -e "$SH/Applications/vermilian-historical" ]
+check "retire: --apply is refused when the actual schema cannot be determined, whatever --state-schema says; nothing changed" $? "$out"
+out=$(sret --recovery "$S5" --recovery-sha256 "$(sha "$S5")" --required-build 1 --state-schema 5); rc=$?
+[ $rc -eq 0 ] && grep -q "Plan only" <<<"$out" && [ "$b3" = "$(snap "$SH")" ]
+check "retire: with the actual schema unreadable, --state-schema still plans read-only" $? "$out"
+cp "$ROOT/sh-state.keep" "$SH/.config/Vermilian/vermilian-state.sqlite"; [ "$before" = "$(snap "$SH")" ]; check "retire: fixture restored for the apply below" $?
 out=$(sret --recovery "$S5" --recovery-sha256 "$(sha "$S5")" --apply); rc=$?
 [ $rc -eq 0 ] && [ ! -e "$S4" ] && [ ! -e "$S6" ] && [ -f "$SH/Applications/vermilian-historical/Applications/$(basename "$S4")" ] && [ "$(basename "$(readlink "$SH/Applications/vermilian-preview-previous.AppImage")")" = "$(basename "$S5")" ]
 check "retire: the schema-4 and undetermined builds are archived, the previous link repointed to the schema-5 recovery build, verification passes" $? "$out$(cd "$SH" && find . | sort)"

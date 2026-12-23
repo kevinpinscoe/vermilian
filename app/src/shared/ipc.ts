@@ -1518,7 +1518,14 @@ export interface StateSalvageResultView {
   markedAppliedUnverified: string[];
   quarantined: string[];
   /** Membership provenance (v5): recovered, rejected, could not be verified, unreadable. */
-  provenance: { recovered: number; rejected: ProvenanceNotKeptView[]; cannotBeVerified: ProvenanceNotKeptView[]; unreadable: number | 'unknown' };
+  provenance: {
+    recovered: number;
+    rejected: ProvenanceNotKeptView[];
+    cannotBeVerified: ProvenanceNotKeptView[];
+    unreadable: number | 'unknown';
+    /** Why no provenance was taken from the damaged database (its provenance triggers cannot be verified), or null. */
+    withdrawnBecause: string | null;
+  };
 }
 
 /** The move preview, or every reason it refused (nothing changed). */
