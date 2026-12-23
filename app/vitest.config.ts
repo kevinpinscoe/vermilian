@@ -1,4 +1,8 @@
 import { defineConfig } from 'vitest/config';
+import { keepTestTmpOutOfHome } from './e2e/helpers/testTmp';
+
+// Before any worker starts (FLDW-47).
+keepTestTmpOutOfHome();
 
 // Unit tests cover pure logic (board grouping/filtering/sorting, API transforms).
 // They run in a plain Node environment — no Electron, no DOM. E2E (Playwright)
