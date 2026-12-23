@@ -1,8 +1,11 @@
 import { defineConfig } from '@playwright/test';
 import { scrubRunner } from './e2e/helpers/display';
+import { keepTestTmpOutOfHome } from './e2e/helpers/testTmp';
 
 // Before anything can open a window on the desktop (VERM-154).
 scrubRunner();
+// Before any worker or temp folder exists (FLDW-47).
+keepTestTmpOutOfHome();
 
 export default defineConfig({
   testDir: './e2e',

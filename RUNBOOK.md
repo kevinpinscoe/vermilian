@@ -152,6 +152,14 @@ pnpm test
 
 **Expected output:** Vitest reports all suites passing (e.g. `Test Files  2 passed`). Runs in ~0.3s from source — no packaging needed. E2E (`pnpm test:e2e`) always packages an e2e build first (`e2e/package-e2e-build.sh`, `VERMILIAN_E2E_BUILD=1`) and runs on its own private display ("E2e tests and the desktop" below).
 
+**Test temp files stay off the home folder (FLDW-47).** Do not point `TMPDIR` at a folder under `~`
+for a test run. The unit tests flush many small SQLite commits, and on a spinning `/home` disk that
+stalls everything else using it. Leave `TMPDIR` unset (`/tmp`), or use `/var/tmp`. On Linux the
+Vitest and Playwright configs enforce this: if the temp directory is inside the home folder, they
+use `/var/tmp` and print a `[test-tmp]` line. Set `VERMILIAN_KEEP_TMPDIR=1` to keep it, for example
+to measure that disk. Two things are not covered, so still follow the rule yourself: packaging, and
+Playwright's small compiled-test cache, which it places before it reads the config.
+
 **E2E profile directories.** Each e2e run gets one folder, `vermilian-e2e-run-*`, in `$TMPDIR`
 (`/tmp` by default). Every Electron profile of the run goes inside it. For the length of the run,
 `TMPDIR`, `TMP` and `TEMP` point at that folder, so any temp folder a spec makes, and Chromium's own
@@ -1059,7 +1067,7 @@ speed. Evidence: `~/evidence/VERM-176/20261213T013409Z-bench/`. Re-measure with:
 
 ```bash
 cd app
-TMPDIR=/path/on/the/disk VERMILIAN_JOURNAL_BENCH=1 VERMILIAN_JOURNAL_BENCH_OUT=/tmp/journal-bench.json \
+TMPDIR=/path/on/the/disk VERMILIAN_KEEP_TMPDIR=1 VERMILIAN_JOURNAL_BENCH=1 VERMILIAN_JOURNAL_BENCH_OUT=/tmp/journal-bench.json \
   pnpm vitest run src/main/services/operationJournal.bench.test.ts
 ```
 

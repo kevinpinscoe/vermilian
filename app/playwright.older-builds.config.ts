@@ -2,9 +2,12 @@ import { defineConfig } from '@playwright/test';
 import os from 'os';
 import path from 'path';
 import { scrubRunner } from './e2e/helpers/display';
+import { keepTestTmpOutOfHome } from './e2e/helpers/testTmp';
 
 // Before anything can open a window on the desktop (VERM-154).
 scrubRunner();
+// Before any worker or temp folder exists (FLDW-47).
+keepTestTmpOutOfHome();
 
 // Direct-launch harness for released older builds (VERM-249, ADR-0015 D10,
 // R1, AI-151). Each released build (fetched and checksum-verified by

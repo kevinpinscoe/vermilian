@@ -4,7 +4,8 @@
 // measurement and the result recorded (RUNBOOK "Operation journal").
 //
 // Skipped unless VERMILIAN_JOURNAL_BENCH=1. Run it with TMPDIR on the disk to
-// measure (the data directory is created there). VERMILIAN_JOURNAL_BENCH_MB
+// measure, and VERMILIAN_KEEP_TMPDIR=1 if that is in the home folder
+// (the data directory is created there). VERMILIAN_JOURNAL_BENCH_MB
 // sets the database size (default 4, the expected size after compaction);
 // VERMILIAN_JOURNAL_BENCH_OUT names a JSON file for the result.
 
