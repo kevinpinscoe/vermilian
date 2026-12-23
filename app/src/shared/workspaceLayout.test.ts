@@ -158,3 +158,38 @@ describe('planLayoutWrites with shared project membership (VERM-134)', () => {
     expect(plan.ok).toBe(false);
   });
 });
+
+describe('planLayoutWrites refuses a rename to a name in use (VERM-283)', () => {
+  const base = layout([docA, docB]);
+
+  it('refuses a duplicate name, in any case and spacing, and writes nothing', () => {
+    for (const name of ['Workspace B', 'workspace b', 'WORKSPACE B']) {
+      const plan = planLayoutWrites(layout([{ ...docA, name }, docB]), base, existing);
+      expect(plan).toEqual({ ok: false, error: expect.stringContaining('already named "Workspace B"') });
+    }
+  });
+
+  it('refuses a name another computer gave a workspace since the layout was read', () => {
+    const now = new Map([docA, { ...docB, name: 'Taken' }].map((d) => [d.workspaceId, entry(d)]));
+    expect(planLayoutWrites(layout([{ ...docA, name: 'Taken' }, docB]), base, now)).toMatchObject({ ok: false, error: expect.stringContaining('"Taken"') });
+  });
+
+  it('refuses an empty, blank or padded name', () => {
+    for (const name of ['', '   ', ' Padded ']) {
+      expect(planLayoutWrites(layout([{ ...docA, name }, docB]), base, existing)).toMatchObject({ ok: false });
+    }
+  });
+
+  it('allows changing only the case of its own name, and keeps the ID, projects and backend', () => {
+    const plan = planLayoutWrites(layout([{ ...docA, name: 'WORKSPACE A' }, docB]), base, existing);
+    if (!plan.ok) throw new Error(plan.error);
+    expect(plan.writes).toEqual([{ base: docA, edited: { ...docA, name: 'WORKSPACE A' } }]);
+  });
+
+  it('does not let names that already clash block an unrelated change', () => {
+    const clash = new Map([docA, { ...docB, name: 'Workspace A' }].map((d) => [d.workspaceId, entry(d)]));
+    const from = layout([docA, { ...docB, name: 'Workspace A' }]);
+    const moved = layout([{ ...docA, order: 1 }, { ...docB, name: 'Workspace A', order: 0 }]);
+    expect(planLayoutWrites(moved, from, clash)).toMatchObject({ ok: true });
+  });
+});

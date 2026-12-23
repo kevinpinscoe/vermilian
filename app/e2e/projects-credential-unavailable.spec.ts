@@ -37,6 +37,7 @@ import { test, expect, type Page } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { holdIpc, releaseIpc } from './helpers/ipcHold';
 import { freshUserDataDir, launchAppWithUserDataDir } from './helpers/launch';
 import { WORKSPACE_SCHEMA_VERSION, type WorkspaceDocument } from '../src/shared/workspaceSchema';
 
@@ -522,13 +523,20 @@ test.describe('A: a tracker credential is bound to its own tracker, checked in t
   });
 
   test('a mismatched binding stored elsewhere is refused before any credential is resolved or sent, to YouTrack or Jira', async () => {
-    // The renderer's own start-up read of the active workspace's projects (Resolving PC,
-    // bound to its own server) is legitimate, and must have answered before the baseline
-    // below is taken; on a slow runner it was once counted after it. Showing the workspace
-    // settles the choice (no more re-checks), and its project rows appear only once the
-    // renderer's read has answered. Nothing after this point reads with a valid binding.
+    // The renderer reads the active workspace's projects (Resolving PC, bound to its own
+    // server) twice at start-up, both legitimately: once at once, and again when main's
+    // tracker context id arrives, because a list read before the context was known is
+    // dropped (VERM-248). It then reads the board. All of it must have answered before the
+    // baseline below. The id is held until the first list is on screen, so the second read
+    // always comes after the project rows, as it once did on a slow runner (VERM-268); the
+    // board's tickets are read only from the second list, so they show that it is all done.
+    // Nothing after this point reads with a valid binding.
+    await holdIpc(app, 'tracker:getContext');
     await showWorkspace('ws-e2epc1', 'Resolving PC');
     await expect(tid(page, 'nav-project').first()).toBeVisible();
+    await expect(tid(page, 'ws-issue-row')).toHaveCount(0);
+    await releaseIpc(app, 'tracker:getContext');
+    await expect(tid(page, 'ws-issue-row').first()).toBeVisible();
 
     // Written by "another computer": a reference bound here to another YouTrack server,
     // an Anthropic reference, and that other server's YouTrack reference on a Jira workspace.

@@ -160,6 +160,9 @@ export function startSingleInstance(app: StartupApp, hooks: StartupHooks): { own
     }
     hooks.log(`Vermilian cannot start: ${ownership.message}`);
     await app.whenReady();
+    // Not inside the ready event: Electron is still starting its threads there,
+    // and about 1 exit in 30 crashed instead of returning the code (VERM-268).
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
     try {
       hooks.reportError(ownership.message);
     } finally {

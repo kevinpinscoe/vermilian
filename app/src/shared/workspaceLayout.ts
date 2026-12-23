@@ -14,6 +14,7 @@ import { setWorkspaceProjects, type VermilianConfig } from './workspace';
 import type { WorkspaceArticleEntry } from './workspaceArticle';
 import type { WorkspaceDocument } from './workspaceSchema';
 import { mergeWorkspaceEdit, stableStringify } from './workspaceMerge';
+import { layoutRenameRefusal } from './workspaceName';
 
 export type LayoutWritePlan =
   | { ok: true; writes: Array<{ base: WorkspaceDocument; edited: WorkspaceDocument }> }
@@ -51,6 +52,12 @@ export function planLayoutWrites(
     const entry = existing.get(ws.id);
     if (entry && entry.status !== 'ok') return { ok: false, error: entry.message };
   }
+  // A rename must leave a name no other workspace has (VERM-283).
+  const storedNames = new Map(
+    [...existing].flatMap(([id, e]): Array<[string, string]> => (e.status === 'ok' ? [[id, e.document.name]] : [])),
+  );
+  const renameRefused = layoutRenameRefusal(config, baseLayout, storedNames);
+  if (renameRefused) return { ok: false, error: renameRefused };
   const writes: Array<{ base: WorkspaceDocument; edited: WorkspaceDocument; adds: boolean }> = [];
   const layoutOf = (w: VermilianConfig['workspaces'][number]) => ({ name: w.name, order: w.order, folders: w.folders });
   const projectsOf = (folders: WorkspaceDocument['folders']) => new Set(folders.flatMap((f) => f.projectIds));

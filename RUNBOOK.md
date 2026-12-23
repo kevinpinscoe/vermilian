@@ -394,6 +394,154 @@ change `.github/release-signers` on main in its own reviewed pull request before
 
 ---
 
+## Backup and restore (VERM-270)
+
+A simple, manual backup of this computer's Vermilian data to one ZIP file. Not a
+disaster-recovery system: no schedule, rotation or incremental copies.
+
+**Credentials and backups.** The encrypted credential store and separate secret files are
+excluded. Configuration may contain sensitive information, including secrets embedded in
+credential-source commands. Backups are unencrypted. Keep backups private and restore only
+archives you trust. The Backup… success message, the Restore… confirmation and the manifest's
+first exclusion say the same.
+
+**One at a time.** Backup… and Restore… each hold one shared slot for their whole run, dialogs
+included. A second Restore…, or a Backup… while a restore waits for its confirmation, is refused
+with a message ("… is in progress. Wait for it to finish, then try again."). Once confirmed, the
+restore's whole apply, any put-back and its result message run in **one exclusive turn of the
+application write gate**. Some saves do not take that gate (the active workspace, the workspace
+layout, the storage mode, the field identity, and the state database's own operations), so the
+restore also holds the settings files and the state database's queue. No other write lands
+between its steps, or between its result and the restart (VERM-272).
+
+### Backup (VERM-271)
+
+**File ▸ Backup…** opens a Save As dialog suggesting `vermilian-backup-YYYYMMDD-HHMMSS.zip` in
+Documents. Vermilian then writes, in one turn of the application write gate:
+
+| Entry | What it is |
+| --- | --- |
+| `manifest.json` | Format, app version, time, storage mode, installation, notes, exclusions, and every file's size and SHA-256 (absent files recorded as absent) |
+| `vermilian-state.sqlite` | The state database: online-backup copy, self-contained (no `-wal`), recorded inside as a `zip-backup`, verified by `integrity_check` and the journal read-back |
+| `runway-metadata.sqlite` | The Runway database as a Runway snapshot (the format the snapshot import restores) |
+| `app-config.json`, `workspace-storage.json`, `active-workspace.json`, `workspace-config.json`, `field-identity.json` | Settings, storage mode, active workspace, workspace layout cache, Affected host field pin, when present |
+
+Never included: the encrypted credential store (`credentials/`) and separate secret files, timer
+recovery files, automatic database backups, recovery copies, caches and locks. The settings files
+are copied as they are, with the credential reference names and the commands and paths that
+resolve them, so **a secret embedded in a credential-source command is in the backup**. Before workspaces move to this computer, the
+manifest and the success message say that workspace configuration held in YouTrack is not in the
+backup.
+
+The ZIP is written to a hidden `.…partial` file beside the destination, flushed, read back and
+checked entry by entry against the manifest, and only then renamed into place (mode `0600`).
+Cancel writes nothing; a failure says why and leaves no partial file, and an existing file of the
+same name is only ever replaced through the Save dialog's own confirmation. A state database that
+is damaged or being recovered is refused, not copied. Check a backup by hand with
+`unzip -l <file>` and `unzip -t <file>`.
+
+**Test archive for the macOS check (VERM-277).** On the FLDW, from `app/`:
+`VERMILIAN_E2E_KEEP_BACKUP=<dir> pnpm test:e2e backup` runs the isolated backup spec and copies the
+ZIP it made, from synthetic data only, to `<dir>/vermilian-backup-fedora-e2e.zip`.
+
+### Restore (VERM-272)
+
+**File ▸ Restore…** asks for a backup ZIP. It is refused while a timer is running or an edit is
+unsaved. Anything a quit would save automatically is saved first. Then, before anything changes:
+
+1. **The archive's directory is checked, before anything is decompressed.** It must be a plain
+   single-file ZIP (no encryption, no ZIP64, no trailing data, no overlapping entries) with at
+   most 8 entries. Every entry must be a plain known file name, so no `..`, absolute names,
+   folders or links, and no two names may be the same even after case folding, Unicode
+   normalization and trailing dots or spaces. Each entry may declare at most 512 MiB, the
+   manifest at most 1 MiB, and all of them together at most 1 GiB.
+2. **The manifest, then the files.** The manifest alone is decompressed; the archive must hold
+   exactly the files it lists, at the sizes it records. Each file is then decompressed with a
+   hard stop at its declared size, and every SHA-256 must match. Both databases must pass
+   `integrity_check`, be Vermilian's own, and not be newer than this build. The settings files
+   must be JSON, and `workspace-storage.json` must not be for a newer build and must match the
+   manifest's storage mode. Valid files are extracted into `backup-restore-staging/` in the data
+   directory, which is removed afterwards.
+3. **The existing guards run.** The backup's workspace storage mode must be this computer's: a
+   restore never moves a computer between legacy, per-workspace and machine-local storage (only
+   activation and the migration do, ADR-0015), and it never writes `workspace-storage.json`, so
+   the minimum build is never changed either (VERM-249); a machine-local backup that needs a
+   higher minimum build than this computer records is refused. No unfinished coordinated
+   operation or migration may hold a workspace lock, and the locks must be readable (the
+   application write gate's own check, failing closed). The state database's restore preview
+   (VERM-175) must pass with no blockers: no held or uncertain worklog (`timer-recovery-*.json`),
+   no newer data, and no minimum build it would lower.
+4. **Kevin confirms.** The confirmation names the backup's time, app version, platform and storage
+   mode, and which databases and settings files will be replaced, added or removed, and says the
+   storage setting is kept. It also names the backup's workspaces, any quarantine of another
+   installation's unfinished operations, any credential problems, and the credential warning
+   above.
+5. **Everything is checked again, inside the gate turn.** The restore takes one exclusive turn
+   of the application write gate and, before changing anything: no timer may be running and no
+   edit unsaved, the backup file must have the same
+   SHA-256 as when it was checked, its extracted copy must still match the manifest, each of this
+   computer's settings files (the storage setting included) must be as it was when the
+   confirmation was prepared, and no workspace lock may have been taken since. Any difference
+   refuses with *Nothing was restored … Nothing was changed*; choose Restore… again.
+
+The restore then runs through the existing paths:
+
+1. The state database, through the state database restore, which keeps a `pre-recovery` backup in
+   `state-backups/` and checks its own preview is still current.
+2. The Runway database, through the snapshot import, which keeps an automatic backup in
+   `runway-backups/`.
+3. Each settings file, checked unchanged since the confirmation, kept as
+   `<file>.pre-restore-<UTC>-<random>` beside it and then replaced atomically. A file the backup
+   lacks is removed after it is kept. A file that changed while the restore ran is not
+   overwritten: the restore stops and puts back what it had done.
+
+If a step fails, what the steps had changed is put back from what they kept, and each put-back is
+verified (the Runway data must match its pre-restore fingerprint; each settings file is read back).
+A failure *after* a replacement already happened counts as a change: a Runway import that fails
+after it committed, or whose result cannot be read, is put back from its pre-import backup, and a
+settings file that is not provably as it was is put back from the bytes kept before. The message
+then says exactly what happened, and never more:
+
+- *The restore did not complete. What it had changed was put back.* lists what was restored and
+  then put back.
+- *The restore did not complete, and not everything could be put back.* lists what was put back,
+  then each item **not** put back (or not verified as put back) with the reason and where its
+  kept copy is, and Vermilian restarts so that it reads what is now on disk. A state database replacement that failed part-way is reported this way too, since
+  it may already have happened.
+- Both list the copies of the data that was there before (state database backup, Runway backup,
+  each `.pre-restore-…` file), so it can be put back by hand with the steps below.
+
+Vermilian then restarts on the restored data, with the same command line. An AppImage is started
+again by its own file (`$APPIMAGE`), so do not move or rename that file during a restore. If
+Vermilian does not reopen, open it by hand: the data is already restored. That one start is
+unpacked rather than mounted (`--appimage-extract-and-run`), because a process Electron relaunches
+may not use the setuid `fusermount`. Until Vermilian is next closed and opened normally, it
+therefore runs from `appimage_extracted_…` in the temporary directory (safe to delete once
+Vermilian is closed), and a credential-source command that relies on a setuid or setgid program
+(`sudo`, or a setgid `op`) may fail; close and reopen Vermilian if so.
+
+Until the old process exits, every other write stays held: a change made or saved in the
+background after the restore was confirmed is **dropped**, so it cannot overwrite the restored
+data. The same applies when a failed restore ends in a restart. After a
+failed restore that needs no restart, the held writes go ahead. The quit waits for none of them,
+and a hard exit follows after 10 seconds if it does not finish.
+
+A restore never changes the encrypted credential store or separate secret files on this
+computer. Settings files from the backup, including any credential-source commands in them, do
+replace this computer's, so restore only archives you trust. Nothing is sent
+to a tracker and no worklog is submitted. Before workspaces move to this computer, workspace
+configuration is read from YouTrack again after the restart.
+
+The simplest way to undo a restore is to choose **File ▸ Backup…** before restoring, then restore
+that ZIP. The kept copies are also there:
+
+- the state database: the `pre-recovery` backup in `state-backups/`, restored through the state
+  database recovery path (*Recovery: what "restore" means* below);
+- the Runway database: the newest file in `runway-backups/`, restored with **Settings → Advanced →
+  Import Runway snapshot…**;
+- each settings file: copy its `.pre-restore-…` file back while Vermilian is closed.
+
+
 ## Runway database, backups and recovery
 
 ### What the Runway database holds
