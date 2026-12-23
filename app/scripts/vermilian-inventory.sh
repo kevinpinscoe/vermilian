@@ -7,14 +7,20 @@ set -euo pipefail
 #   bash /path/to/vermilian/app/scripts/vermilian-inventory.sh [--required-build N] [--data <dir>] [--tsv <file>]
 #
 # For each build: path, version, commit, checksum, DATA_BUILD, whether it predates VERM-206
-# (cc76362) and VERM-207 (dcf881a), whether it is compatible (DATA_BUILD >= the required build),
-# and where it lives (a launcher directory, a rollback directory, or the historical archive).
+# (cc76362) and VERM-207 (dcf881a), whether it is compatible, where it lives (a launcher
+# directory, a rollback directory, or the historical archive) and the state-database schema it
+# reads. A build is compatible only when DATA_BUILD >= the required build AND it reads the data's
+# state-database schema (rollback-compat.sh rc_build_compatible, the rule the rollback scripts
+# and the application apply): a build that reads state schema 4 is incompatible with schema 5
+# data whatever its DATA_BUILD. Either check that cannot be determined makes it UNIDENTIFIED.
 # For each launcher: what it resolves to, and whether that build is compatible.
 #
 # The required build is --required-build, or else the higher of 1 (the minimum the ADR-0015
 # migration publishes) and the data minimum of --data (default: this computer's data directory,
-# read on private copies only). Builds are identified from the repository this script is in
-# (tags v1.x and preview commits), so the clone must have its tags.
+# read on private copies only). The data's state schema is --state-schema, or else the
+# vermilian-state.sqlite user_version in --data (0 when it has none); when it cannot be read the
+# inventory stops (exit 2) rather than guess. Builds are identified from the repository this
+# script is in (tags v1.x and preview commits), so the clone must have its tags.
 #
 # Exit status: 0 when no launcher or rollback-script target resolves to an incompatible or
 # unidentified build; 3 when one does (the retirement procedure's verification); 2 on error.
@@ -54,13 +60,14 @@ fi
 REPO=${VERMILIAN_FIXTURE_REPO:-$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null)} || die "run it from a clone of the vermilian repository"
 [ -n "$REPO" ] || die "run it from a clone of the vermilian repository"
 
-REQUIRED=""; DATA=$DATA_DEFAULT; TSV=""
+REQUIRED=""; DATA=$DATA_DEFAULT; TSV=""; SCHEMA=""
 while [ $# -gt 0 ]; do
   case $1 in
     --required-build) REQUIRED=${2:?}; shift 2;;
+    --state-schema) SCHEMA=${2:?}; shift 2;;
     --data) DATA=${2:?}; shift 2;;
     --tsv) TSV=${2:?}; shift 2;;
-    *) die "usage: $0 [--required-build N] [--data <dir>] [--tsv <file>]";;
+    *) die "usage: $0 [--required-build N] [--state-schema N] [--data <dir>] [--tsv <file>]";;
   esac
 done
 if [ -z "$REQUIRED" ]; then
@@ -69,6 +76,11 @@ if [ -z "$REQUIRED" ]; then
   REQUIRED=$(( min > 1 ? min : 1 ))
 fi
 case $REQUIRED in ''|*[!0-9]*) die "--required-build must be a whole number";; esac
+if [ -z "$SCHEMA" ]; then
+  SCHEMA=$(rc_state_schema "$DATA")
+  case $SCHEMA in unknown:*) die "the data's state-database schema cannot be determined (${SCHEMA#unknown:}); pass --state-schema";; esac
+fi
+case $SCHEMA in ''|*[!0-9]*) die "--state-schema must be a whole number";; esac
 
 OUT=$(mktemp "${TMPDIR:-/tmp}/vermilian-inventory.XXXXXX")
 trap 'rm -f "$OUT"' EXIT
@@ -95,10 +107,10 @@ trap 'rm -f "$OUT" "$COMPAT_OF"' EXIT
 while IFS='	' read -r where path; do
   [ -n "$path" ] || continue
   rc_identify "$path" "$REPO"
-  compat=$(rc_compatible "$RC_DATA_BUILD" "$REQUIRED")
+  compat=$(rc_build_compatible "$RC_DATA_BUILD" "$REQUIRED" "$RC_STATE_SCHEMA" "$SCHEMA")
   real=$(rc_resolve "$path")
-  printf 'build\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$path" "$RC_VERSION" "${RC_COMMIT:-unknown}" "$(rc_build_sha256 "$path")" \
-    "$RC_DATA_BUILD" "$RC_PRE206" "$RC_PRE207" "$compat" "$where" >> "$OUT"
+  printf 'build\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$path" "$RC_VERSION" "${RC_COMMIT:-unknown}" "$(rc_build_sha256 "$path")" \
+    "$RC_DATA_BUILD" "$RC_PRE206" "$RC_PRE207" "$compat" "$where" "$RC_STATE_SCHEMA" >> "$OUT"
   printf '%s\t%s\n' "$real" "$compat" >> "$COMPAT_OF"
 done <<EOF
 $(build_paths)
@@ -121,7 +133,7 @@ launcher() {  # <kind> <path> <target as written>
   case $target in /*) ;; *) target=$(dirname "$path")/$target;; esac
   if real=$(rc_resolve "$target"); then c=$(compat_of "$real")
     # A resolved file that is not a scanned build is still identified, so nothing escapes the check.
-    if [ "$c" = not-a-build ]; then rc_identify "$real" "$REPO"; c=$(rc_compatible "$RC_DATA_BUILD" "$REQUIRED")
+    if [ "$c" = not-a-build ]; then rc_identify "$real" "$REPO"; c=$(rc_build_compatible "$RC_DATA_BUILD" "$REQUIRED" "$RC_STATE_SCHEMA" "$SCHEMA")
       case $(basename "$real") in *[Vv]ermilian*) ;; *) c=not-a-build;; esac
     fi
   else real=DANGLING; c=none
@@ -155,10 +167,10 @@ if [ "$PLATFORM" = darwin ]; then
 fi
 
 # ---- Report ------------------------------------------------------------------------------------------
-echo "Vermilian inventory ($PLATFORM), required build $REQUIRED, repository $(git -C "$REPO" rev-parse --short HEAD)"
+echo "Vermilian inventory ($PLATFORM), required build $REQUIRED, state schema $SCHEMA, repository $(git -C "$REPO" rev-parse --short HEAD)"
 echo
 echo "Builds:"
-awk -F'\t' '$1 == "build" { printf "  %-12s %-12s data-build %-7s pre-206 %-7s pre-207 %-7s %s\n      %s\n      commit %s  sha256 %s\n", $10, ($9 == "yes" ? "ok" : $9 == "no" ? "INCOMPATIBLE" : "UNIDENTIFIED"), $6, $7, $8, $3, $2, $4, $5 }' "$OUT"
+awk -F'\t' '$1 == "build" { printf "  %-12s %-12s data-build %-7s state-schema %-7s pre-206 %-7s pre-207 %-7s %s\n      %s\n      commit %s  sha256 %s\n", $10, ($9 == "yes" ? "ok" : $9 == "no" ? "INCOMPATIBLE" : "UNIDENTIFIED"), $6, $11, $7, $8, $3, $2, $4, $5 }' "$OUT"
 echo
 echo "Launchers:"
 awk -F'\t' '$1 == "launcher" { printf "  %-16s %s\n                   -> %s  [%s]\n", $2, $3, $4, ($5 == "yes" ? "compatible" : $5 == "none" ? "dangling: starts nothing" : $5 == "not-a-build" ? "not a Vermilian build" : "INCOMPATIBLE") }' "$OUT"

@@ -14,22 +14,32 @@
 //   - The membership step adds each selected project to the workspace, as one
 //     item per project, in one state transaction with its step status.
 //
-// A membership item is `membership:<project ID>` (the YouTrack project's ID,
-// or the Jira project key). Its value says what can be proven about the
-// membership (VERM-146 correction, ADR-0015 D13):
+// A membership item is `membership:` and the membership's identity as JSON:
+// the tracker kind, the tracker's normalised server or site, and the project
+// ID (the YouTrack project's ID, or the Jira project key). The same project
+// ID on another tracker is another membership (membershipProvenance.ts). Its
+// value says what can be proven about the membership (VERM-146 correction,
+// ADR-0015 D13):
 //
-//   - absent (null): the workspace holds the project in no folder;
+//   - absent (null): the workspace, on this tracker, holds the project in no
+//     folder;
 //   - `{"addedBy":"<operation ID>","member":true}`: the workspace holds it,
-//     and a `membership_provenance` row proves that operation added it and
-//     that it is unchanged since (held exactly once, in the folder recorded);
+//     and a `membership_provenance` row proves that operation added it on
+//     this tracker and that it is unchanged since (held exactly once, in the
+//     folder recorded; the operation's journal records adding it);
 //   - `{"member":true}`: held, but not proven to be any operation's: it
 //     existed before, was added independently, or was removed and re-added
 //     after the operation (the state database's triggers delete a provenance
-//     row on any change to its membership, whatever wrote the workspace);
+//     row on any change to its membership or tracker, and on any insert of
+//     its workspace, whatever wrote it);
 //   - `{"member":true,"provenance":"invalid"}`: held, with a provenance row
-//     that fails its checksum or no longer matches the document;
-//   - `{"membership":"unknown"}`: the workspace is missing or not valid, so
-//     whether it holds the project is unknown; never taken as absent.
+//     that does not prove it (checksum, operation, tracker or placement);
+//   - `{"membership":"other-tracker"}`: the workspace now points at another
+//     tracker, so this membership cannot be on it, whatever project IDs the
+//     workspace holds;
+//   - `{"membership":"cannot-be-determined","reason":…}`: the workspace is
+//     missing or not valid, or its tracker URL is not usable, so whether it
+//     holds the project cannot be determined; never taken as absent.
 //
 // The membership step is add-only and its after-image names the operation's
 // own ID, so the step writes the membership and its provenance row in one
@@ -63,7 +73,6 @@ import {
   CoordinatedOperations,
   CoordinatedStepError,
   RecoveryRefusedError,
-  canonicalJson,
   type CoordinatedFaults,
   type CoordinatedInspection,
   type CoordinatedStepPlan,
@@ -72,28 +81,41 @@ import {
   type RunwayParticipant,
   type StateParticipant,
 } from './coordinatedOperation';
+import {
+  IMPORT_ASSOCIATION_KIND,
+  UUID,
+  checkProvenance,
+  insertProvenance,
+  isMembershipKey,
+  memberValueOf,
+  membershipItemKey,
+  membershipOfKey,
+  placements,
+  provenanceRowFor,
+  workspaceTracker,
+  type ProvenanceRow,
+} from './membershipProvenance';
 import { JournalRefusedError, type OperationJournal } from './operationJournal';
-import { rowChecksum, type OperationStatus } from './stateDb';
+import type { OperationStatus } from './stateDb';
 import type { StateStore } from './stateStore';
-import { getWorkspaceIn, updateWorkspaceIn } from './workspaceStore';
+import { getWorkspaceIn, sameMembership, updateWorkspaceIn, type MembershipIdentity } from './workspaceStore';
 
-export const IMPORT_ASSOCIATION_KIND = 'local.import-association';
+export { IMPORT_ASSOCIATION_KIND, membershipItemKey, membershipOfKey, memberValueOf };
 
-const MEMBERSHIP_PREFIX = 'membership:';
 /** Held, but not proven to be any operation's. */
 export const HELD_UNPROVEN_VALUE = '{"member":true}';
-/** Held, with a provenance row that fails its checksum or no longer matches. */
+/** Held, with a provenance record that does not prove it (see membershipProvenance.ts). */
 export const HELD_PROVENANCE_INVALID_VALUE = '{"member":true,"provenance":"invalid"}';
-/** The workspace is missing or not valid: membership unknown, never absent. */
-export const MEMBERSHIP_UNKNOWN_VALUE = '{"membership":"unknown"}';
+/** The workspace now points at another tracker: this membership cannot be on it. */
+export const OTHER_TRACKER_VALUE = '{"membership":"other-tracker"}';
+/** Whether the workspace holds the project cannot be determined, and why; never taken as absent. */
+export const UNDETERMINED_REASONS = ['workspace-missing', 'workspace-invalid', 'tracker-unusable'] as const;
+export type UndeterminedReason = (typeof UNDETERMINED_REASONS)[number];
+export function membershipUndeterminedValue(reason: UndeterminedReason): string {
+  return JSON.stringify({ membership: 'cannot-be-determined', reason });
+}
 /** The folder a project goes into when the workspace has none. */
 const NEW_FOLDER = { id: 'folder-projects', name: 'Projects' } as const;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-/** A membership item's value when operation `operationId` is proven to have added it. */
-export function memberValueOf(operationId: string): string {
-  return canonicalJson({ addedBy: operationId, member: true });
-}
 
 /** The operation a value proves added the membership, or null. */
 function addedByOf(value: ItemValue): string | null {
@@ -107,15 +129,6 @@ function addedByOf(value: ItemValue): string | null {
   } catch {
     return null;
   }
-}
-
-export function membershipItemKey(projectId: string): string {
-  return `${MEMBERSHIP_PREFIX}${projectId}`;
-}
-
-function projectOfKey(key: string): string {
-  if (!key.startsWith(MEMBERSHIP_PREFIX) || key.length === MEMBERSHIP_PREFIX.length) throw new Error(`Not a membership item: ${JSON.stringify(key)}`);
-  return key.slice(MEMBERSHIP_PREFIX.length);
 }
 
 function holds(doc: Pick<WorkspaceDocument, 'folders'>, projectId: string): boolean {
@@ -138,43 +151,43 @@ export function withoutProject(doc: WorkspaceDocument, projectId: string): Works
   return { ...doc, folders: doc.folders.map((f) => ({ ...f, projectIds: f.projectIds.filter((id) => id !== projectId) })) };
 }
 
-interface ProvenanceRow {
-  workspace_id: string;
-  project_id: string;
-  folder_id: string;
-  operation_id: string;
-  recorded_at: string;
-  checksum: string;
-}
-
 function provenanceOf(db: DatabaseSync, workspaceId: string, projectId: string): ProvenanceRow | undefined {
   return db.prepare('SELECT * FROM membership_provenance WHERE workspace_id = ? AND project_id = ?').get(workspaceId, projectId) as ProvenanceRow | undefined;
 }
 
-/** The IDs of the folders that hold `projectId`, once per occurrence. */
-function placements(doc: Pick<WorkspaceDocument, 'folders'>, projectId: string): string[] {
-  return doc.folders.flatMap((f) => f.projectIds.filter((id) => id === projectId).map(() => f.id));
+type WorkspaceLookup = { ok: true; doc: WorkspaceDocument } | { ok: false; reason: 'workspace-missing' | 'workspace-invalid' };
+
+function lookupWorkspace(db: DatabaseSync, workspaceId: string): WorkspaceLookup {
+  const read = getWorkspaceIn(db, workspaceId);
+  if (!read) return { ok: false, reason: 'workspace-missing' };
+  if (!read.ok) return { ok: false, reason: 'workspace-invalid' };
+  return { ok: true, doc: read.workspace.document };
 }
 
 /** What can be proven about one membership (see the values above). */
-function membershipValue(db: DatabaseSync, workspaceId: string, doc: WorkspaceDocument | null, projectId: string): ItemValue {
-  if (!doc) return MEMBERSHIP_UNKNOWN_VALUE;
-  const at = placements(doc, projectId);
-  if (at.length === 0) return null;
-  const row = provenanceOf(db, workspaceId, projectId);
+function membershipValue(db: DatabaseSync, workspaceId: string, ws: WorkspaceLookup, m: MembershipIdentity): ItemValue {
+  if (!ws.ok) return membershipUndeterminedValue(ws.reason);
+  const tracker = workspaceTracker(ws.doc);
+  if (!tracker) return membershipUndeterminedValue('tracker-unusable');
+  // A project ID on another tracker is another project: never this membership.
+  if (!sameMembership({ ...tracker, projectId: m.projectId }, m)) return OTHER_TRACKER_VALUE;
+  if (placements(ws.doc, m.projectId).length === 0) return null;
+  const row = provenanceOf(db, workspaceId, m.projectId);
   if (!row) return HELD_UNPROVEN_VALUE;
-  if (row.checksum !== rowChecksum('membership_provenance', row as unknown as Record<string, unknown>) || !UUID.test(row.operation_id) || at.length !== 1 || at[0] !== row.folder_id) {
-    return HELD_PROVENANCE_INVALID_VALUE;
-  }
-  return memberValueOf(row.operation_id);
+  return checkProvenance(db, row, ws.doc).ok ? memberValueOf(row.operation_id) : HELD_PROVENANCE_INVALID_VALUE;
 }
 
 /** Why a membership item holds neither of its images, for the conflict report. */
 export function describeMembershipValue(value: ItemValue): string {
   if (value === null) return 'the workspace does not hold the project';
   if (value === HELD_UNPROVEN_VALUE) return 'the workspace holds the project, but it is not proven to be this operation\'s: it was added independently, or changed, or removed and re-added since';
-  if (value === HELD_PROVENANCE_INVALID_VALUE) return 'the workspace holds the project, but its provenance record fails its checksum or no longer matches the workspace';
-  if (value === MEMBERSHIP_UNKNOWN_VALUE) return 'the workspace is missing or not valid, so whether it holds the project is unknown';
+  if (value === HELD_PROVENANCE_INVALID_VALUE) {
+    return 'the workspace holds the project, but its provenance record does not prove it: the record fails its checksum, its operation did not record it, or the membership or tracker changed since';
+  }
+  if (value === OTHER_TRACKER_VALUE) return 'the workspace now points at another tracker, so the project the operation added is not on it';
+  if (value === membershipUndeterminedValue('workspace-missing')) return 'whether the workspace holds the project cannot be determined: the workspace is not present on this computer';
+  if (value === membershipUndeterminedValue('workspace-invalid')) return 'whether the workspace holds the project cannot be determined: the workspace is not valid on this computer';
+  if (value === membershipUndeterminedValue('tracker-unusable')) return 'whether the workspace holds the project cannot be determined: the workspace\'s tracker server URL is not usable';
   const by = addedByOf(value);
   return by ? `the workspace holds the project, added by operation ${by}` : `an unrecognized value ${value}`;
 }
@@ -184,73 +197,60 @@ export function describeMembershipValue(value: ItemValue): string {
  * journal's own transaction. A write edits the stored document (unknown
  * fields kept), raises its revision once per workspace, and writes or
  * removes each membership's provenance row in the same transaction. A
- * workspace that is missing or does not parse is an error, so the step does
- * not apply. Adding refuses a project already held (it is never claimed);
- * removing refuses a membership not proven to be an operation's.
+ * workspace that is missing, does not parse or no longer points at the
+ * membership's tracker is an error, so the step does not apply. Adding
+ * refuses a project already held (it is never claimed); removing refuses a
+ * membership not proven to be an operation's.
  */
 export function membershipParticipant(clock: () => Date = () => new Date()): StateParticipant {
-  const load = (db: DatabaseSync, workspaceId: string) => {
-    const read = getWorkspaceIn(db, workspaceId);
-    if (!read) throw new Error(`There is no workspace ${workspaceId} on this computer.`);
-    if (!read.ok) throw new Error(`Workspace ${workspaceId} is not valid on this computer.`);
-    return read.workspace;
-  };
   return {
     read(db, items) {
-      const docs = new Map<string, WorkspaceDocument | null>();
+      const docs = new Map<string, WorkspaceLookup>();
       return items.map((i): ItemValue => {
-        const projectId = projectOfKey(i.key);
-        if (!docs.has(i.workspaceId)) {
-          const read = getWorkspaceIn(db, i.workspaceId);
-          docs.set(i.workspaceId, read?.ok ? read.workspace.document : null);
-        }
-        return membershipValue(db, i.workspaceId, docs.get(i.workspaceId) ?? null, projectId);
+        const m = membershipOfKey(i.key);
+        if (!docs.has(i.workspaceId)) docs.set(i.workspaceId, lookupWorkspace(db, i.workspaceId));
+        return membershipValue(db, i.workspaceId, docs.get(i.workspaceId)!, m);
       });
     },
     write(db, items) {
       const at = clock().toISOString();
       const byWorkspace = new Map<string, ItemWrite[]>();
       for (const i of items) {
-        projectOfKey(i.key);
+        membershipOfKey(i.key);
         if (i.value !== null && addedByOf(i.value) === null) throw new Error(`A membership item is written as added by an operation or absent, not ${i.value}.`);
         byWorkspace.set(i.workspaceId, [...(byWorkspace.get(i.workspaceId) ?? []), i]);
       }
       for (const [workspaceId, writes] of byWorkspace) {
-        const ws = load(db, workspaceId);
-        let doc = ws.document;
-        const added: { projectId: string; operationId: string }[] = [];
+        const read = getWorkspaceIn(db, workspaceId);
+        if (!read) throw new Error(`There is no workspace ${workspaceId} on this computer.`);
+        if (!read.ok) throw new Error(`Workspace ${workspaceId} is not valid on this computer.`);
+        const ws: WorkspaceLookup = { ok: true, doc: read.workspace.document };
+        let doc = ws.doc;
+        const added: { m: MembershipIdentity; operationId: string }[] = [];
         const removed: string[] = [];
         for (const w of writes) {
-          const projectId = projectOfKey(w.key);
-          const current = membershipValue(db, workspaceId, ws.document, projectId);
+          const m = membershipOfKey(w.key);
+          const current = membershipValue(db, workspaceId, ws, m);
           if (w.value === null) {
-            if (addedByOf(current) === null) throw new Error(`Project ${projectId} is not removed from workspace ${workspaceId}: ${describeMembershipValue(current)}.`);
-            doc = withoutProject(doc, projectId);
-            removed.push(projectId);
+            if (addedByOf(current) === null) throw new Error(`Project ${m.projectId} is not removed from workspace ${workspaceId}: ${describeMembershipValue(current)}.`);
+            doc = withoutProject(doc, m.projectId);
+            removed.push(m.projectId);
           } else {
-            if (current !== null) throw new Error(`Project ${projectId} is not recorded as added to workspace ${workspaceId}: ${describeMembershipValue(current)}.`);
-            doc = withProject(doc, projectId);
-            added.push({ projectId, operationId: addedByOf(w.value)! });
+            if (current !== null) throw new Error(`Project ${m.projectId} is not recorded as added to workspace ${workspaceId}: ${describeMembershipValue(current)}.`);
+            doc = withProject(doc, m.projectId);
+            added.push({ m, operationId: addedByOf(w.value)! });
           }
         }
-        if (doc === ws.document) continue;
+        if (doc === ws.doc) continue;
         // The triggers delete the provenance of every membership this update changes.
-        updateWorkspaceIn(db, ws.source, doc, at, { expectedRevision: ws.revision });
+        updateWorkspaceIn(db, read.workspace.source, doc, at, { expectedRevision: read.workspace.revision });
         // And explicitly, so a removal never depends on the triggers alone.
         for (const projectId of removed) db.prepare('DELETE FROM membership_provenance WHERE workspace_id = ? AND project_id = ?').run(workspaceId, projectId);
         for (const a of added) {
-          const at1 = placements(doc, a.projectId);
-          if (at1.length !== 1) throw new Error(`Project ${a.projectId} is not held exactly once in workspace ${workspaceId} after it was added.`);
-          const row = { workspace_id: workspaceId, project_id: a.projectId, folder_id: at1[0], operation_id: a.operationId, recorded_at: at };
-          db.prepare('DELETE FROM membership_provenance WHERE workspace_id = ? AND project_id = ?').run(workspaceId, a.projectId);
-          db.prepare('INSERT INTO membership_provenance (workspace_id, project_id, folder_id, operation_id, recorded_at, checksum) VALUES (?, ?, ?, ?, ?, ?)').run(
-            row.workspace_id,
-            row.project_id,
-            row.folder_id,
-            row.operation_id,
-            row.recorded_at,
-            rowChecksum('membership_provenance', row),
-          );
+          const at1 = placements(doc, a.m.projectId);
+          if (at1.length !== 1) throw new Error(`Project ${a.m.projectId} is not held exactly once in workspace ${workspaceId} after it was added.`);
+          db.prepare('DELETE FROM membership_provenance WHERE workspace_id = ? AND project_id = ?').run(workspaceId, a.m.projectId);
+          insertProvenance(db, provenanceRowFor(workspaceId, a.m, at1[0], a.operationId, at));
         }
       }
     },
@@ -281,6 +281,10 @@ export interface ImportAssociationPlan {
 
 /** The operation's steps against the workspace as it is now; `operationId` names the operation in each after-image. Pure. */
 export function planImportAssociation(current: WorkspaceDocument, input: ImportAssociationInput, operationId: string): ImportAssociationPlan {
+  const tracker = workspaceTracker(current);
+  if (!tracker) {
+    throw new JournalRefusedError('invalid', `Workspace ${input.workspaceId}'s tracker cannot be determined: its server URL is not usable. Nothing was written.`);
+  }
   const added: string[] = [];
   const alreadyMember: string[] = [];
   for (const id of input.projectIds) {
@@ -294,7 +298,7 @@ export function planImportAssociation(current: WorkspaceDocument, input: ImportA
     steps.push({
       store: 'state',
       description: `add ${added.length} project(s) to workspace ${input.workspaceId}`,
-      writes: added.map((id) => ({ workspaceId: input.workspaceId, key: membershipItemKey(id), value: memberValueOf(operationId) })),
+      writes: added.map((id) => ({ workspaceId: input.workspaceId, key: membershipItemKey({ ...tracker, projectId: id }), value: memberValueOf(operationId) })),
     });
   }
   return { steps, added, alreadyMember };
@@ -327,6 +331,8 @@ export interface MembershipConflict {
   key: string;
   /** Set for a membership item. */
   projectId?: string;
+  /** Set for a membership item: the tracker the operation added the project on. */
+  tracker?: { kind: string; server: string };
   detail: string;
 }
 
@@ -409,17 +415,19 @@ export class ImportAssociation {
   /** The refused items, each membership with what it holds now. */
   private async explain(conflicts: readonly { store: string; workspaceId: string; key: string; detail: string }[]): Promise<MembershipConflict[]> {
     const participant = membershipParticipant(() => this.now());
-    const memberships = conflicts.filter((c) => c.store === 'state' && c.key.startsWith(MEMBERSHIP_PREFIX));
-    let values: ItemValue[] = [];
+    const memberships = conflicts.filter((c) => c.store === 'state' && isMembershipKey(c.key));
+    let found: string[];
     try {
-      values = await this.deps.journal._read('Reading the conflicting memberships', (db) => participant.read(db, memberships.map((c) => ({ workspaceId: c.workspaceId, key: c.key }))));
-    } catch {
-      values = memberships.map(() => MEMBERSHIP_UNKNOWN_VALUE);
+      const values = await this.deps.journal._read('Reading the conflicting memberships', (db) => participant.read(db, memberships.map((c) => ({ workspaceId: c.workspaceId, key: c.key }))));
+      found = values.map(describeMembershipValue);
+    } catch (err) {
+      found = memberships.map(() => `what the workspace holds now cannot be determined: the state database could not be read (${(err as Error)?.message ?? String(err)})`);
     }
     return conflicts.map((c) => {
       const n = memberships.indexOf(c);
       if (n < 0) return { workspaceId: c.workspaceId, key: c.key, detail: c.detail };
-      return { workspaceId: c.workspaceId, key: c.key, projectId: projectOfKey(c.key), detail: `${c.detail}: ${describeMembershipValue(values[n])}` };
+      const m = membershipOfKey(c.key);
+      return { workspaceId: c.workspaceId, key: c.key, projectId: m.projectId, tracker: { kind: m.trackerKind, server: m.server }, detail: `${c.detail}: ${found[n]}` };
     });
   }
 

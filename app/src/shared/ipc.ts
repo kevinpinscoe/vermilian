@@ -1488,6 +1488,16 @@ export interface StateRestoreResultView {
   destinationKept: { kind: string; path: string | null };
   quarantined: string[];
   markedAppliedUnverified: string[];
+  /** Membership provenance kept, and each record removed because it no longer proves its membership (v5). */
+  provenance: { kept: number; removed: ProvenanceNotKeptView[] };
+}
+
+/** A membership provenance record that was not kept, and why. IDs and reasons only. */
+export interface ProvenanceNotKeptView {
+  workspaceId: string;
+  projectId: string;
+  outcome: 'rejected' | 'cannot-be-verified';
+  reason: string;
 }
 
 export interface StateSalvageResultView {
@@ -1507,6 +1517,8 @@ export interface StateSalvageResultView {
   complete: boolean;
   markedAppliedUnverified: string[];
   quarantined: string[];
+  /** Membership provenance (v5): recovered, rejected, could not be verified, unreadable. */
+  provenance: { recovered: number; rejected: ProvenanceNotKeptView[]; cannotBeVerified: ProvenanceNotKeptView[]; unreadable: number | 'unknown' };
 }
 
 /** The move preview, or every reason it refused (nothing changed). */

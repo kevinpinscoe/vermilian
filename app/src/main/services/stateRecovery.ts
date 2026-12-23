@@ -43,6 +43,8 @@ import { directorySyncSupported, fsyncDirectory, fsyncFile } from './stateFiles'
 import { DATA_BUILD, parseLocalStorageState } from '../../shared/storageActivation';
 import {
   JOURNAL_TABLES,
+  PROVENANCE_TABLES,
+  provenanceTriggerProblems,
   STATE_APPLICATION_ID,
   STATE_MIGRATIONS,
   STATE_SCHEMA_VERSION,
@@ -72,6 +74,7 @@ import { listPublishedBackups, type BackupKind } from './stateBackup';
 import { dismissalKey, type Dismissals } from '../../shared/boardConfig';
 import { isValidWorkspaceId, parseWorkspaceDocument, type WorkspaceValidationError } from '../../shared/workspaceSchema';
 import { quarantineWorkspaceIn, type QuarantineInput } from './workspaceStore';
+import { checkProvenance, pruneUnprovenProvenance, type ProvenanceCheck, type ProvenanceNotKept, type ProvenanceRow } from './membershipProvenance';
 
 export const STATE_RESTORE_STAGING_DIRNAME = 'state-restore';
 
@@ -163,6 +166,10 @@ export function verifyStateBackup(
     if (!integrity.ok) return { ok: false, problem: `integrity_check failed: ${integrity.messages.slice(0, 3).join('; ')}` };
     const missing = missingTables(db, stateTablesFor(header.version));
     if (missing.length > 0) return { ok: false, problem: `missing ${missing.join(', ')}` };
+    if (header.version >= 5) {
+      const triggers = provenanceTriggerProblems(db);
+      if (triggers.length > 0) return { ok: false, problem: `its membership provenance cannot be trusted: ${triggers.join('; ')}` };
+    }
     const failures = verifyJournalChecksums(db);
     if (failures.length > 0) return { ok: false, problem: `${failures.length} journal row(s) fail their checksum` };
     const meta = db.prepare('SELECT kind, taken_at FROM backup_meta WHERE singleton = 1').get() as
@@ -295,6 +302,25 @@ export interface RestoreResult {
   destinationKept: { kind: 'pre-recovery-backup' | 'preserved' | 'none'; path: string | null };
   quarantined: string[];
   markedAppliedUnverified: string[];
+  /**
+   * Membership provenance in the restored database (v5): rows that still
+   * prove their membership are kept; every other row is removed, so stale or
+   * orphaned provenance is never reactivated. Removing a row withdraws proof
+   * only; no membership is changed.
+   */
+  provenance: { kept: number; removed: ProvenanceNotKept[] };
+}
+
+/** What salvage did with membership provenance (v5). Carries IDs and reasons only. */
+export interface SalvageProvenanceReport {
+  /** Rows kept: checksum valid, operation salvaged, and proven against the salvaged operation, workspace, tracker and membership. */
+  recovered: number;
+  /** Rows read but contradicted by what was salvaged (checksum, operation, tracker or membership). */
+  rejected: ProvenanceNotKept[];
+  /** Rows read whose operation or workspace was not salvaged, or whose workspace's tracker cannot be determined. */
+  cannotBeVerified: ProvenanceNotKept[];
+  /** Rows that could not be read at all ('unknown' when not countable). */
+  unreadable: number | 'unknown';
 }
 
 /**
@@ -353,6 +379,7 @@ export interface SalvageResult {
   complete: boolean;
   markedAppliedUnverified: string[];
   quarantined: string[];
+  provenance: SalvageProvenanceReport;
 }
 
 interface Pending {
@@ -645,6 +672,7 @@ export class StateRecovery {
     copyFileSync(pending.staged, tmp, fsConstants.COPYFILE_EXCL);
     let quarantined: string[];
     let markedAppliedUnverified: string[] = [];
+    let provenance: RestoreResult['provenance'] = { kept: 0, removed: [] };
     try {
       const db = new DatabaseSync(tmp);
       try {
@@ -652,6 +680,7 @@ export class StateRecovery {
         inImmediateTransaction(db, () => {
           db.exec('DELETE FROM backup_meta');
           markedAppliedUnverified = markOwnUnfinished(db, this.opts.installationId, this.now(), `restored from backup ${p.backup.sha256.slice(0, 12)}; outcome not recorded`);
+          provenance = pruneUnprovenProvenance(db);
         });
         quarantined = quarantineForeign(db, this.opts.installationId, this.now)?.quarantined ?? [];
         const integrity = checkIntegrity(db, 'full');
@@ -665,7 +694,7 @@ export class StateRecovery {
     }
     this.discardPending();
     this.finish(tmp, 'restore', [destinationKept.path].filter((x): x is string => !!x));
-    return { restoredFrom: p.backup.path, destinationKept, quarantined, markedAppliedUnverified };
+    return { restoredFrom: p.backup.path, destinationKept, quarantined, markedAppliedUnverified, provenance };
   }
 
   /**
@@ -724,6 +753,7 @@ export class StateRecovery {
     const tmp = `${this.paths.db}.salvage-${randomUUID()}.tmp`;
     let markedAppliedUnverified: string[] = [];
     let quarantined: string[];
+    let provenance: SalvageProvenanceReport = { recovered: 0, rejected: [], cannotBeVerified: [], unreadable: 0 };
     let source: DatabaseSync;
     try {
       source = new DatabaseSync(join(preservedDir, basename(this.paths.db)), { readOnly: true });
@@ -765,8 +795,16 @@ export class StateRecovery {
             report.status = r.status === 'read' ? (r.rows.length === 0 ? 'empty' : 'read') : r.status;
             return r.rows;
           };
+          let provenanceRows: Row[] = [];
           for (const table of JOURNAL_TABLES) {
             const rows = scan(table);
+            // Provenance is checked against the salvaged workspaces, so it is copied after them.
+            if ((PROVENANCE_TABLES as readonly string[]).includes(table)) {
+              provenanceRows = rows;
+              if (tables[table].status === 'unreadable') unreadableTables.push(table);
+              if (typeof tables[table].unreadable === 'number') rejected[table] += tables[table].unreadable as number;
+              continue;
+            }
             const report = tables[table];
             if (report.status === 'unreadable') unreadableTables.push(table);
             if (typeof report.unreadable === 'number') rejected[table] += report.unreadable;
@@ -785,6 +823,9 @@ export class StateRecovery {
             }
           }
           this.salvageWorkspaces(target, scan, tables, workspaceRows);
+          provenance = salvageProvenance(target, provenanceRows, operations, tables.membership_provenance);
+          salvaged.membership_provenance += provenance.recovered;
+          rejected.membership_provenance += provenance.rejected.length + provenance.cannotBeVerified.length;
           // The minimum build survives salvage (R1): the salvaged database
           // requires what the live data required (liveMinimum, established
           // before anything was changed), never less.
@@ -815,7 +856,7 @@ export class StateRecovery {
     this.refuseIncompatible();
     this.finish(tmp, 'salvage', [preservedDir]);
     const missingOperations = [...referenced].filter((id) => !operations.has(id)).sort();
-    const incompleteReasons = salvageIncompleteReasons(sourceSchemaVersion, tables, missingOperations, workspaceRows);
+    const incompleteReasons = salvageIncompleteReasons(sourceSchemaVersion, tables, missingOperations, workspaceRows, provenance);
     return {
       preservedDir,
       salvaged,
@@ -830,6 +871,7 @@ export class StateRecovery {
       complete: incompleteReasons.length === 0,
       markedAppliedUnverified,
       quarantined,
+      provenance,
     };
   }
 
@@ -1155,6 +1197,7 @@ function salvageIncompleteReasons(
   tables: Record<string, SalvageTableReport>,
   missingOperations: string[],
   ws: SalvageResult['workspaceRows'],
+  provenance?: SalvageProvenanceReport,
 ): string[] {
   const reasons: string[] = [];
   if (sourceSchemaVersion === null) reasons.push('The damaged database\'s schema version could not be read; every current table was expected.');
@@ -1173,7 +1216,42 @@ function salvageIncompleteReasons(
     reasons.push(`Dismissals for ${ws.orphanedDismissals.length} workspaces had no readable workspace; they stay in the preserved copy.`);
   }
   if (missingOperations.length > 0) reasons.push(`${missingOperations.length} operations are referenced but were not salvaged.`);
+  if (provenance && provenance.rejected.length > 0) {
+    reasons.push(`${provenance.rejected.length} membership provenance records were contradicted by the salvaged data and were not kept; those memberships are kept but not proven to be any operation's.`);
+  }
+  if (provenance && provenance.cannotBeVerified.length > 0) {
+    reasons.push(`${provenance.cannotBeVerified.length} membership provenance records could not be verified and were not kept; those memberships are kept but not proven to be any operation's.`);
+  }
   return reasons;
+}
+
+/**
+ * Copies the damaged database's membership provenance into the salvage
+ * target, after its operations and workspaces: a row is kept only when its
+ * checksum is valid, its operation was salvaged, and it proves its membership
+ * against the salvaged operation, workspace, tracker and membership
+ * (membershipProvenance.ts). Ownership is never reconstructed from a
+ * project's presence: a membership without a kept row is not proven to be
+ * any operation's.
+ */
+function salvageProvenance(target: DatabaseSync, rows: Row[], operations: ReadonlySet<string>, report: SalvageTableReport): SalvageProvenanceReport {
+  const out: SalvageProvenanceReport = { recovered: 0, rejected: [], cannotBeVerified: [], unreadable: report.unreadable };
+  for (const row of rows) {
+    const ids = { workspaceId: String(row.workspace_id), projectId: String(row.project_id) };
+    let check: ProvenanceCheck;
+    if (row.checksum !== rowChecksum('membership_provenance', row)) check = { ok: false, outcome: 'rejected', reason: 'the record fails its checksum' };
+    else if (!operations.has(String(row.operation_id))) check = { ok: false, outcome: 'cannot-be-verified', reason: `its operation ${String(row.operation_id)} was not salvaged` };
+    else check = checkProvenance(target, row as unknown as ProvenanceRow);
+    if (check.ok) {
+      insertRow(target, 'membership_provenance', row);
+      out.recovered++;
+      report.recovered++;
+      continue;
+    }
+    (check.outcome === 'rejected' ? out.rejected : out.cannotBeVerified).push({ ...ids, outcome: check.outcome, reason: check.reason });
+    report.rejected++;
+  }
+  return out;
 }
 
 function insertRow(db: DatabaseSync, table: JournalTable | WorkspaceTable, row: Row): void {

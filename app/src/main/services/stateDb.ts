@@ -334,15 +334,25 @@ CREATE TABLE compatibility (
  * transaction as the membership it describes, never for a membership that
  * already existed, and never inferred (the v4 to v5 migration writes none).
  *
+ * A row is bound to the tracker the membership belongs to: `tracker_kind`
+ * and `tracker_server`, the workspace backend's identity as
+ * shared/trackerIdentity.ts normalises it. The same project and folder IDs on
+ * another tracker are another membership.
+ *
  * The triggers keep the invariant on every write path, whatever wrote the
- * workspace row: a provenance row survives an insert or update of its
- * workspace only while the stored document still holds the project exactly
- * once, in the recorded folder; any other change to that membership (removed,
- * moved, duplicated, removed and re-added in a later write, the document
- * replaced or the workspace deleted) deletes the row. Without its row a
+ * workspace row: a provenance row survives an update of its workspace only
+ * while the stored document still holds the project exactly once, in the
+ * recorded folder, and its backend's kind, server URL and site URL are
+ * unchanged. Any other change (removed, moved, duplicated, removed and
+ * re-added in a later write, the tracker changed, the workspace's ID changed
+ * or the workspace deleted) deletes the row, and so does every insert of a
+ * workspace row: a workspace written anew, including by INSERT OR REPLACE
+ * (whose implicit delete fires no delete trigger), never inherits provenance.
+ * An unrelated edit, such as a rename, keeps it. Without its row a
  * membership is not proven to be the operation's, so compensation leaves it
- * alone. Rows are checksummed like the journal and salvaged with their
- * operation.
+ * alone. Rows are checksummed like the journal; they are verified against
+ * their operation, workspace, tracker and membership when read
+ * (membershipProvenance.ts) and when salvaged.
  */
 const PROVENANCE_PLACEMENT_UNCHANGED = (doc: string) => `(
       (SELECT count(*) FROM json_each(${doc}, '$.folders') AS f, json_each(f.value, '$.projectIds') AS p
@@ -350,11 +360,18 @@ const PROVENANCE_PLACEMENT_UNCHANGED = (doc: string) => `(
       AND EXISTS (SELECT 1 FROM json_each(${doc}, '$.folders') AS f, json_each(f.value, '$.projectIds') AS p
         WHERE p.value = membership_provenance.project_id AND json_extract(f.value, '$.id') = membership_provenance.folder_id)
     )`;
+const PROVENANCE_TRACKER_CHANGED = `(
+      json_extract(NEW.document, '$.backend.kind') IS NOT json_extract(OLD.document, '$.backend.kind')
+      OR json_extract(NEW.document, '$.backend.serverUrl') IS NOT json_extract(OLD.document, '$.backend.serverUrl')
+      OR json_extract(NEW.document, '$.backend.siteUrl') IS NOT json_extract(OLD.document, '$.backend.siteUrl')
+    )`;
 export const STATE_SCHEMA_V5_ADDITIONS = `
 CREATE TABLE membership_provenance (
   workspace_id TEXT NOT NULL CHECK (length(workspace_id) > 0),
   project_id   TEXT NOT NULL CHECK (length(project_id) > 0),
   folder_id    TEXT NOT NULL CHECK (length(folder_id) > 0),
+  tracker_kind   TEXT NOT NULL CHECK (tracker_kind IN ('youtrack', 'jira')),
+  tracker_server TEXT NOT NULL CHECK (length(tracker_server) > 0),
   operation_id TEXT NOT NULL REFERENCES operation (operation_id),
   recorded_at  TEXT NOT NULL,
   checksum     TEXT NOT NULL,
@@ -363,14 +380,13 @@ CREATE TABLE membership_provenance (
 
 CREATE TRIGGER membership_provenance_on_workspace_insert AFTER INSERT ON workspace
 BEGIN
-  DELETE FROM membership_provenance
-   WHERE workspace_id = NEW.id AND NOT ${PROVENANCE_PLACEMENT_UNCHANGED('NEW.document')};
+  DELETE FROM membership_provenance WHERE workspace_id = NEW.id;
 END;
 
 CREATE TRIGGER membership_provenance_on_workspace_update AFTER UPDATE ON workspace
 BEGIN
   DELETE FROM membership_provenance
-   WHERE workspace_id = OLD.id AND (NEW.id IS NOT OLD.id OR NOT ${PROVENANCE_PLACEMENT_UNCHANGED('NEW.document')});
+   WHERE workspace_id = OLD.id AND (NEW.id IS NOT OLD.id OR ${PROVENANCE_TRACKER_CHANGED} OR NOT ${PROVENANCE_PLACEMENT_UNCHANGED('NEW.document')});
 END;
 
 CREATE TRIGGER membership_provenance_on_workspace_delete AFTER DELETE ON workspace
@@ -378,6 +394,33 @@ BEGIN
   DELETE FROM membership_provenance WHERE workspace_id = OLD.id;
 END;
 `;
+
+/** The provenance triggers a v5 database must hold, by name, with the SQL this build created them with. */
+export const PROVENANCE_TRIGGERS: ReadonlyMap<string, string> = new Map(
+  [...STATE_SCHEMA_V5_ADDITIONS.matchAll(/CREATE TRIGGER (\w+)[\s\S]*?\nEND;/g)].map((m) => [m[1], m[0].slice(0, -1)]),
+);
+
+const sqlShape = (sql: string) => sql.replace(/\s+/g, ' ').trim();
+
+/**
+ * What is wrong with a v5 (or later) database's provenance triggers: each one
+ * missing, or present with different SQL. Without them a workspace write
+ * could leave stale provenance standing, so a database with a problem here is
+ * not opened, restored or used as a salvage target. Empty when they are all
+ * present as created.
+ */
+export function provenanceTriggerProblems(db: DatabaseSync): string[] {
+  const found = new Map(
+    (db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger'").all() as { name: string; sql: string | null }[]).map((r) => [r.name, r.sql ?? '']),
+  );
+  const problems: string[] = [];
+  for (const [name, sql] of PROVENANCE_TRIGGERS) {
+    const have = found.get(name);
+    if (have === undefined) problems.push(`trigger ${name} is missing`);
+    else if (sqlShape(have) !== sqlShape(sql)) problems.push(`trigger ${name} is not the one this version of Vermilian created`);
+  }
+  return problems;
+}
 
 export const DIAGNOSTIC_TABLES = ['run', 'finding', 'verification'] as const;
 /** Machine-local workspace configuration (v3), parents first. */
@@ -445,7 +488,7 @@ export const CHECKSUM_FIELDS = {
   operation_backup: ['operation_id', 'store', 'name', 'sha256', 'recorded_at'],
   recovery_action: ['action_id', 'operation_id', 'kind', 'status', 'created_at', 'updated_at', 'note'],
   recovery_step: ['action_id', 'operation_id', 'step_no', 'status', 'updated_at'],
-  membership_provenance: ['workspace_id', 'project_id', 'folder_id', 'operation_id', 'recorded_at'],
+  membership_provenance: ['workspace_id', 'project_id', 'folder_id', 'tracker_kind', 'tracker_server', 'operation_id', 'recorded_at'],
 } as const satisfies Record<(typeof JOURNAL_TABLES)[number], readonly string[]>;
 
 export type JournalTable = keyof typeof CHECKSUM_FIELDS;
@@ -937,6 +980,10 @@ function inspect(db: DatabaseSync, currentVersion: number): StoreHeader {
   if (missing.length > 0) {
     const cause = missing.some((t) => (JOURNAL_TABLES as readonly string[]).includes(t)) ? 'journal-tables' : 'incomplete-schema';
     throw new Damaged(cause, `The state database is missing ${missing.join(', ')}`);
+  }
+  if (header.version >= 5) {
+    const triggers = provenanceTriggerProblems(db);
+    if (triggers.length > 0) throw new Damaged('incomplete-schema', `The state database's membership provenance cannot be trusted: ${triggers.join('; ')}`);
   }
 
   let failures: ChecksumFailure[];

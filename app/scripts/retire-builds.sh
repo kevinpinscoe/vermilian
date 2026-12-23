@@ -6,10 +6,15 @@ set -euo pipefail
 # compatible recovery build is installed, checksum-verified and test-launched on an isolated copy
 # of the data. Agents prepare and test it on fixtures only.
 #
-#   bash /path/to/vermilian/app/scripts/retire-builds.sh --recovery <build> --recovery-sha256 <hex> [--required-build N]
+#   bash /path/to/vermilian/app/scripts/retire-builds.sh --recovery <build> --recovery-sha256 <hex> [--required-build N] [--state-schema N]
 #       Plan: print every step. Changes nothing.
-#   bash /path/to/vermilian/app/scripts/retire-builds.sh --recovery <build> --recovery-sha256 <hex> [--required-build N] --apply
+#   bash /path/to/vermilian/app/scripts/retire-builds.sh --recovery <build> --recovery-sha256 <hex> [--required-build N] [--state-schema N] --apply
 #       Do it, then verify by re-running the inventory.
+#
+# Compatibility is the inventory's (rollback-compat.sh rc_build_compatible): a build must meet the
+# data's minimum build and read its state-database schema. The recovery build must be compatible
+# by both checks, or nothing is planned; a build whose compatibility cannot be determined is
+# retired like an incompatible one.
 #
 # What it does, with --apply:
 #   1. Moves every incompatible or unidentified build out of the launcher and rollback directories
@@ -45,23 +50,25 @@ esac
 REPO=${VERMILIAN_FIXTURE_REPO:-$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null)} || die "run it from a clone of the vermilian repository"
 [ -n "$REPO" ] || die "run it from a clone of the vermilian repository"
 
-RECOVERY=""; RSHA=""; REQUIRED=""; APPLY=0
+RECOVERY=""; RSHA=""; REQUIRED=""; SCHEMA=""; APPLY=0
+USAGE="usage: $0 --recovery <build> --recovery-sha256 <hex> [--required-build N] [--state-schema N] [--apply]"
 while [ $# -gt 0 ]; do
   case $1 in
     --recovery) RECOVERY=${2:?}; shift 2;;
     --recovery-sha256) RSHA=${2:?}; shift 2;;
     --required-build) REQUIRED=${2:?}; shift 2;;
+    --state-schema) SCHEMA=${2:?}; shift 2;;
     --apply) APPLY=1; shift;;
-    *) die "usage: $0 --recovery <build> --recovery-sha256 <hex> [--required-build N] [--apply]";;
+    *) die "$USAGE";;
   esac
 done
-[ -n "$RECOVERY" ] && [ -n "$RSHA" ] || die "usage: $0 --recovery <build> --recovery-sha256 <hex> [--required-build N] [--apply]"
+[ -n "$RECOVERY" ] && [ -n "$RSHA" ] || die "$USAGE"
 
 inventory() {  # <tsv-out>: runs the inventory; 0 or 3 are both results, anything else an error
-  local rc=0
-  if [ -n "$REQUIRED" ]; then bash "$HERE/vermilian-inventory.sh" --required-build "$REQUIRED" --tsv "$1" || rc=$?
-  else bash "$HERE/vermilian-inventory.sh" --tsv "$1" || rc=$?
-  fi
+  local rc=0 args=(--tsv "$1")
+  [ -z "$REQUIRED" ] || args+=(--required-build "$REQUIRED")
+  [ -z "$SCHEMA" ] || args+=(--state-schema "$SCHEMA")
+  bash "$HERE/vermilian-inventory.sh" "${args[@]}" || rc=$?
   return $rc
 }
 
@@ -84,10 +91,16 @@ trap 'rm -f "$TSV" "$REPORT"' EXIT
 irc=0; inventory "$TSV" > "$REPORT" || irc=$?
 [ $irc -eq 0 ] || [ $irc -eq 3 ] || die "the inventory failed; nothing changed"
 REQ=$(sed -n '1s/.*required build \([0-9][0-9]*\),.*/\1/p' "$REPORT")
-[ -n "$REQ" ] || die "the required build cannot be established; pass --required-build"
-[ "$(rc_compatible "$RC_DATA_BUILD" "$REQ")" = yes ] || die "the recovery build ($RC_VERSION, data build $RC_DATA_BUILD) is not compatible with required build $REQ"
+[ -n "$REQ" ] || die "the required build cannot be determined; pass --required-build"
+DSCHEMA=$(sed -n '1s/.*, state schema \([0-9][0-9]*\),.*/\1/p' "$REPORT")
+[ -n "$DSCHEMA" ] || die "the data's state-database schema cannot be determined; pass --state-schema"
+case $(rc_build_compatible "$RC_DATA_BUILD" "$REQ" "$RC_STATE_SCHEMA" "$DSCHEMA") in
+  yes) ;;
+  no) die "the recovery build ($RC_VERSION, data build $RC_DATA_BUILD, reads state schema $RC_STATE_SCHEMA) is not compatible with required build $REQ and state schema $DSCHEMA. Nothing changed.";;
+  *) die "the recovery build's compatibility cannot be determined ($RC_VERSION, data build $RC_DATA_BUILD, reads state schema $RC_STATE_SCHEMA; required build $REQ, state schema $DSCHEMA). Nothing changed.";;
+esac
 echo "  $RREAL"
-echo "  $RC_VERSION, commit ${RC_COMMIT:-unknown}, data build $RC_DATA_BUILD (required $REQ), checksum verified"
+echo "  $RC_VERSION, commit ${RC_COMMIT:-unknown}, data build $RC_DATA_BUILD (required $REQ), state schema $RC_STATE_SCHEMA (data $DSCHEMA), checksum verified"
 
 if [ $APPLY -eq 1 ] && running; then
   die "Vermilian is running. Quit it, then rerun. Nothing changed."

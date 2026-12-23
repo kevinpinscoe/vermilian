@@ -5,8 +5,8 @@
 // checked. Fictional values only.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, rmSync } from 'node:fs';
-import type { DatabaseSync } from 'node:sqlite';
+import { copyFileSync, readFileSync, rmSync } from 'node:fs';
+import { DatabaseSync as DatabaseSyncCtor, type DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WORKSPACE_SCHEMA_VERSION, workspaceProjectIds, type WorkspaceDocument } from '../../shared/workspaceSchema';
@@ -17,7 +17,9 @@ import {
   HELD_PROVENANCE_INVALID_VALUE,
   HELD_UNPROVEN_VALUE,
   ImportAssociation,
-  MEMBERSHIP_UNKNOWN_VALUE,
+  OTHER_TRACKER_VALUE,
+  membershipUndeterminedValue,
+  describeMembershipValue,
   memberValueOf,
   membershipItemKey,
   membershipParticipant,
@@ -25,10 +27,12 @@ import {
   type ImportAssociationInput,
   type ImportAssociationKillPoint,
 } from './importAssociation';
+import { insertProvenance, provenanceRowFor, pruneUnprovenProvenance, workspaceTracker } from './membershipProvenance';
 import { OperationJournal } from './operationJournal';
 import { RUNWAY_BACKUP_DIRNAME, RUNWAY_DB_FILENAME, openRunwayDb } from './runwayDb';
 import { listPublishedBackups } from './stateBackup';
-import { STATE_SCHEMA_VERSION, rowChecksum, statePaths, verifyJournalChecksums } from './stateDb';
+import { STATE_SCHEMA_VERSION, provenanceTriggerProblems, statePaths, verifyJournalChecksums } from './stateDb';
+import { verifyStateBackup } from './stateRecovery';
 import { StateStore } from './stateStore';
 import { tempDataDir } from './stateTestFixtures';
 import { WorkspaceStore, getWorkspaceIn, updateWorkspaceIn } from './workspaceStore';
@@ -50,6 +54,10 @@ function doc(id: string, folders: WorkspaceDocument['folders'], over: Record<str
   } as WorkspaceDocument;
 }
 const folder = (id: string, order: number, projectIds: string[]) => ({ id, name: id, order, parentId: null, projectIds });
+/** The tracker every fixture workspace points at, as the participant normalises it. */
+const TRACKER = workspaceTracker(doc('ws-x', []))!;
+/** The item key of project `projectId` on the fixture tracker. */
+const mk = (projectId: string) => membershipItemKey({ ...TRACKER, projectId });
 
 const runwayRow = (position: number) => canonicalJson({ kind: 'issue', position, depth: 0, text: null, added_at: AT, updated_at: AT });
 
@@ -172,8 +180,8 @@ describe('plan (add-only, no duplicates)', () => {
     expect(p.alreadyMember).toEqual(['0-1']);
     expect(p.steps.map((s) => s.store)).toEqual(['runway', 'state']);
     expect(p.steps[1].writes).toEqual([
-      { workspaceId: 'ws-a', key: membershipItemKey('0-2'), value: memberValueOf(OP) },
-      { workspaceId: 'ws-a', key: membershipItemKey('0-3'), value: memberValueOf(OP) },
+      { workspaceId: 'ws-a', key: mk('0-2'), value: memberValueOf(OP) },
+      { workspaceId: 'ws-a', key: mk('0-3'), value: memberValueOf(OP) },
     ]);
     // The after-image names the operation: {"addedBy":<ID>,"member":true}.
     expect(JSON.parse(memberValueOf(OP))).toEqual({ addedBy: OP, member: true });
@@ -189,28 +197,32 @@ describe('plan (add-only, no duplicates)', () => {
 });
 
 describe('the membership participant', () => {
-  it('reads absent, held-unproven, proven and unknown; adds to the first folder by order with its provenance; removes only a proven membership', async () => {
+  it('reads absent, held-unproven, proven and cannot-be-determined; adds to the first folder by order with its provenance; removes only a proven membership', async () => {
     const h = await setup();
     const op = await seedOperation(h);
     const p = membershipParticipant(() => new Date(AT));
     const db = h.store.requireJournal('t');
-    // 0-1 was held before: held, never proven to be any operation's. ws-x does not exist: unknown, never absent.
-    expect(p.read(db, [{ workspaceId: 'ws-a', key: 'membership:0-1' }, { workspaceId: 'ws-a', key: 'membership:0-2' }, { workspaceId: 'ws-x', key: 'membership:0-1' }])).toEqual([HELD_UNPROVEN_VALUE, null, MEMBERSHIP_UNKNOWN_VALUE]);
-    p.write(db, [{ workspaceId: 'ws-a', key: 'membership:0-2', value: memberValueOf(op) }]);
+    // 0-1 was held before: held, never proven to be any operation's. ws-x does not exist: cannot be determined, never absent.
+    expect(p.read(db, [{ workspaceId: 'ws-a', key: mk('0-1') }, { workspaceId: 'ws-a', key: mk('0-2') }, { workspaceId: 'ws-x', key: mk('0-1') }])).toEqual([HELD_UNPROVEN_VALUE, null, membershipUndeterminedValue('workspace-missing')]);
+    p.write(db, [{ workspaceId: 'ws-a', key: mk('0-2'), value: memberValueOf(op) }]);
     const r = await h.ws.get('ws-a');
     expect(r?.ok && r.workspace.document.folders.find((f) => f.id === 'f0')?.projectIds).toEqual(['0-2']);
     expect(provenance(h)).toEqual([{ project_id: '0-2', folder_id: 'f0', operation_id: op }]);
-    expect(p.read(db, [{ workspaceId: 'ws-a', key: 'membership:0-2' }])).toEqual([memberValueOf(op)]);
-    p.write(db, [{ workspaceId: 'ws-a', key: 'membership:0-2', value: null }]);
-    expect(await projects(h)).toEqual(['0-1']);
-    expect(provenance(h)).toEqual([]);
+    // The row alone is no proof: that operation's journal never recorded adding 0-2 to ws-a.
+    expect(p.read(db, [{ workspaceId: 'ws-a', key: mk('0-2') }])).toEqual([HELD_PROVENANCE_INVALID_VALUE]);
+    expect(() => p.write(db, [{ workspaceId: 'ws-a', key: mk('0-2'), value: null }])).toThrow(/not removed/);
+    // The seed operation's own membership (0-7 in ws-b) is proven, and only that one is removed.
+    expect(p.read(db, [{ workspaceId: 'ws-b', key: mk('0-7') }])).toEqual([memberValueOf(op)]);
+    p.write(db, [{ workspaceId: 'ws-b', key: mk('0-7'), value: null }]);
+    expect((await projects(h, 'ws-b')).sort()).toEqual(['0-1', '0-9']);
+    expect(provenance(h, 'ws-b')).toEqual([]);
   });
 
   it('a workspace with no folders gets a Projects folder', async () => {
     const h = await setup();
     const op = await seedOperation(h);
     await h.ws.create(doc('ws-c', []));
-    membershipParticipant().write(h.store.requireJournal('t'), [{ workspaceId: 'ws-c', key: 'membership:0-5', value: memberValueOf(op) }]);
+    membershipParticipant().write(h.store.requireJournal('t'), [{ workspaceId: 'ws-c', key: mk('0-5'), value: memberValueOf(op) }]);
     const r = await h.ws.get('ws-c');
     expect(r?.ok && r.workspace.document.folders).toEqual([{ id: 'folder-projects', name: 'Projects', order: 0, parentId: null, projectIds: ['0-5'] }]);
     expect(provenance(h, 'ws-c')).toEqual([{ project_id: '0-5', folder_id: 'folder-projects', operation_id: op }]);
@@ -220,10 +232,10 @@ describe('the membership participant', () => {
     const h = await setup();
     const db = h.store.requireJournal('t');
     expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: 'workspace', value: memberValueOf(OP) }])).toThrow(/Not a membership/);
-    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: 'membership:0-2', value: '{"member":false}' }])).toThrow(/member/);
+    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: mk('0-2'), value: '{"member":false}' }])).toThrow(/member/);
     // The pre-provenance value is refused too: a membership is never written without its operation.
-    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: 'membership:0-2', value: HELD_UNPROVEN_VALUE }])).toThrow(/added by an operation/);
-    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-x', key: 'membership:0-2', value: memberValueOf(OP) }])).toThrow(/no workspace ws-x/);
+    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: mk('0-2'), value: HELD_UNPROVEN_VALUE }])).toThrow(/added by an operation/);
+    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-x', key: mk('0-2'), value: memberValueOf(OP) }])).toThrow(/no workspace ws-x/);
   });
 
   it('never claims a membership that already exists, and never removes one it cannot prove', async () => {
@@ -231,8 +243,8 @@ describe('the membership participant', () => {
     const op = await seedOperation(h);
     const db = h.store.requireJournal('t');
     const rev = await revision(h);
-    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: 'membership:0-1', value: memberValueOf(op) }])).toThrow(/not recorded as added.*not proven/);
-    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: 'membership:0-1', value: null }])).toThrow(/not removed.*not proven/);
+    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: mk('0-1'), value: memberValueOf(op) }])).toThrow(/not recorded as added.*not proven/);
+    expect(() => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: mk('0-1'), value: null }])).toThrow(/not removed.*not proven/);
     expect(await projects(h)).toEqual(['0-1']);
     expect(await revision(h)).toBe(rev);
     expect(provenance(h)).toEqual([]);
@@ -243,17 +255,17 @@ describe('the membership participant', () => {
     const rev = await revision(h);
     // An operation that is not in the journal: the provenance row's reference fails after the document update.
     await expect(
-      h.journal._write('test', (db: DatabaseSync) => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: 'membership:0-2', value: memberValueOf(OP) }])),
+      h.journal._write('test', (db: DatabaseSync) => membershipParticipant().write(db, [{ workspaceId: 'ws-a', key: mk('0-2'), value: memberValueOf(OP) }])),
     ).rejects.toThrow();
     expect(await projects(h)).toEqual(['0-1']);
     expect(await revision(h)).toBe(rev);
     expect(provenance(h)).toEqual([]);
   });
 
-  it('an invalid workspace record is unknown, never absent', async () => {
+  it('an invalid workspace record cannot be determined, never absent', async () => {
     const h = await setup();
     h.store.requireJournal('t').prepare("UPDATE workspace SET document = '{\"schema\":999}' WHERE id = 'ws-a'").run();
-    expect(membershipParticipant().read(h.store.requireJournal('t'), [{ workspaceId: 'ws-a', key: 'membership:0-1' }, { workspaceId: 'ws-a', key: 'membership:0-2' }])).toEqual([MEMBERSHIP_UNKNOWN_VALUE, MEMBERSHIP_UNKNOWN_VALUE]);
+    expect(membershipParticipant().read(h.store.requireJournal('t'), [{ workspaceId: 'ws-a', key: mk('0-1') }, { workspaceId: 'ws-a', key: mk('0-2') }])).toEqual([membershipUndeterminedValue('workspace-invalid'), membershipUndeterminedValue('workspace-invalid')]);
   });
 });
 
@@ -289,7 +301,7 @@ describe('provenance follows every change to its membership (schema triggers)', 
     expect(provenance(h)).toEqual([]);
   });
 
-  it('a document replaced wholesale keeps only provenance it still matches', async () => {
+  it('a workspace row replaced wholesale (INSERT OR REPLACE) keeps no provenance, even where it still matches', async () => {
     const h = await setup();
     const r = await h.assoc.apply({ workspaceId: 'ws-a', projectIds: ['0-2', '0-3'] });
     if (!r.ok) throw new Error('apply');
@@ -300,7 +312,7 @@ describe('provenance follows every change to its membership (schema triggers)', 
     db.prepare('INSERT OR REPLACE INTO workspace (id, document, revision, state, origin_operation_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
       'ws-a', JSON.stringify(replaced), Number(row.revision) + 1, String(row.state), null, AT,
     );
-    expect(provenance(h).map((x) => (x as { project_id: string }).project_id)).toEqual(['0-2']);
+    expect(provenance(h)).toEqual([]);
   });
 });
 
@@ -530,7 +542,7 @@ async function interruptedAfterMemberships(h: H, projectIds = ['0-2', '0-3']): P
     workspaceIds: ['ws-a'],
     change: { import: { file: 'runway.md' }, added: projectIds, alreadyMember: [] },
     steps: [
-      { store: 'state', description: `add ${projectIds.length} project(s)`, writes: projectIds.map((id) => ({ workspaceId: 'ws-a', key: membershipItemKey(id), value: memberValueOf(operationId) })) },
+      { store: 'state', description: `add ${projectIds.length} project(s)`, writes: projectIds.map((id) => ({ workspaceId: 'ws-a', key: mk(id), value: memberValueOf(operationId) })) },
       { store: 'runway', description: 'import 2 Runway rows', writes: INPUT.runway!.writes },
     ],
   });
@@ -569,10 +581,10 @@ describe('Discard of applied memberships removes only what provenance proves', (
     rawEdit(h, 'ws-a', addProject('0-2', 'f0'));
     const rev = await revision(h);
     const [ins] = await h.assoc.awaiting();
-    expect(ins.conflicts).toEqual([expect.objectContaining({ store: 'state', workspaceId: 'ws-a', key: 'membership:0-2' })]);
+    expect(ins.conflicts).toEqual([expect.objectContaining({ store: 'state', workspaceId: 'ws-a', key: mk('0-2') })]);
     expect(ins.options.discard.offered).toBe(false);
     const r = await h.assoc.decide(op, 'discard');
-    expect(r).toMatchObject({ ok: false, conflicts: [{ workspaceId: 'ws-a', key: 'membership:0-2', projectId: '0-2', detail: expect.stringMatching(/not proven to be this operation's/) }] });
+    expect(r).toMatchObject({ ok: false, conflicts: [{ workspaceId: 'ws-a', key: mk('0-2'), projectId: '0-2', detail: expect.stringMatching(/not proven to be this operation's/) }] });
     expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
     expect(await revision(h)).toBe(rev);
     expect(locks(h)).toHaveLength(1);
@@ -604,7 +616,7 @@ describe('Discard of applied memberships removes only what provenance proves', (
     const op = await interruptedAfterMemberships(h);
     const db = h.store.requireJournal('t');
     db.prepare("UPDATE membership_provenance SET recorded_at = '2000-01-01T00:00:00.000Z' WHERE project_id = '0-2'").run();
-    expect(membershipParticipant().read(db, [{ workspaceId: 'ws-a', key: 'membership:0-2' }])).toEqual([HELD_PROVENANCE_INVALID_VALUE]);
+    expect(membershipParticipant().read(db, [{ workspaceId: 'ws-a', key: mk('0-2') }])).toEqual([HELD_PROVENANCE_INVALID_VALUE]);
     expect(verifyJournalChecksums(db)).toEqual([{ table: 'membership_provenance', key: 'ws-a/0-2' }]);
     const r = await h.assoc.decide(op, 'discard');
     expect(r).toMatchObject({ ok: false, conflicts: [expect.objectContaining({ projectId: '0-2', detail: expect.stringMatching(/checksum/) })] });
@@ -612,10 +624,7 @@ describe('Discard of applied memberships removes only what provenance proves', (
     // A valid row for another operation proves that operation's membership, not this one's.
     const other = await seedOperation(h);
     db.prepare("DELETE FROM membership_provenance WHERE project_id = '0-2'").run();
-    const row = { workspace_id: 'ws-a', project_id: '0-2', folder_id: 'f0', operation_id: other, recorded_at: AT };
-    db.prepare('INSERT INTO membership_provenance (workspace_id, project_id, folder_id, operation_id, recorded_at, checksum) VALUES (?, ?, ?, ?, ?, ?)').run(
-      row.workspace_id, row.project_id, row.folder_id, row.operation_id, row.recorded_at, rowChecksum('membership_provenance', row),
-    );
+    insertProvenance(db, provenanceRowFor('ws-a', { ...TRACKER, projectId: '0-2' }, 'f0', other, AT));
     expect((await h.assoc.decide(op, 'discard')).ok).toBe(false);
     expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
   });
@@ -627,7 +636,7 @@ describe('Discard of applied memberships removes only what provenance proves', (
     const good = (db.prepare("SELECT document FROM workspace WHERE id = 'ws-a'").get() as { document: string }).document;
     db.prepare("UPDATE workspace SET document = '{\"schema\":999}' WHERE id = 'ws-a'").run();
     const invalid = await h.assoc.decide(op, 'discard');
-    expect(invalid).toMatchObject({ ok: false, conflicts: expect.arrayContaining([expect.objectContaining({ detail: expect.stringMatching(/missing or not valid/) })]) });
+    expect(invalid).toMatchObject({ ok: false, conflicts: expect.arrayContaining([expect.objectContaining({ detail: expect.stringMatching(/cannot be determined: the workspace is not valid/) })]) });
     db.prepare("UPDATE workspace SET document = ? WHERE id = 'ws-a'").run(good);
     // The invalid document took the provenance with it: the restored memberships are kept.
     expect(provenance(h)).toEqual([]);
@@ -700,7 +709,7 @@ describe('state schema v4 to v5 (VERM-146)', () => {
     expect(listPublishedBackups(statePaths(dataDir).backups).map((b) => b.kind)).toEqual(['pre-migration']);
     expect(db.prepare('SELECT count(*) AS n FROM membership_provenance').get()).toEqual({ n: 0 });
     expect((db.prepare("SELECT document FROM workspace WHERE id = 'ws-a'").get() as { document: string }).document).toBe(docBefore);
-    expect(membershipParticipant().read(db, [{ workspaceId: 'ws-a', key: 'membership:0-1' }, { workspaceId: 'ws-a', key: 'membership:0-2' }])).toEqual([HELD_UNPROVEN_VALUE, HELD_UNPROVEN_VALUE]);
+    expect(membershipParticipant().read(db, [{ workspaceId: 'ws-a', key: mk('0-1') }, { workspaceId: 'ws-a', key: mk('0-2') }])).toEqual([HELD_UNPROVEN_VALUE, HELD_UNPROVEN_VALUE]);
     const triggers = (db.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' ORDER BY name").all() as { name: string }[]).map((r) => r.name);
     expect(triggers).toEqual(['membership_provenance_on_workspace_delete', 'membership_provenance_on_workspace_insert', 'membership_provenance_on_workspace_update']);
   });
@@ -718,5 +727,248 @@ describe('state schema v4 to v5 (VERM-146)', () => {
     closers.push(() => older.close());
     expect(older.open()).toMatchObject({ state: 'unavailable', cause: 'newer-schema' });
     expect(sha(path)).toBe(before);
+  });
+});
+
+// ─── VERM-146 review corrections: tracker identity ──────────────────────────
+
+const OTHER_SERVER = 'https://other-yt.example';
+const onServer = (serverUrl: string) => (d: WorkspaceDocument) => ({ ...d, backend: { ...d.backend, serverUrl } }) as WorkspaceDocument;
+const onJira = (d: WorkspaceDocument) => ({ ...d, backend: { kind: 'jira', siteUrl: 'https://yt.example', credentialRef: 'jira-1' } }) as unknown as WorkspaceDocument;
+
+describe('membership provenance is bound to the tracker (VERM-146 review)', () => {
+  it('the item key names the tracker: the same project ID on two servers is two memberships', () => {
+    const a = membershipItemKey({ ...TRACKER, projectId: '0-2' });
+    const b = membershipItemKey({ trackerKind: 'youtrack', server: OTHER_SERVER, projectId: '0-2' });
+    const c = membershipItemKey({ trackerKind: 'jira', server: TRACKER.server, projectId: '0-2' });
+    expect(new Set([a, b, c]).size).toBe(3);
+    const p = planImportAssociation(doc('ws-a', [folder('f', 0, [])], { backend: { kind: 'youtrack', serverUrl: OTHER_SERVER, credentialRef: 'youtrack-1' } }), PROJECTS_ONLY, OP);
+    expect(p.steps[0].writes.map((w) => w.key)).toEqual([
+      membershipItemKey({ trackerKind: 'youtrack', server: OTHER_SERVER, projectId: '0-2' }),
+      membershipItemKey({ trackerKind: 'youtrack', server: OTHER_SERVER, projectId: '0-3' }),
+    ]);
+  });
+
+  it('a server change with identical project and folder IDs deletes the provenance; Discard and Complete both refuse, nothing changes', async () => {
+    const h = await setup();
+    const op = await interruptedAfterMemberships(h);
+    rawEdit(h, 'ws-a', onServer(OTHER_SERVER));
+    // Same folder, same project IDs, another tracker: not the operation's memberships.
+    expect(provenance(h)).toEqual([]);
+    const db = h.store.requireJournal('t');
+    expect(membershipParticipant().read(db, [{ workspaceId: 'ws-a', key: mk('0-2') }])).toEqual([OTHER_TRACKER_VALUE]);
+    const rev = await revision(h);
+    for (const action of ['discard', 'complete'] as const) {
+      const r = await h.assoc.decide(op, action, { stagedInputSha256: INPUT.stagedInputSha256 });
+      expect(r).toMatchObject({ ok: false, conflicts: expect.arrayContaining([expect.objectContaining({ projectId: '0-2', tracker: { kind: 'youtrack', server: TRACKER.server }, detail: expect.stringMatching(/another tracker/) })]) });
+    }
+    expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
+    expect(await revision(h)).toBe(rev);
+    expect(locks(h)).toHaveLength(1);
+    // Pointing back at the original server does not bring the proof back: the memberships stay, unproven.
+    rawEdit(h, 'ws-a', onServer('https://yt.example'));
+    expect(membershipParticipant().read(db, [{ workspaceId: 'ws-a', key: mk('0-2') }])).toEqual([HELD_UNPROVEN_VALUE]);
+    expect((await h.assoc.decide(op, 'discard')).ok).toBe(false);
+    expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
+  });
+
+  it('a tracker kind change (YouTrack to Jira at the same URL) deletes the provenance too', async () => {
+    const h = await setup();
+    await interruptedAfterMemberships(h);
+    // The validator would refuse YouTrack project IDs on Jira, so only a raw write can do it.
+    const db = h.store.requireJournal('t');
+    const stored = JSON.parse((db.prepare("SELECT document FROM workspace WHERE id = 'ws-a'").get() as { document: string }).document) as WorkspaceDocument;
+    db.prepare("UPDATE workspace SET document = ? WHERE id = 'ws-a'").run(JSON.stringify(onJira(stored)));
+    expect(provenance(h)).toEqual([]);
+  });
+
+  it('Complete never adds the original project to a workspace now on another tracker', async () => {
+    const h = await setup({ kill: 'before-membership' });
+    await h.assoc.apply(INPUT);
+    await h.restart();
+    const op = (await only(h)).operationId;
+    rawEdit(h, 'ws-a', onServer(OTHER_SERVER));
+    const rev = await revision(h);
+    const r = await h.assoc.decide(op, 'complete', { stagedInputSha256: INPUT.stagedInputSha256 });
+    expect(r).toMatchObject({ ok: false, conflicts: expect.arrayContaining([expect.objectContaining({ projectId: '0-2', detail: expect.stringMatching(/another tracker/) })]) });
+    expect(await projects(h)).toEqual(['0-1']);
+    expect(await revision(h)).toBe(rev);
+    expect(provenance(h)).toEqual([]);
+  });
+
+  it('a provenance row naming another tracker is not proof, even with a valid checksum', async () => {
+    const h = await setup();
+    const op = await interruptedAfterMemberships(h);
+    const db = h.store.requireJournal('t');
+    db.prepare("DELETE FROM membership_provenance WHERE project_id = '0-2'").run();
+    insertProvenance(db, provenanceRowFor('ws-a', { trackerKind: 'youtrack', server: OTHER_SERVER, projectId: '0-2' }, 'f0', op, AT));
+    expect(verifyJournalChecksums(db)).toEqual([]);
+    expect(membershipParticipant().read(db, [{ workspaceId: 'ws-a', key: mk('0-2') }])).toEqual([HELD_PROVENANCE_INVALID_VALUE]);
+    expect((await h.assoc.decide(op, 'discard')).ok).toBe(false);
+    expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
+  });
+
+  it('a workspace on another server holding the same project and folder IDs is never touched by Discard', async () => {
+    const h = await setup();
+    await h.ws.create(doc('ws-c', [folder('f0', 0, ['0-2', '0-3'])], { backend: { kind: 'youtrack', serverUrl: OTHER_SERVER, credentialRef: 'youtrack-1' } }));
+    const beforeC = await h.ws.get('ws-c');
+    const op = await interruptedAfterMemberships(h);
+    expect(await h.assoc.decide(op, 'discard')).toEqual({ ok: true, status: 'failed' });
+    expect(await projects(h)).toEqual(['0-1']);
+    expect(await h.ws.get('ws-c')).toEqual(beforeC);
+  });
+
+  it('an unrelated edit (a rename, another project, a credential reference) keeps the proof: Discard then removes exactly the operation\'s memberships', async () => {
+    const h = await setup();
+    const op = await interruptedAfterMemberships(h);
+    rawEdit(h, 'ws-a', (d) => ({ ...d, name: 'Renamed' }));
+    rawEdit(h, 'ws-a', addProject('0-8', 'f1'));
+    rawEdit(h, 'ws-a', (d) => ({ ...d, backend: { ...d.backend, credentialRef: 'youtrack-2' } }) as WorkspaceDocument);
+    expect(provenance(h)).toHaveLength(2);
+    expect(await h.assoc.decide(op, 'discard')).toEqual({ ok: true, status: 'failed' });
+    expect((await projects(h)).sort()).toEqual(['0-1', '0-8']);
+  });
+
+  it('INSERT OR REPLACE of the workspace row leaves no provenance, so Discard keeps every membership', async () => {
+    const h = await setup();
+    const op = await interruptedAfterMemberships(h);
+    const db = h.store.requireJournal('t');
+    const row = db.prepare("SELECT * FROM workspace WHERE id = 'ws-a'").get() as Record<string, string | number>;
+    db.prepare('INSERT OR REPLACE INTO workspace (id, document, revision, state, origin_operation_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      'ws-a', String(row.document), Number(row.revision) + 1, String(row.state), null, AT,
+    );
+    expect(provenance(h)).toEqual([]);
+    expect((await h.assoc.decide(op, 'discard')).ok).toBe(false);
+    expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
+  });
+
+  it('a membership whose tracker cannot be determined is never taken as absent', () => {
+    expect(describeMembershipValue(membershipUndeterminedValue('tracker-unusable'))).toMatch(/cannot be determined: .*server URL is not usable/);
+    expect(describeMembershipValue(membershipUndeterminedValue('workspace-missing'))).toMatch(/cannot be determined: the workspace is not present/);
+    expect(() => planImportAssociation(doc('ws-a', [], { backend: { kind: 'youtrack', serverUrl: 'not a url', credentialRef: 'youtrack-1' } }), PROJECTS_ONLY, OP)).toThrow(/cannot be determined/);
+  });
+
+  it('memberValueOf is the canonical JSON the coordinator compares', () => {
+    expect(memberValueOf(OP)).toBe(canonicalJson({ member: true, addedBy: OP }));
+  });
+});
+
+// ─── VERM-146 review corrections: provenance through validation, restore and salvage ─
+
+/** Writes to the closed database file directly, bypassing the store. */
+function rawFile(h: H, sql: string, ...params: (string | number | null)[]) {
+  const db = new DatabaseSyncCtor(statePaths(h.dataDir).db);
+  try {
+    db.prepare(sql).run(...params);
+  } finally {
+    db.close();
+  }
+}
+const setServerSql = (server: string) => `UPDATE workspace SET document = json_set(document, '$.backend.serverUrl', '${server}') WHERE id = ?`;
+
+describe('provenance integrity through validation, restore and salvage (VERM-146 review)', () => {
+  it('a v5 database whose provenance trigger is missing or altered is not opened; a backup without it is not restorable', async () => {
+    for (const change of [
+      'DROP TRIGGER membership_provenance_on_workspace_update',
+      "DROP TRIGGER membership_provenance_on_workspace_insert; CREATE TRIGGER membership_provenance_on_workspace_insert AFTER INSERT ON workspace BEGIN SELECT 1; END",
+    ]) {
+      const h = await setup();
+      const backup = await h.store.backupNow('daily');
+      h.store.close();
+      const db = new DatabaseSyncCtor(statePaths(h.dataDir).db);
+      db.exec(change);
+      db.close();
+      h.store.open();
+      expect(h.store.status()).toMatchObject({ state: 'damaged', cause: 'incomplete-schema', detail: expect.stringMatching(/membership provenance cannot be trusted: trigger membership_provenance_on_workspace_(update is missing|insert is not the one)/) });
+      expect(verifyStateBackup(backup.path)).toMatchObject({ ok: true });
+      const copy = `${backup.path}.altered`;
+      copyFileSync(backup.path, copy);
+      const b = new DatabaseSyncCtor(copy);
+      b.exec(change);
+      b.close();
+      expect(verifyStateBackup(copy)).toMatchObject({ ok: false, problem: expect.stringMatching(/membership provenance cannot be trusted/) });
+    }
+  });
+
+  it('salvage keeps only provenance it can verify, and reports what it rejected and what it could not verify', async () => {
+    const h = await setup();
+    const op = await interruptedAfterMemberships(h); // ws-a: 0-2 and 0-3, proven
+    const seed = await seedOperation(h); // ws-b: 0-7, proven
+    await h.ws.create(doc('ws-c', [folder('f0', 0, [])]));
+    await h.ws.create(doc('ws-d', [folder('f0', 0, [])]));
+    for (const [ws, pid] of [['ws-c', '0-5'], ['ws-d', '0-6']]) {
+      const r = await h.assoc.apply({ workspaceId: ws, projectIds: [pid] });
+      if (!r.ok) throw new Error('apply');
+    }
+    expect(provenance(h, 'ws-c')).toHaveLength(1);
+    h.store.close();
+    // The damage: the update trigger is gone, so ws-c's server change leaves stale provenance in the file.
+    rawFile(h, 'DROP TRIGGER membership_provenance_on_workspace_update');
+    rawFile(h, setServerSql(OTHER_SERVER), 'ws-c');
+    // ws-d's document no longer validates: salvage quarantines it.
+    rawFile(h, "UPDATE workspace SET document = json_set(document, '$.schema', 999) WHERE id = ?", 'ws-d');
+    // The seed operation's record fails its checksum: it is not salvaged.
+    rawFile(h, `UPDATE operation SET intent = '{"tampered":true}' WHERE operation_id = ?`, seed);
+    // One of ws-a's rows fails its checksum.
+    rawFile(h, "UPDATE membership_provenance SET recorded_at = '2000-01-01T00:00:00.000Z' WHERE workspace_id = 'ws-a' AND project_id = '0-3'");
+    h.store.open();
+    expect(h.store.status().state).toBe('damaged');
+    const r = await h.store.recovery.salvage({ confirmed: true });
+    expect(r.provenance.recovered).toBe(1);
+    const byKey = (xs: { workspaceId: string; projectId: string; reason: string }[]) => Object.fromEntries(xs.map((x) => [`${x.workspaceId}/${x.projectId}`, x.reason]));
+    expect(byKey(r.provenance.rejected)).toEqual({
+      'ws-a/0-3': expect.stringMatching(/checksum/),
+      'ws-c/0-5': expect.stringMatching(/another tracker/),
+    });
+    expect(byKey(r.provenance.cannotBeVerified)).toEqual({
+      'ws-b/0-7': expect.stringMatching(/was not salvaged/),
+      'ws-d/0-6': expect.stringMatching(/not present/),
+    });
+    expect(r.tables.membership_provenance).toMatchObject({ recovered: 1, rejected: 4 });
+    expect(r.complete).toBe(false);
+    expect(r.incompleteReasons.join(' ')).toMatch(/2 membership provenance records were contradicted.*2 membership provenance records could not be verified/);
+    // The salvaged database is whole: its triggers are this build's, and only the verified row is active.
+    expect(h.store.status().state).toBe('ready');
+    const db = h.store.requireJournal('t');
+    expect(provenanceTriggerProblems(db)).toEqual([]);
+    expect(db.prepare('SELECT workspace_id, project_id FROM membership_provenance').all()).toEqual([{ workspace_id: 'ws-a', project_id: '0-2' }]);
+    // Ownership is not reconstructed from presence: 0-3 is held but unproven, so Discard keeps it and reports it.
+    const d = await h.assoc.decide(op, 'discard');
+    expect(d).toMatchObject({ ok: false, conflicts: [expect.objectContaining({ projectId: '0-3' })] });
+    expect((await projects(h)).sort()).toEqual(['0-1', '0-2', '0-3']);
+  });
+
+  it('a restored backup never reactivates stale or orphaned provenance; the removals are reported and no membership changes', async () => {
+    const h = await setup();
+    await interruptedAfterMemberships(h);
+    await h.ws.create(doc('ws-c', [folder('f0', 0, [])]));
+    const r1 = await h.assoc.apply({ workspaceId: 'ws-c', projectIds: ['0-5'] });
+    if (!r1.ok) throw new Error('apply');
+    const db = h.store.requireJournal('t');
+    // Stale provenance in the live data (the trigger dropped for the change, then put back as it was).
+    const trigger = (db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'membership_provenance_on_workspace_update'").get() as { sql: string }).sql;
+    db.exec('DROP TRIGGER membership_provenance_on_workspace_update');
+    db.prepare(setServerSql(OTHER_SERVER)).run('ws-c');
+    db.exec(trigger);
+    const backup = await h.store.backupNow('daily');
+    const wsBefore = await h.ws.get('ws-c');
+    const p = await h.store.recovery.preview(backup.path);
+    const r = await h.store.recovery.apply(p.token, { sha256: p.backup.sha256, workspaceIds: p.workspaces.map((w) => w.id) });
+    expect(r.provenance).toEqual({ kept: 2, removed: [{ workspaceId: 'ws-c', projectId: '0-5', outcome: 'rejected', reason: expect.stringMatching(/another tracker/) }] });
+    const after = h.store.requireJournal('t');
+    expect(after.prepare('SELECT workspace_id, project_id FROM membership_provenance ORDER BY 1, 2').all()).toEqual([
+      { workspace_id: 'ws-a', project_id: '0-2' },
+      { workspace_id: 'ws-a', project_id: '0-3' },
+    ]);
+    expect((await h.ws.get('ws-c'))?.ok && (await h.ws.get('ws-c'))).toMatchObject(wsBefore?.ok ? { workspace: { document: wsBefore.workspace.document } } : {});
+  });
+
+  it('pruning withdraws proof only for rows that fail a check, and is a no-op before v5', () => {
+    const dataDir = tempDataDir();
+    dirs.push(dataDir);
+    const v4 = new StateStore({ dataDir, currentVersion: 4 });
+    v4.open();
+    expect(pruneUnprovenProvenance(v4.requireJournal('t'))).toEqual({ kept: 0, removed: [] });
+    v4.close();
   });
 });

@@ -56,6 +56,7 @@ commit_state() {  # <message> <DATA_BUILD> <STATE_SCHEMA_VERSION>: a commit whos
 }
 P4=$(commit_state preview-schema4 1 4)
 P5=$(commit_state preview-schema5 1 5)
+P6=$(commit_state preview-schema-unparsable 1 x)  # its state schema cannot be determined
 export VERMILIAN_FIXTURE_REPO=$REPO VERMILIAN_FIXTURE_VERM206=$F206 VERMILIAN_FIXTURE_VERM207=$F207
 : "$C182" "$C190"
 
@@ -168,7 +169,7 @@ echo p5 > "$B/Vermilian-preview-${P5:0:7}-x64.AppImage"; rc_identify "$B/Vermili
 rc_identify "$B/Vermilian-preview-${P1:0:7}-x64.AppImage" "$REPO"
 [ "$RC_STATE_SCHEMA" = none ]; check "identify: a build from before the state database has none" $? "$RC_STATE_SCHEMA"
 rc_identify "$B/Vermilian-custom.AppImage" "$REPO"
-[ "$RC_STATE_SCHEMA" = unknown ]; check "identify: an unidentifiable build's state schema is unknown" $?
+[ "$RC_STATE_SCHEMA" = cannot-be-determined ]; check "identify: an unidentifiable build's state schema cannot be determined" $?
 S5=$ROOT/schema5; mkdir -p "$S5"; machine_local "$S5" 1; state_db "$S5" 5 1
 [ "$(rc_state_schema "$S5")" = 5 ]; check "state schema: read from user_version" $?
 before=$(snap "$S5")
@@ -339,6 +340,48 @@ before=$(snap "$MH"); out=$(minv); rc=$?
 [ $rc -eq 3 ] && [ "$(awk -F'\t' '$2 == "dock" { print $5 }' "$ROOT/minv.tsv")" = no ] && [ "$(awk -F'\t' '$2 == "applications-copy" { print $5 }' "$ROOT/minv.tsv")" = no ] \
   && [ "$(awk -F'\t' '$2 == "symlink" { print $5 }' "$ROOT/minv.tsv")" = yes ] && [ "$before" = "$(snap "$MH")" ]
 check "inventory (macOS): Applications copy and Dock item incompatible, preview link compatible, read-only" $? "$out"
+
+# ---- 5b. Inventory and retirement agree with rollback on the state schema (VERM-146 review) ------------
+for c in "4 5 no" "5 5 yes" "6 5 yes" "none 5 yes" "cannot-be-determined 5 unknown" "5 unknown:unreadable unknown" "4 0 yes"; do
+  set -- $c; [ "$(rc_schema_compatible "$1" "$2")" = "$3" ]; check "rc_schema_compatible: build reads $1, data $2 -> $3" $?
+done
+for c in "1 1 4 5 no" "0 1 5 5 no" "1 1 5 5 yes" "unknown 1 5 5 unknown" "1 1 unknown 5 unknown" "0 1 unknown 5 no" "1 1 4 unknown:x unknown"; do
+  set -- $c; [ "$(rc_build_compatible "$1" "$2" "$3" "$4")" = "$5" ]; check "rc_build_compatible: data build $1, required $2, reads $3, data $4 -> $5" $?
+done
+SH=$ROOT/inv-schema
+schema_home() {  # <state user_version>: previews of schema 4, 5 and an unparsable one, all at minimum build 1
+  rm -rf "$SH"; mkdir -p "$SH/Applications" "$SH/.config/Vermilian"
+  for c in "$P4" "$P5" "$P6"; do n="Vermilian-preview-${c:0:7}-x64.AppImage"; echo "$n" > "$SH/Applications/$n"; chmod 755 "$SH/Applications/$n"; done
+  ln -s "Vermilian-preview-${P5:0:7}-x64.AppImage" "$SH/Applications/vermilian-preview.AppImage"
+  ln -s "Vermilian-preview-${P4:0:7}-x64.AppImage" "$SH/Applications/vermilian-preview-previous.AppImage"
+  machine_local "$SH/.config/Vermilian" 1; state_db "$SH/.config/Vermilian" "$1" 1
+}
+sinv() { VERMILIAN_FIXTURE_HOME=$SH VERMILIAN_FIXTURE_PLATFORM=linux bash "$HERE/vermilian-inventory.sh" --tsv "$ROOT/sinv.tsv" "$@" 2>&1; }
+srow() { awk -F'\t' -v p="$1" '$1 == "build" && $2 ~ p { print $9 "\t" $11 }' "$ROOT/sinv.tsv"; }
+slrow() { awk -F'\t' -v p="$1" '$1 == "launcher" && $3 ~ p { print $5 }' "$ROOT/sinv.tsv"; }
+schema_home 5; before=$(snap "$SH"); out=$(sinv); rc=$?
+[ $rc -eq 3 ] && grep -q "required build 1, state schema 5," <<<"$out" && [ "$(srow "${P4:0:7}")" = "no	4" ] && [ "$(srow "${P5:0:7}")" = "yes	5" ] \
+  && [ "$(srow "${P6:0:7}")" = "unknown	cannot-be-determined" ] && [ "$(slrow vermilian-preview-previous)" = no ] && [ "$(slrow 'vermilian-preview.AppImage')" = yes ] && [ "$before" = "$(snap "$SH")" ]
+check "inventory: schema-4 build INCOMPATIBLE with schema-5 data at the same minimum build; schema cannot be determined is UNIDENTIFIED; exit 3" $? "$out"
+grep -q "INCOMPATIBLE *data-build 1 *state-schema 4" <<<"$out"; check "inventory: the report shows the state schema each build reads" $? "$out"
+schema_home 4; out=$(sinv); rc=$?
+[ $rc -eq 0 ] && [ "$(srow "${P4:0:7}")" = "yes	4" ]; check "inventory: the same schema-4 build is compatible with schema-4 data" $? "$out"
+schema_home 5; out=$(sinv --state-schema 4); rc=$?
+[ $rc -eq 0 ] && [ "$(srow "${P4:0:7}")" = "yes	4" ]; check "inventory: --state-schema overrides the data's schema" $? "$out"
+schema_home 5; echo "not a database" > "$SH/.config/Vermilian/vermilian-state.sqlite"; before=$(snap "$SH"); out=$(sinv --required-build 1); rc=$?
+[ $rc -eq 2 ] && grep -q "state-database schema cannot be determined" <<<"$out" && [ "$before" = "$(snap "$SH")" ]
+check "inventory: an unreadable state database stops it (exit 2), never a guess" $? "$out"
+sret() { VERMILIAN_FIXTURE_HOME=$SH VERMILIAN_FIXTURE_PLATFORM=linux bash "$HERE/retire-builds.sh" "$@" 2>&1; }
+schema_home 5; S4=$SH/Applications/Vermilian-preview-${P4:0:7}-x64.AppImage; S5=$SH/Applications/Vermilian-preview-${P5:0:7}-x64.AppImage; S6=$SH/Applications/Vermilian-preview-${P6:0:7}-x64.AppImage
+before=$(snap "$SH"); out=$(sret --recovery "$S4" --recovery-sha256 "$(sha "$S4")" --apply); rc=$?
+[ $rc -ne 0 ] && grep -q "reads state schema 4) is not compatible with required build 1 and state schema 5" <<<"$out" && [ "$before" = "$(snap "$SH")" ]
+check "retire: a schema-4 recovery build is refused for schema-5 data although its minimum build passes; nothing changed" $? "$out"
+out=$(sret --recovery "$S6" --recovery-sha256 "$(sha "$S6")" --apply); rc=$?
+[ $rc -ne 0 ] && grep -q "compatibility cannot be determined" <<<"$out" && [ "$before" = "$(snap "$SH")" ]
+check "retire: a recovery build whose state schema cannot be determined is refused; nothing changed" $? "$out"
+out=$(sret --recovery "$S5" --recovery-sha256 "$(sha "$S5")" --apply); rc=$?
+[ $rc -eq 0 ] && [ ! -e "$S4" ] && [ ! -e "$S6" ] && [ -f "$SH/Applications/vermilian-historical/Applications/$(basename "$S4")" ] && [ "$(basename "$(readlink "$SH/Applications/vermilian-preview-previous.AppImage")")" = "$(basename "$S5")" ]
+check "retire: the schema-4 and undetermined builds are archived, the previous link repointed to the schema-5 recovery build, verification passes" $? "$out$(cd "$SH" && find . | sort)"
 
 # ---- 6. Retirement -------------------------------------------------------------------------------------
 RECOV=$IH/Applications/Vermilian-preview-${P2:0:7}-x64.AppImage

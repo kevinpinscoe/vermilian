@@ -161,13 +161,35 @@ rc_check_state_schema() {
   local have
   [ "$2" = none ] && return 0
   have=$(rc_state_schema "$1")
-  case $have in unknown:*) echo "refused: the $3's state-database schema cannot be established (${have#unknown:})" >&2; return 1;; esac
-  case $2 in ''|*[!0-9]*) echo "refused: the target build's state-database schema cannot be established" >&2; return 1;; esac
-  if [ "$have" -gt "$2" ]; then
-    echo "refused: the $3's state database is schema $have; the target build reads schema $2 or older and refuses it" >&2
-    return 1
+  case $have in unknown:*) echo "refused: the $3's state-database schema cannot be determined (${have#unknown:})" >&2; return 1;; esac
+  case $(rc_schema_compatible "$2" "$have") in
+    yes) echo "  State schema: $3 schema $have, target reads $2: ok";;
+    no) echo "refused: the $3's state database is schema $have; the target build reads schema $2 or older and refuses it" >&2; return 1;;
+    *) echo "refused: the target build's state-database schema cannot be determined (unidentified build)" >&2; return 1;;
+  esac
+}
+
+# rc_schema_compatible <build-state-schema> <data-state-schema>: yes, no or unknown. The one
+# rule every tool applies (rollback, inventory, retirement, as the application does on open): a
+# build opens state-database schemas up to its own and refuses a newer one. A build from before
+# the state database (`none`) never opens it. A schema that is not a whole number (`unknown`,
+# `unknown:<reason>`) is unknown, never compatible.
+rc_schema_compatible() {
+  case $1 in none) echo yes; return 0;; ''|*[!0-9]*) echo unknown; return 0;; esac
+  case $2 in ''|*[!0-9]*) echo unknown; return 0;; esac
+  if [ "$1" -ge "$2" ]; then echo yes; else echo no; fi
+}
+
+# rc_build_compatible <build-data-build> <required-build> <build-state-schema> <data-state-schema>:
+# yes only when the build meets the data's minimum build and reads its state schema; no when
+# either check fails; unknown when neither fails but one cannot be determined.
+rc_build_compatible() {
+  local m s
+  m=$(rc_compatible "$1" "$2"); s=$(rc_schema_compatible "$3" "$4")
+  if [ "$m" = no ] || [ "$s" = no ]; then echo no
+  elif [ "$m" = yes ] && [ "$s" = yes ]; then echo yes
+  else echo unknown
   fi
-  echo "  State schema: $3 schema $have, target reads $2: ok"
 }
 
 # The data minimum of a data directory: the higher of the two records, or unknown if either is.
@@ -183,10 +205,10 @@ rc_data_minimum() {  # <data-dir>
 # ---- Build identity --------------------------------------------------------------------------------
 # rc_identify <build-path> <repo>: sets RC_VERSION, RC_COMMIT (full, or empty), RC_DATA_BUILD
 # (integer or `unknown`), RC_STATE_SCHEMA (integer, `none` before the state database, or
-# `unknown`), RC_PRE206 and RC_PRE207 (yes, no or unknown). Never runs the build.
+# `cannot-be-determined`), RC_PRE206 and RC_PRE207 (yes, no or unknown). Never runs the build.
 rc_identify() {
   local path=$1 repo=$2 base hex ver plist asar cands c found=""
-  RC_VERSION=unknown; RC_COMMIT=""; RC_DATA_BUILD=unknown; RC_STATE_SCHEMA=unknown; RC_PRE206=unknown; RC_PRE207=unknown
+  RC_VERSION=unknown; RC_COMMIT=""; RC_DATA_BUILD=unknown; RC_STATE_SCHEMA=cannot-be-determined; RC_PRE206=unknown; RC_PRE207=unknown
   base=$(basename "$path")
   [ "$base" = Vermilian.app ] && base=$(basename "$(dirname "$path")")/$base
   case $base in
@@ -230,7 +252,7 @@ rc_identify() {
   # The state-database schema that commit reads; a commit from before the state database has none.
   if src=$(git -C "$repo" show "$RC_COMMIT:app/src/main/services/stateDb.ts" 2>/dev/null); then
     RC_STATE_SCHEMA=$(printf '%s\n' "$src" | sed -n 's/^export const STATE_SCHEMA_VERSION = \([0-9][0-9]*\);.*/\1/p' | head -1)
-    [ -n "$RC_STATE_SCHEMA" ] || RC_STATE_SCHEMA=unknown
+    [ -n "$RC_STATE_SCHEMA" ] || RC_STATE_SCHEMA=cannot-be-determined
   else
     RC_STATE_SCHEMA=none
   fi
