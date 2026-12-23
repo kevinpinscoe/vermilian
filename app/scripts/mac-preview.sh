@@ -180,7 +180,7 @@ target_build() {  # <app>
 if [ "$MODE" = rollback-check ]; then
   say "Rollback check: can $TARGET open the current data?"
   target_build "$TARGET"
-  rc_check_app_only "$APP_DATA" "$RC_DATA_BUILD" || die "do not start $TARGET on this data"
+  rc_check_app_only "$APP_DATA" "$RC_DATA_BUILD" "$RC_STATE_SCHEMA" || die "do not start $TARGET on this data"
   live=$(timer_files "$APP_DATA")
   [ -z "$live" ] || die "the current data holds timer time that is not resolved yet; settle it in the preview first:
 $(printf '%s\n' "$live" | sed 's/^/    /')"
@@ -196,7 +196,7 @@ if [ "$MODE" = restore ]; then
   # D10 data-restoring rollback checks, in order (VERM-250).
   verify_copy "$RESTORE/MANIFEST" "$RESTORE/data" || die "the backup no longer matches its manifest; nothing changed"
   target_build "$TARGET"
-  rc_backup_pairing "$RESTORE/data" "$RC_DATA_BUILD" || die "restore refused (above); nothing changed"
+  rc_backup_pairing "$RESTORE/data" "$RC_DATA_BUILD" "$RC_STATE_SCHEMA" || die "restore refused (above); nothing changed"
   refuse_restore_over_timer_time "$APP_DATA" "$RESTORE/data"
   rc_check_worklogs "$RESTORE" "$WORKLOGS" || die "restore refused (above). Restoring local data never removes a submitted worklog; nothing changed"
   rc_cache_report "$APP_DATA" "$RESTORE/data"

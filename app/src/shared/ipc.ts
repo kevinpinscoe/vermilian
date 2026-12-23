@@ -1269,6 +1269,12 @@ export interface VermilianAPI {
   debugGetContowerCalls?(): Promise<number>;
   /** e2e build only (VERM-204): ticket writes that reached the fake YouTrack. */
   debugGetIssueWrites?(): Promise<number>;
+  /** e2e build only (VERM-146): an import's project association, run as its coordinated operation. */
+  debugImportAssociation?(workspaceId: string, projectIds: string[]): Promise<{ ok: boolean; message?: string; operationId?: string | null; added?: string[]; alreadyMember?: string[]; status?: string }>;
+  /** e2e build only (VERM-146): interrupted import associations awaiting Kevin's decision; null until the journal is ready. */
+  debugImportAssociationAwaiting?(): Promise<Array<{ operationId: string; status: string; workspaces: string[]; discard: boolean }> | null>;
+  /** e2e build only (VERM-146): Kevin's recovery choice for one of them. */
+  debugImportAssociationDecide?(operationId: string, action: 'complete' | 'discard' | 'leave'): Promise<{ ok: boolean; status?: string; message?: string; reasons?: string[]; conflicts?: { workspaceId: string; key: string; projectId?: string; detail: string }[] }>;
   /** e2e build only (VERM-204): each fake ticket read, with the kind of synthetic token it used (a label, never the token). */
   debugGetTicketReads?(): Promise<Array<{ tracker: 'youtrack' | 'jira'; key: string; token: 'limited' | 'revoked' | 'replacement' | 'other' }>>;
   /** e2e build only (VERM-204): how many fake ticket reads are waiting on a "hold" fault. */
@@ -1482,6 +1488,16 @@ export interface StateRestoreResultView {
   destinationKept: { kind: string; path: string | null };
   quarantined: string[];
   markedAppliedUnverified: string[];
+  /** Membership provenance kept, and each record removed because it no longer proves its membership (v5). */
+  provenance: { kept: number; removed: ProvenanceNotKeptView[] };
+}
+
+/** A membership provenance record that was not kept, and why. IDs and reasons only. */
+export interface ProvenanceNotKeptView {
+  workspaceId: string;
+  projectId: string;
+  outcome: 'rejected' | 'cannot-be-verified';
+  reason: string;
 }
 
 export interface StateSalvageResultView {
@@ -1501,6 +1517,15 @@ export interface StateSalvageResultView {
   complete: boolean;
   markedAppliedUnverified: string[];
   quarantined: string[];
+  /** Membership provenance (v5): recovered, rejected, could not be verified, unreadable. */
+  provenance: {
+    recovered: number;
+    rejected: ProvenanceNotKeptView[];
+    cannotBeVerified: ProvenanceNotKeptView[];
+    unreadable: number | 'unknown';
+    /** Why no provenance was taken from the damaged database (its provenance triggers cannot be verified), or null. */
+    withdrawnBecause: string | null;
+  };
 }
 
 /** The move preview, or every reason it refused (nothing changed). */

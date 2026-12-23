@@ -3,6 +3,7 @@ import type { TrackerLinkTypesResult } from '../shared/workspacePrerequisites';
 import type { StandupWorkspace } from '../shared/standup';
 import { classifyTicketReadError, classifyTrackerListError, trackerIpcError, TrackerReadError, type CredentialFailureDetail } from '../shared/ticketAvailability';
 import { createJiraProviderCache } from './services/jiraProviderCache';
+import { IMPORT_ASSOCIATION_KILL_POINTS, ImportAssociation, type ImportAssociationAction, type ImportAssociationKillPoint } from './services/importAssociation';
 import { createTrackerContext, credentialMaterial, SUPERSEDED } from './services/trackerContext';
 import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
@@ -649,6 +650,23 @@ async function loadMoveSource(dir: string): Promise<{ ok: true; view: MigrationS
   const found = await discoverSourceWorkspaces(v.manifest.storageMode, articles, v.manifest.serverUrl);
   if (!found.ok) return { ok: false, message: found.message };
   return { ok: true, view: { dir, manifest: v.manifest, articles, workspaces: found.workspaces } };
+}
+
+/**
+ * e2e build only (VERM-146): the import-association service, killing the
+ * process (no clean shutdown) at the step boundary VERMILIAN_E2E_IMPORT_ASSOC_KILL
+ * names, so the isolated suite can show the next start's recovery.
+ */
+function e2eImportAssociation(): ImportAssociation | null {
+  if (!(__VERMILIAN_E2E_BUILD__ && IS_E2E)) return null;
+  if (!stateStore || stateStore.status().state !== 'ready' || !operationJournal) return null;
+  const at = process.env.VERMILIAN_E2E_IMPORT_ASSOC_KILL as ImportAssociationKillPoint | undefined;
+  const kill = at && (IMPORT_ASSOCIATION_KILL_POINTS as readonly string[]).includes(at)
+    ? (point: ImportAssociationKillPoint) => {
+        if (point === at) process.kill(process.pid, 'SIGKILL');
+      }
+    : undefined;
+  return new ImportAssociation({ store: stateStore, journal: operationJournal, kill });
 }
 
 function moveService(): WorkspaceMigration | null {
@@ -1951,6 +1969,25 @@ export function registerIpc(): void {
       ipcMain.handle('e2e:getContowerCalls', () => contowerCalls);
       // VERM-204: how many ticket writes reached the fake YouTrack.
       ipcMain.handle('e2e:getIssueWrites', () => fakeYouTrackForE2E.issueWritesForTests());
+      // VERM-146: an import's project association as its coordinated operation,
+      // and Kevin's recovery choices, until VERM-147 wires them into Apply.
+      ipcMain.handle('e2e:importAssociation', (_e, workspaceId: string, projectIds: string[]) => {
+        const svc = e2eImportAssociation();
+        if (!svc) return { ok: false, message: 'The state database is not open.' };
+        return applicationWriteGate.exclusive(() => svc.apply({ workspaceId, projectIds, change: { e2e: true } }));
+      });
+      ipcMain.handle('e2e:importAssociationAwaiting', async () => {
+        const svc = e2eImportAssociation();
+        // null until the state database and the journal are ready (after the window is up).
+        if (!svc) return null;
+        const all = await applicationWriteGate.exclusive(() => svc.awaiting());
+        return all.map((i) => ({ operationId: i.operationId, status: i.status, workspaces: i.workspaces, discard: i.options.discard.offered }));
+      });
+      ipcMain.handle('e2e:importAssociationDecide', (_e, operationId: string, action: ImportAssociationAction) => {
+        const svc = e2eImportAssociation();
+        if (!svc) return { ok: false, message: 'The state database is not open.', reasons: [] };
+        return applicationWriteGate.exclusive(() => svc.decide(operationId, action));
+      });
       ipcMain.handle('e2e:getTicketReads', () => ticketReadsForTests());
       ipcMain.handle('e2e:heldTicketReads', () => heldTicketReadsForTests());
       ipcMain.handle('e2e:releaseTicketReads', () => releaseTicketReadsForTests());

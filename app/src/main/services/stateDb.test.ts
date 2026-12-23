@@ -14,7 +14,7 @@ import {
   STATE_SCHEMA_VERSION,
   STATE_V1_TABLES,
   STATE_V3_TABLES,
-  STATE_V4_TABLES,
+  STATE_V5_TABLES,
   minimumBuildCompatibility,
   openStateDb,
   readMinimumBuild,
@@ -296,13 +296,13 @@ describe('migration (v1 to v2, VERM-244; v2 to v3, VERM-245)', () => {
 });
 
 describe('minimum build (VERM-249, ADR-0015 D10, R1)', () => {
-  it('a v3 database migrates to v4 after its pre-migration backup, recording the schema-4 baseline', () => {
+  it('a v3 database migrates through v4 to v5 after its pre-migration backup, recording the schema-4 baseline', () => {
     populated(3, 3);
     const calls: number[] = [];
     const r = ready({ preMigrationBackup: (_db, from) => (calls.push(from), '/backups/pre-v4') });
     expect(calls).toEqual([3]);
-    expect(pragmaInt(r.db, 'user_version')).toBe(4);
-    expect(missingTables(r.db, STATE_V4_TABLES)).toEqual([]);
+    expect(pragmaInt(r.db, 'user_version')).toBe(5);
+    expect(missingTables(r.db, STATE_V5_TABLES)).toEqual([]);
     expect(readMinimumBuild(r.db)).toBe(1); // SCHEMA4_BASELINE_MINIMUM_BUILD
     expect(r.db.prepare('SELECT count(*) AS n FROM operation').get()).toEqual({ n: 3 });
   });
