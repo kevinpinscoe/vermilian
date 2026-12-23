@@ -46,7 +46,7 @@ import {
   STATE_APPLICATION_ID,
   STATE_MIGRATIONS,
   STATE_SCHEMA_VERSION,
-  STATE_V4_TABLES,
+  STATE_V5_TABLES,
   SCHEMA4_BASELINE_MINIMUM_BUILD,
   minimumBuildCompatibility,
   readMinimumBuild,
@@ -568,7 +568,7 @@ export class StateRecovery {
       for (const name of this.opts.requiredParticipants ?? []) {
         if (!present.has(name)) blockers.push(`The ${name} check is not available, so this restore cannot be verified`);
       }
-      const known = new Set<string>([...STATE_V4_TABLES, ...participants.flatMap((p) => p.covers ?? [])]);
+      const known = new Set<string>([...STATE_V5_TABLES, ...participants.flatMap((p) => p.covers ?? [])]);
       const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[])
         .map((r) => r.name)
         .filter((t) => !known.has(t));

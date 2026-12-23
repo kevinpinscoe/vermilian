@@ -110,11 +110,11 @@ async function code(p: Promise<unknown>): Promise<string> {
 }
 
 describe('schema and migration', () => {
-  it('a new database is created at the current schema (v4) with the workspace tables', () => {
+  it('a new database is created at the current schema (v5) with the workspace tables', () => {
     const { s } = open();
     const db = s.requireJournal('t');
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('workspace', 'workspace_dismissal', 'quarantined_workspace') ORDER BY name").all() as { name: string }[]).map((r) => r.name);
-    verdict('new database v4', { version: 4, tables: ['quarantined_workspace', 'workspace', 'workspace_dismissal'] }, { version: pragmaInt(db, 'user_version'), tables });
+    verdict('new database v5', { version: 5, tables: ['quarantined_workspace', 'workspace', 'workspace_dismissal'] }, { version: pragmaInt(db, 'user_version'), tables });
   });
 
   it('a v2 database migrates to v3 after a verified pre-migration backup, keeping its journal', async () => {
@@ -591,7 +591,7 @@ describe('salvage accounts for every expected workspace table', () => {
       'missing tables',
       {
         status: 'damaged',
-        version: 4,
+        version: 5,
         missing: ['workspace_dismissal', 'quarantined_workspace'],
         statuses: ['read', 'missing', 'missing'],
         unknown: ['unknown', 'unknown'],

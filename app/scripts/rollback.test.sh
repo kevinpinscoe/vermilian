@@ -49,6 +49,13 @@ F207=$(commit VERM-207)
 P0=$(commit preview-0)
 P1=$(commit preview-1 1)
 P2=$(commit preview-2 2)
+commit_state() {  # <message> <DATA_BUILD> <STATE_SCHEMA_VERSION>: a commit whose stateDb.ts names its schema
+  mkdir -p "$REPO/app/src/main/services"
+  echo "export const STATE_SCHEMA_VERSION = $3;" > "$REPO/app/src/main/services/stateDb.ts"
+  commit "$1" "$2"
+}
+P4=$(commit_state preview-schema4 1 4)
+P5=$(commit_state preview-schema5 1 5)
 export VERMILIAN_FIXTURE_REPO=$REPO VERMILIAN_FIXTURE_VERM206=$F206 VERMILIAN_FIXTURE_VERM207=$F207
 : "$C182" "$C190"
 
@@ -152,6 +159,29 @@ grep -q "requires build 1" <<<"$out"; check "app-only: the refusal names the min
 rc_check_app_only "$A" 1 >/dev/null 2>&1; check "app-only: build 1 allowed" $?
 rc_check_app_only "$A" unknown >/dev/null 2>&1; check "app-only: an unidentified target refused" $(( $? == 0 ))
 machine_local "$A" '"x"'; rc_check_app_only "$A" 9 >/dev/null 2>&1; check "app-only: an unknown data minimum refused" $(( $? == 0 ))
+
+# ---- 3b. State-database schema (VERM-146: v5 is refused by schema-4 builds at the same minimum) ----------
+echo p4 > "$B/Vermilian-preview-${P4:0:7}-x64.AppImage"; rc_identify "$B/Vermilian-preview-${P4:0:7}-x64.AppImage" "$REPO"
+[ "$RC_DATA_BUILD:$RC_STATE_SCHEMA" = "1:4" ]; check "identify: a schema-4 preview reads state schema 4" $? "$RC_DATA_BUILD:$RC_STATE_SCHEMA"
+echo p5 > "$B/Vermilian-preview-${P5:0:7}-x64.AppImage"; rc_identify "$B/Vermilian-preview-${P5:0:7}-x64.AppImage" "$REPO"
+[ "$RC_DATA_BUILD:$RC_STATE_SCHEMA" = "1:5" ]; check "identify: a schema-5 preview reads state schema 5" $? "$RC_DATA_BUILD:$RC_STATE_SCHEMA"
+rc_identify "$B/Vermilian-preview-${P1:0:7}-x64.AppImage" "$REPO"
+[ "$RC_STATE_SCHEMA" = none ]; check "identify: a build from before the state database has none" $? "$RC_STATE_SCHEMA"
+rc_identify "$B/Vermilian-custom.AppImage" "$REPO"
+[ "$RC_STATE_SCHEMA" = unknown ]; check "identify: an unidentifiable build's state schema is unknown" $?
+S5=$ROOT/schema5; mkdir -p "$S5"; machine_local "$S5" 1; state_db "$S5" 5 1
+[ "$(rc_state_schema "$S5")" = 5 ]; check "state schema: read from user_version" $?
+before=$(snap "$S5")
+out=$(rc_check_app_only "$S5" 1 4 2>&1); [ $? -ne 0 ] && grep -q "state database is schema 5" <<<"$out"; check "app-only: a schema-4 build is refused on schema-5 data at the same minimum build" $? "$out"
+[ "$before" = "$(snap "$S5")" ]; check "app-only: the schema refusal leaves the data untouched" $?
+rc_check_app_only "$S5" 1 5 >/dev/null 2>&1; check "app-only: a schema-5 build is allowed" $?
+rc_check_app_only "$S5" 1 none >/dev/null 2>&1; check "app-only: a build without a state database is not refused for its schema" $?
+rc_check_app_only "$S5" 1 unknown >/dev/null 2>&1; check "app-only: an unknown target schema is refused" $(( $? == 0 ))
+echo "not a database" > "$ROOT/schema5bad.sqlite"; S5B=$ROOT/schema5bad; mkdir -p "$S5B"; machine_local "$S5B" 1; mv "$ROOT/schema5bad.sqlite" "$S5B/vermilian-state.sqlite"
+rc_check_state_schema "$S5B" 5 data >/dev/null 2>&1; check "state schema: an unreadable state database is refused" $(( $? == 0 ))
+S4=$ROOT/schema4; mkdir -p "$S4"; machine_local "$S4" 1; state_db "$S4" 4 1
+rc_backup_pairing "$S4" 1 4 >/dev/null 2>&1; check "pairing: a schema-4 backup with a schema-4 build" $?
+out=$(rc_backup_pairing "$S5" 1 4 2>&1); [ $? -ne 0 ] && grep -q "backup's state database is schema 5" <<<"$out"; check "pairing: a schema-5 backup is refused for a schema-4 build" $? "$out"
 
 # ---- 4. FLDW rollback ----------------------------------------------------------------------------------
 fmanifest() { ( cd "$1" && find . -mindepth 1 \( -type f -o -type l -o -type d \) -print0 | sort -z |

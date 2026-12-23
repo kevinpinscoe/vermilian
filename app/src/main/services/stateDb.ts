@@ -69,7 +69,7 @@ export const STATE_INITIALIZED_FILENAME = 'vermilian-state-initialized.json';
 /** PRAGMA application_id for the state database: ASCII "VRMS". */
 export const STATE_APPLICATION_ID = 0x5652_4d53;
 /** Schema version written to PRAGMA user_version. */
-export const STATE_SCHEMA_VERSION = 4;
+export const STATE_SCHEMA_VERSION = 5;
 
 export const OPERATION_STATUSES = [
   'pending',
@@ -326,23 +326,78 @@ CREATE TABLE compatibility (
 ) STRICT;
 `;
 
+/**
+ * Schema v5 additions (VERM-146, ADR-0015 D13): the provenance of project
+ * memberships an import's coordinated operation added. One row says that
+ * operation `operation_id` added project `project_id` to workspace
+ * `workspace_id`, in folder `folder_id`. A row is written only in the same
+ * transaction as the membership it describes, never for a membership that
+ * already existed, and never inferred (the v4 to v5 migration writes none).
+ *
+ * The triggers keep the invariant on every write path, whatever wrote the
+ * workspace row: a provenance row survives an insert or update of its
+ * workspace only while the stored document still holds the project exactly
+ * once, in the recorded folder; any other change to that membership (removed,
+ * moved, duplicated, removed and re-added in a later write, the document
+ * replaced or the workspace deleted) deletes the row. Without its row a
+ * membership is not proven to be the operation's, so compensation leaves it
+ * alone. Rows are checksummed like the journal and salvaged with their
+ * operation.
+ */
+const PROVENANCE_PLACEMENT_UNCHANGED = (doc: string) => `(
+      (SELECT count(*) FROM json_each(${doc}, '$.folders') AS f, json_each(f.value, '$.projectIds') AS p
+        WHERE p.value = membership_provenance.project_id) = 1
+      AND EXISTS (SELECT 1 FROM json_each(${doc}, '$.folders') AS f, json_each(f.value, '$.projectIds') AS p
+        WHERE p.value = membership_provenance.project_id AND json_extract(f.value, '$.id') = membership_provenance.folder_id)
+    )`;
+export const STATE_SCHEMA_V5_ADDITIONS = `
+CREATE TABLE membership_provenance (
+  workspace_id TEXT NOT NULL CHECK (length(workspace_id) > 0),
+  project_id   TEXT NOT NULL CHECK (length(project_id) > 0),
+  folder_id    TEXT NOT NULL CHECK (length(folder_id) > 0),
+  operation_id TEXT NOT NULL REFERENCES operation (operation_id),
+  recorded_at  TEXT NOT NULL,
+  checksum     TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, project_id)
+) STRICT;
+
+CREATE TRIGGER membership_provenance_on_workspace_insert AFTER INSERT ON workspace
+BEGIN
+  DELETE FROM membership_provenance
+   WHERE workspace_id = NEW.id AND NOT ${PROVENANCE_PLACEMENT_UNCHANGED('NEW.document')};
+END;
+
+CREATE TRIGGER membership_provenance_on_workspace_update AFTER UPDATE ON workspace
+BEGIN
+  DELETE FROM membership_provenance
+   WHERE workspace_id = OLD.id AND (NEW.id IS NOT OLD.id OR NOT ${PROVENANCE_PLACEMENT_UNCHANGED('NEW.document')});
+END;
+
+CREATE TRIGGER membership_provenance_on_workspace_delete AFTER DELETE ON workspace
+BEGIN
+  DELETE FROM membership_provenance WHERE workspace_id = OLD.id;
+END;
+`;
+
 export const DIAGNOSTIC_TABLES = ['run', 'finding', 'verification'] as const;
 /** Machine-local workspace configuration (v3), parents first. */
 export const WORKSPACE_TABLES = ['workspace', 'workspace_dismissal', 'quarantined_workspace'] as const;
 export type WorkspaceTable = (typeof WORKSPACE_TABLES)[number];
 export const COORDINATION_TABLES = ['operation_image', 'operation_backup', 'recovery_action', 'recovery_step'] as const;
 /** Every checksummed table, parents first (salvage copies them in this order). */
-export const JOURNAL_TABLES = ['operation', 'operation_step', 'operation_event', 'workspace_lock', ...COORDINATION_TABLES] as const;
+export const PROVENANCE_TABLES = ['membership_provenance'] as const;
+export const JOURNAL_TABLES = ['operation', 'operation_step', 'operation_event', 'workspace_lock', ...COORDINATION_TABLES, ...PROVENANCE_TABLES] as const;
 export const JOURNAL_V1_TABLES = ['operation', 'operation_step', 'operation_event', 'workspace_lock'] as const;
 export const STATE_V1_TABLES = ['installation', 'backup_meta', ...DIAGNOSTIC_TABLES, ...JOURNAL_V1_TABLES] as const;
 export const STATE_V2_TABLES = [...STATE_V1_TABLES, ...COORDINATION_TABLES] as const;
 export const STATE_V3_TABLES = [...STATE_V2_TABLES, ...WORKSPACE_TABLES] as const;
 export const COMPATIBILITY_TABLES = ['compatibility'] as const;
 export const STATE_V4_TABLES = [...STATE_V3_TABLES, ...COMPATIBILITY_TABLES] as const;
+export const STATE_V5_TABLES = [...STATE_V4_TABLES, ...PROVENANCE_TABLES] as const;
 
 /** The tables a database at `version` must hold. */
 export function stateTablesFor(version: number): readonly string[] {
-  return version <= 1 ? STATE_V1_TABLES : version === 2 ? STATE_V2_TABLES : version === 3 ? STATE_V3_TABLES : STATE_V4_TABLES;
+  return version <= 1 ? STATE_V1_TABLES : version === 2 ? STATE_V2_TABLES : version === 3 ? STATE_V3_TABLES : version === 4 ? STATE_V4_TABLES : STATE_V5_TABLES;
 }
 
 /**
@@ -357,6 +412,9 @@ export const STATE_MIGRATIONS: Readonly<Record<number, StateMigration>> = {
     db.exec(STATE_SCHEMA_V4_ADDITIONS);
     db.prepare('INSERT INTO compatibility (singleton, minimum_build, recorded_at) VALUES (1, ?, ?)').run(SCHEMA4_BASELINE_MINIMUM_BUILD, new Date().toISOString());
   },
+  // No provenance is inferred: memberships that exist before v5 have no row,
+  // so no earlier membership is ever attributed to an operation.
+  4: (db) => db.exec(STATE_SCHEMA_V5_ADDITIONS),
 };
 
 // ─── Row checksums ──────────────────────────────────────────────────────────
@@ -387,6 +445,7 @@ export const CHECKSUM_FIELDS = {
   operation_backup: ['operation_id', 'store', 'name', 'sha256', 'recorded_at'],
   recovery_action: ['action_id', 'operation_id', 'kind', 'status', 'created_at', 'updated_at', 'note'],
   recovery_step: ['action_id', 'operation_id', 'step_no', 'status', 'updated_at'],
+  membership_provenance: ['workspace_id', 'project_id', 'folder_id', 'operation_id', 'recorded_at'],
 } as const satisfies Record<(typeof JOURNAL_TABLES)[number], readonly string[]>;
 
 export type JournalTable = keyof typeof CHECKSUM_FIELDS;
@@ -430,6 +489,8 @@ function rowKey(table: JournalTable, row: Row): string {
       return String(row.action_id);
     case 'recovery_step':
       return `${String(row.action_id)}#${String(row.step_no)}`;
+    case 'membership_provenance':
+      return `${String(row.workspace_id)}/${String(row.project_id)}`;
   }
 }
 

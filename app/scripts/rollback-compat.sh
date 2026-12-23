@@ -14,8 +14,13 @@
 #     `compatibility` row). Data from before machine-local workspaces has none: 0. A missing,
 #     unreadable or invalid record where the format requires one is `unknown`, which every check
 #     refuses (fails closed, as the application does).
-#   - a build's identity: version, commit, DATA_BUILD (read from the repository at that commit),
-#     and whether it predates VERM-206 (cc76362) and VERM-207 (dcf881a).
+#   - a build's identity: version, commit, DATA_BUILD and the state-database schema it reads
+#     (STATE_SCHEMA_VERSION; both read from the repository at that commit), and whether it predates
+#     VERM-206 (cc76362) and VERM-207 (dcf881a).
+#   - the state-database schema of a data directory (PRAGMA user_version). A build refuses a state
+#     database newer than its own schema (VERM-146: schema 5 is refused by every schema-4 build
+#     although its minimum_build is unchanged), so an app-only rollback or a backup pairing with an
+#     older schema is refused as well.
 #   - the timer files, the worklog reconciliation record and the legacy workspace-config.json
 #     cache comparison used by a data-restoring rollback.
 
@@ -140,6 +145,31 @@ rc_state_minimum() {  # <data-dir>
   echo "unknown:vermilian-state.sqlite schema $uv has a missing or invalid minimum-build record"
 }
 
+# The state-database schema of a data directory: its user_version, 0 when it has none, or
+# unknown:<reason> when it cannot be read.
+rc_state_schema() {  # <data-dir>
+  local f=$1/vermilian-state.sqlite uv
+  [ -e "$f" ] || { echo 0; return 0; }
+  uv=$(rc_sqlite_private "$f" 'PRAGMA user_version;') || { echo "unknown:vermilian-state.sqlite could not be read"; return 0; }
+  case $uv in ''|*[!0-9]*) echo "unknown:vermilian-state.sqlite could not be read";; *) echo "$uv";; esac
+}
+
+# rc_check_state_schema <data-dir> <target-state-schema> <what>: refuses (non-zero, reason on
+# stderr) when the target build reads an older state schema than the data holds, or either is
+# unknown. A target of `none` (a build from before the state database) never opens it.
+rc_check_state_schema() {
+  local have
+  [ "$2" = none ] && return 0
+  have=$(rc_state_schema "$1")
+  case $have in unknown:*) echo "refused: the $3's state-database schema cannot be established (${have#unknown:})" >&2; return 1;; esac
+  case $2 in ''|*[!0-9]*) echo "refused: the target build's state-database schema cannot be established" >&2; return 1;; esac
+  if [ "$have" -gt "$2" ]; then
+    echo "refused: the $3's state database is schema $have; the target build reads schema $2 or older and refuses it" >&2
+    return 1
+  fi
+  echo "  State schema: $3 schema $have, target reads $2: ok"
+}
+
 # The data minimum of a data directory: the higher of the two records, or unknown if either is.
 rc_data_minimum() {  # <data-dir>
   local a b
@@ -152,10 +182,11 @@ rc_data_minimum() {  # <data-dir>
 
 # ---- Build identity --------------------------------------------------------------------------------
 # rc_identify <build-path> <repo>: sets RC_VERSION, RC_COMMIT (full, or empty), RC_DATA_BUILD
-# (integer or `unknown`), RC_PRE206 and RC_PRE207 (yes, no or unknown). Never runs the build.
+# (integer or `unknown`), RC_STATE_SCHEMA (integer, `none` before the state database, or
+# `unknown`), RC_PRE206 and RC_PRE207 (yes, no or unknown). Never runs the build.
 rc_identify() {
   local path=$1 repo=$2 base hex ver plist asar cands c found=""
-  RC_VERSION=unknown; RC_COMMIT=""; RC_DATA_BUILD=unknown; RC_PRE206=unknown; RC_PRE207=unknown
+  RC_VERSION=unknown; RC_COMMIT=""; RC_DATA_BUILD=unknown; RC_STATE_SCHEMA=unknown; RC_PRE206=unknown; RC_PRE207=unknown
   base=$(basename "$path")
   [ "$base" = Vermilian.app ] && base=$(basename "$(dirname "$path")")/$base
   case $base in
@@ -196,6 +227,13 @@ rc_identify() {
   else
     RC_DATA_BUILD=0
   fi
+  # The state-database schema that commit reads; a commit from before the state database has none.
+  if src=$(git -C "$repo" show "$RC_COMMIT:app/src/main/services/stateDb.ts" 2>/dev/null); then
+    RC_STATE_SCHEMA=$(printf '%s\n' "$src" | sed -n 's/^export const STATE_SCHEMA_VERSION = \([0-9][0-9]*\);.*/\1/p' | head -1)
+    [ -n "$RC_STATE_SCHEMA" ] || RC_STATE_SCHEMA=unknown
+  else
+    RC_STATE_SCHEMA=none
+  fi
   RC_PRE206=$(rc_predates "$repo" "$RC_VERM206" "$RC_COMMIT")
   RC_PRE207=$(rc_predates "$repo" "$RC_VERM207" "$RC_COMMIT")
 }
@@ -214,8 +252,9 @@ rc_compatible() {
 }
 
 # ---- App-only rollback (keep data, older binary) -------------------------------------------------------
-# rc_check_app_only <data-dir> <target-data-build>: refuses (non-zero, reason on stderr) when the
-# data minimum is unknown or above the target.
+# rc_check_app_only <data-dir> <target-data-build> [<target-state-schema>]: refuses (non-zero,
+# reason on stderr) when the data minimum is unknown or above the target, or (given the target's
+# state schema) when the data's state database is newer than the target reads.
 rc_check_app_only() {
   local min
   min=$(rc_data_minimum "$1")
@@ -229,11 +268,13 @@ rc_check_app_only() {
     echo "refused: this data requires build $min or later; the target is build $2 (an app-only rollback below minimum_build)" >&2
     return 1
   fi
+  if [ $# -ge 3 ]; then rc_check_state_schema "$1" "$3" data || return 1; fi
   echo "  App-only compatibility: data minimum $min, target build $2: ok"
 }
 
 # ---- Data-restoring rollback ------------------------------------------------------------------------
-# rc_backup_pairing <backup-data-dir> <target-data-build>: check 1 (the backup matches the target).
+# rc_backup_pairing <backup-data-dir> <target-data-build> [<target-state-schema>]: check 1 (the
+# backup matches the target, its state schema included when given).
 # The caller verifies checksums and integrity_check first.
 rc_backup_pairing() {
   local min
@@ -243,6 +284,7 @@ rc_backup_pairing() {
   if [ "$2" -lt "$min" ]; then
     echo "refused: the backup requires build $min or later; the target is build $2" >&2; return 1
   fi
+  if [ $# -ge 3 ]; then rc_check_state_schema "$1" "$3" backup || return 1; fi
   echo "  Backup matches the target: backup minimum $min, target build $2"
 }
 

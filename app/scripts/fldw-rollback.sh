@@ -134,7 +134,7 @@ echo "  Launcher currently -> $(readlink "$LAUNCHER" 2>/dev/null || echo '(none)
 if [ -z "$RESTORE" ]; then
   # ---- App-only rollback ---------------------------------------------------------------------------------
   echo "== 1. App-only compatibility"
-  rc_check_app_only "$DATA" "$RC_DATA_BUILD" || die "app-only rollback refused (above). Nothing was changed."
+  rc_check_app_only "$DATA" "$RC_DATA_BUILD" "$RC_STATE_SCHEMA" || die "app-only rollback refused (above). Nothing was changed."
   echo "== 2. Timer and worklog state"
   live=$(rc_timer_files "$DATA")
   [ -z "$live" ] || die "the current data holds timer or worklog recovery state:
@@ -147,7 +147,7 @@ else
   [ -d "$DATA" ] || die "missing current data directory $DATA"
   echo "== 1. The backup verifies and matches the target"
   verify_copy "$RESTORE/MANIFEST" "$RESTORE/data" || die "the backup no longer matches its manifest. Nothing was changed."
-  rc_backup_pairing "$RESTORE/data" "$RC_DATA_BUILD" || die "data-restoring rollback refused (above). Nothing was changed."
+  rc_backup_pairing "$RESTORE/data" "$RC_DATA_BUILD" "$RC_STATE_SCHEMA" || die "data-restoring rollback refused (above). Nothing was changed."
   echo "== 2. Current timer and worklog state"
   live=$(rc_timer_files "$DATA")
   [ -z "$live" ] || die "the current data holds timer or worklog recovery state:
