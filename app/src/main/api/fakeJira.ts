@@ -332,7 +332,7 @@ export async function getIssue(
   logCall('getIssue', { key });
   if (getIssueDelayMs > 0) await new Promise((r) => setTimeout(r, getIssueDelayMs));
   if (getIssueHold) await getIssueHold;
-  checkSyntheticToken('jira', key, token, [FAKE_JIRA_BAD_TOKEN]);
+  checkSyntheticToken('jira', key, token, [FAKE_JIRA_BAD_TOKEN], _base);
   injectTicketFault(key);
   await delayTicketRead(key);
   if (!isValidLocalId('jira', key)) throw { message: `Invalid Jira issue key: ${JSON.stringify(key)}` };

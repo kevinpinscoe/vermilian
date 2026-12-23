@@ -21,6 +21,8 @@
 // replaces it while the app runs (setTicketFaultsForTests, VERM-204: Retry
 // after the tracker recovers).
 
+import { refFromE2eFakeYouTrackToken } from '../../shared/e2eFakeCredentials';
+
 export type TicketFault = number | 'network' | 'timeout' | 'unknown-key' | 'slow' | 'hold' | 'hold-fail' | 'empty';
 const DELAYS = new Set<unknown>(['slow', 'hold', 'hold-fail']);
 /** Faults that answer successfully: a delay, or an empty answer. */
@@ -104,9 +106,23 @@ export type E2eTokenLabel = 'limited' | 'revoked' | 'replacement' | 'other';
 
 // Which kind of synthetic token each ticket read used — a label only, never
 // the token or a fingerprint of it — so a spec can tell whether a replaced
-// credential is in use.
-const ticketReads: Array<{ tracker: 'youtrack' | 'jira'; key: string; token: E2eTokenLabel }> = [];
+// credential is in use. Each read also keeps, for attribution, the server it
+// was sent to and the credential reference its fictional e2e stand-in token
+// names (e2eFakeCredentials.ts): a reference name, never a value. A token that
+// is not a stand-in (Settings, replacement, limited, revoked) names none.
+export interface AttributedTicketRead {
+  tracker: 'youtrack' | 'jira';
+  key: string;
+  token: E2eTokenLabel;
+  credentialRef: string | null;
+  serverUrl: string | null;
+}
+const ticketReads: AttributedTicketRead[] = [];
 export function ticketReadsForTests(): Array<{ tracker: 'youtrack' | 'jira'; key: string; token: E2eTokenLabel }> {
+  return ticketReads.map(({ tracker, key, token }) => ({ tracker, key, token }));
+}
+/** e2e (VERM-146): every ticket read with the reference and server it was made with. */
+export function attributedTicketReadsForTests(): AttributedTicketRead[] {
   return ticketReads.map((r) => ({ ...r }));
 }
 
@@ -116,15 +132,20 @@ function labelOf(token: string, revoked: readonly string[]): E2eTokenLabel {
   return token === E2E_REPLACEMENT_TOKEN ? 'replacement' : 'other';
 }
 
+function record(tracker: 'youtrack' | 'jira', key: string, token: string, label: E2eTokenLabel, serverUrl: string | null): void {
+  const credentialRef = tracker === 'youtrack' ? refFromE2eFakeYouTrackToken(token) : null;
+  ticketReads.push({ tracker, key, token: label, credentialRef, serverUrl });
+}
+
 /** Records which kind of synthetic token a read used, and refuses nothing (VERM-233: the project list). */
-export function recordSyntheticTokenRead(tracker: 'youtrack' | 'jira', key: string, token: string): void {
-  ticketReads.push({ tracker, key, token: labelOf(token, []) });
+export function recordSyntheticTokenRead(tracker: 'youtrack' | 'jira', key: string, token: string, serverUrl: string | null = null): void {
+  record(tracker, key, token, labelOf(token, []), serverUrl);
 }
 
 /** Records the read and refuses it as its synthetic token requires. */
-export function checkSyntheticToken(tracker: 'youtrack' | 'jira', key: string, token: string, revoked: readonly string[] = []): void {
+export function checkSyntheticToken(tracker: 'youtrack' | 'jira', key: string, token: string, revoked: readonly string[] = [], serverUrl: string | null = null): void {
   const label = labelOf(token, revoked);
-  ticketReads.push({ tracker, key, token: label });
+  record(tracker, key, token, label, serverUrl);
   if (label === 'revoked') throw { status: 401, message: 'Unauthorized: the credential was revoked.' };
   if (label === 'limited') throw { status: 403, message: 'You do not have permission to view this issue.' };
 }

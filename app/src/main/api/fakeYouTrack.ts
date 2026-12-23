@@ -258,7 +258,7 @@ export async function getProjects(_url: string, _token: string): Promise<YouTrac
   // VERM-233: which kind of synthetic token listed the projects (a label, never
   // the token), and the fault map's "projects:list" entry — an HTTP status, no
   // answer, or "empty" for a YouTrack that genuinely has no projects.
-  recordSyntheticTokenRead('youtrack', 'projects:list', _token);
+  recordSyntheticTokenRead('youtrack', 'projects:list', _token, _url);
   await delayTicketRead('projects:list');
   injectTicketFault('projects:list');
   if (answersEmpty('projects:list')) return [];
@@ -370,7 +370,7 @@ export async function getIssues(
 ): Promise<BoardIssue[]> {
   const proj = projectByShortName(projectShortName);
   if (!proj) return [];
-  checkSyntheticToken('youtrack', `project:${projectShortName}`, _token);
+  checkSyntheticToken('youtrack', `project:${projectShortName}`, _token, [], _url);
   injectTicketFault(`project:${projectShortName}`);
   await delayTicketRead(`project:${projectShortName}`);
   return issues
@@ -428,7 +428,7 @@ function checkToken(token: string): void {
 
 export async function getIssuesByIds(_url: string, _token: string, issueIds: readonly string[]): Promise<BoardIssue[]> {
   checkToken(_token);
-  checkSyntheticToken('youtrack', `batch:${issueIds.join(',')}`, _token);
+  checkSyntheticToken('youtrack', `batch:${issueIds.join(',')}`, _token, [], _url);
   // An old or unreadable key fails the batch, as an unknown one does; single reads follow.
   if (issueIds.some((id) => unreadable.has(id) || id in MOVED_KEYS || hasTicketFault(id))) throw { status: 400, message: "Can't parse search query, please check and update query syntax" };
   const found = issueIds.map((id) => issues.find((x) => x.idReadable === id || x.id === id));
@@ -438,7 +438,7 @@ export async function getIssuesByIds(_url: string, _token: string, issueIds: rea
 
 export async function getBoardIssue(_url: string, _token: string, issueId: string): Promise<BoardIssue> {
   checkToken(_token);
-  checkSyntheticToken('youtrack', issueId, _token);
+  checkSyntheticToken('youtrack', issueId, _token, [], _url);
   if (unreadable.has(issueId)) throw { status: 404, message: `Entity with id ${issueId} not found` };
   const key = MOVED_KEYS[issueId] ?? issueId;
   const i = issues.find((x) => x.id === key || x.idReadable === key);
@@ -448,7 +448,7 @@ export async function getBoardIssue(_url: string, _token: string, issueId: strin
 }
 
 export async function getIssueDetail(_url: string, _token: string, issueId: string): Promise<IssueDetail> {
-  checkSyntheticToken('youtrack', issueId, _token);
+  checkSyntheticToken('youtrack', issueId, _token, [], _url);
   const i = issues.find((x) => x.id === issueId || x.idReadable === issueId);
   if (!i) throw { status: 404, message: 'Issue not found' };
   injectTicketFault(i.idReadable);
