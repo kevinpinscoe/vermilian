@@ -94,6 +94,7 @@ const api: VermilianAPI = {
   timerCheckpoint: (data: TimerCheckpointData) => ipcRenderer.invoke(IPC.timerCheckpoint, data),
   timerClearCheckpoint: () => ipcRenderer.invoke(IPC.timerClearCheckpoint),
   timerStopAndLog: (data: TimerCheckpointData, minutes: number) => ipcRenderer.invoke(IPC.timerStopAndLog, data, minutes),
+  timerStopWithoutLogging: (data: TimerCheckpointData, confirmed: true) => ipcRenderer.invoke(IPC.timerStopWithoutLogging, data, confirmed),
   timerRecover: () => ipcRenderer.invoke(IPC.timerRecover),
   timerResolveUncertain: (id: string, action: UncertainWorklogAction) =>
     ipcRenderer.invoke(IPC.timerResolveUncertain, id, action),

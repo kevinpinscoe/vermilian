@@ -3,6 +3,7 @@ import { AttentionBox, Button, Modal, ModalBasicLayout, ModalContent, ModalHeade
 import type { HeldWorklog, HeldWorklogAction, UncertainWorklog } from '../../../shared/ipc';
 import modalLayout from '../../components/ModalLayout.module.css';
 import styles from './UncertainWorklogDialog.module.css';
+import { worklogRefusalText } from '../../../shared/worklogRefusal';
 
 // VERM-207: time YouTrack definitively refused, so nothing was logged. It is
 // held until the user decides, and never sent again on its own. Discarding it
@@ -35,7 +36,9 @@ export function HeldWorklogDialog({
   const started = new Date(entry.startedAt).toLocaleString();
 
   const why =
-    entry.cause === 'unauthorized'
+    entry.reason === 'time-tracking-off'
+      ? worklogRefusalText(entry)
+      : entry.cause === 'unauthorized'
       ? `YouTrack did not accept Vermilian's credential or its permission to log this time (${entry.error}), so nothing was logged. Fix the credential in Settings: Vermilian checks it before sending this time again.`
       : `YouTrack refused this time (${entry.error}), so nothing was logged. The ticket may have been deleted or be hidden from you, or time tracking may be off for its project.`;
 

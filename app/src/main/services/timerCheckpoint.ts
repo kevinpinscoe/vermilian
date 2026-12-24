@@ -44,12 +44,14 @@ import type {
   TimerCheckpointData,
   TimerRecoveryReport as RecoveryReport,
   TimerStopResult as StopResult,
+  TimerStopWithoutLoggingResult as StopWithoutLoggingResult,
   UncertainWorklog,
+  WorklogRefusalReason,
   UncertainWorklogAction as UncertainAction,
   UncertainWorklogResult as ResolveResult,
 } from '../../shared/ipc';
 
-export type { TimerCheckpointData, RecoveryReport, StopResult, UncertainWorklog, UncertainAction, ResolveResult, HeldWorklog, HeldAction, HeldResult };
+export type { TimerCheckpointData, RecoveryReport, StopResult, StopWithoutLoggingResult, UncertainWorklog, UncertainAction, ResolveResult, HeldWorklog, HeldAction, HeldResult };
 
 type Phase = 'running' | 'posting' | 'posted' | 'held';
 
@@ -63,7 +65,7 @@ interface StoredCheckpoint extends TimerCheckpointData {
   /** The post was sent and its answer lost (as opposed to Vermilian stopping mid-post). */
   lost?: boolean;
   /** Phase `held` (VERM-207): why the tracker refused it, its message, and when. */
-  held?: { cause: HeldCause; error: string; at: number };
+  held?: { cause: HeldCause; error: string; at: number; reason?: WorklogRefusalReason };
 }
 
 type HeldCause = HeldWorklog['cause'];
@@ -80,7 +82,7 @@ export type RefusalCause = 'not-sent' | 'rejected' | 'unauthorized';
 
 export type PostOutcome =
   | { kind: 'ok' }
-  | { kind: 'refused'; cause: RefusalCause; error: string }
+  | { kind: 'refused'; cause: RefusalCause; error: string; reason?: WorklogRefusalReason }
   | { kind: 'unknown'; error: string };
 
 export type WorklogPoster = (issueId: string, minutes: number, worklogType: string) => Promise<PostOutcome>;
@@ -108,6 +110,32 @@ export function classifyWorklogError(e: unknown): PostOutcome {
     if (UNAUTHORIZED.has(err.status)) return { kind: 'refused', cause: 'unauthorized', error };
   }
   return { kind: 'unknown', error };
+}
+
+/**
+ * Why a refusal happened, where the project's own setting can tell (VERM-290).
+ * Not every 403 means time tracking is off: only a setting read as off says
+ * so. Any other 403 (or one whose setting cannot be read) is `forbidden`, a
+ * likely permission problem. A 400 is explained only when the setting is off.
+ * The classification itself (refused, its cause) is never changed.
+ */
+export async function explainWorklogRefusal(
+  e: unknown,
+  outcome: PostOutcome,
+  timeTrackingEnabled: () => Promise<boolean>,
+): Promise<PostOutcome> {
+  if (outcome.kind !== 'refused' || outcome.cause === 'not-sent') return outcome;
+  const status = (e as { status?: unknown } | null | undefined)?.status;
+  if (status !== 403 && status !== 400) return outcome;
+  let enabled: boolean | null;
+  try {
+    enabled = await timeTrackingEnabled();
+  } catch {
+    enabled = null;
+  }
+  if (enabled === false) return { ...outcome, reason: 'time-tracking-off' };
+  if (status === 403) return { ...outcome, reason: 'forbidden' };
+  return outcome;
 }
 
 export const MIN_RECOVER_MS = 60_000;
@@ -169,6 +197,8 @@ export class TimerCheckpointStore {
   private queue: Promise<unknown> = Promise.resolve();
   private tmpCount = 0;
   private finished = new Set<string>();
+  /** Timers whose Stop & log was refused but whose checkpoint stayed marked `posting` (VERM-290). */
+  private refusedPosting = new Set<string>();
   private recovered = false;
   private pending = new Map<string, Pending>();
   private holds = new Map<string, Held>();
@@ -319,8 +349,16 @@ export class TimerCheckpointStore {
       }
       if (outcome.kind === 'refused') {
         // Nothing was logged: keep the timer and its checkpoint for a crash.
-        await this.atomicWrite(live, this.stamp(data)).catch(() => undefined);
-        return { status: 'refused', error: outcome.error };
+        try {
+          await this.atomicWrite(live, this.stamp(data));
+          this.refusedPosting.delete(identity(data));
+        } catch {
+          // Still marked `posting`, though known not logged (VERM-290 may clear it).
+          this.refusedPosting.add(identity(data));
+        }
+        return outcome.reason
+          ? { status: 'refused', error: outcome.error, reason: outcome.reason }
+          : { status: 'refused', error: outcome.error };
       }
       // Unknown answer: the timer ends; its time is put to the user.
       this.finished.add(identity(data));
@@ -335,6 +373,43 @@ export class TimerCheckpointStore {
       }
       const entry = this.track(id, file, lost, 'no-answer');
       return { status: 'uncertain', error: outcome.error, entry };
+    });
+  }
+
+  /**
+   * Stop without logging (VERM-290), after the user's explicit confirmation.
+   * Sends nothing. Removes only the running timer's own checkpoint, so a crash
+   * cannot log it later; held and uncertain time in recovery files is never
+   * touched. A checkpoint marked `posting` or `posted` is removed only when its
+   * post is known to have been refused, so time that may have been logged is
+   * never discarded. A timer that has already ended is not stopped again.
+   */
+  stopWithoutLogging(data: TimerCheckpointData, confirmed: true): Promise<StopWithoutLoggingResult> {
+    return this.run(async (): Promise<StopWithoutLoggingResult> => {
+      if (confirmed !== true) {
+        return { status: 'error', error: 'Stopping without logging needs an explicit confirmation; the timer keeps running.' };
+      }
+      const id = identity(data);
+      if (this.finished.has(id)) {
+        return { status: 'error', error: 'This timer has already ended; nothing was discarded.' };
+      }
+      const live = this.file(LIVE);
+      let current: StoredCheckpoint | null | 'invalid';
+      try {
+        current = await this.readJson(live);
+      } catch (e) {
+        return { status: 'error', error: `Could not read the timer state, so the timer keeps running: ${message(e)}` };
+      }
+      const own = current && current !== 'invalid' && identity(current) === id ? current : null;
+      if (own && own.phase && own.phase !== 'running' && !(own.phase === 'posting' && this.refusedPosting.has(id))) {
+        return { status: 'error', error: 'Vermilian cannot tell whether this time was already sent, so nothing was discarded. It will ask about it at the next start.' };
+      }
+      if (own && !(await this.remove(live))) {
+        return { status: 'error', error: 'Could not clear the saved timer state, so the timer keeps running. Nothing was logged.' };
+      }
+      this.finished.add(id);
+      this.refusedPosting.delete(id);
+      return { status: 'stopped', minutes: Math.max(1, Math.round(data.checkpointWorkMs / 60_000)) };
     });
   }
 
@@ -365,6 +440,7 @@ export class TimerCheckpointStore {
       minutes: record.minutes ?? Math.max(1, Math.round(record.checkpointWorkMs / 60_000)),
       cause: held.cause,
       error: held.error,
+      ...(held.reason ? { reason: held.reason } : {}),
       startedAt: record.startedAt,
       heldAt: held.at,
     };
@@ -377,9 +453,9 @@ export class TimerCheckpointStore {
   }
 
   /** Mark a file held: the tracker refused it, so nothing was logged. */
-  private holdRecord(record: StoredCheckpoint, minutes: number, cause: HeldCause, error: string): StoredCheckpoint {
+  private holdRecord(record: StoredCheckpoint, minutes: number, cause: HeldCause, error: string, reason?: WorklogRefusalReason): StoredCheckpoint {
     const { postId: _postId, lost: _lost, ...rest } = record;
-    return { ...rest, v: 2, phase: 'held', minutes, held: { cause, error, at: Date.now() } };
+    return { ...rest, v: 2, phase: 'held', minutes, held: { cause, error, at: Date.now(), ...(reason ? { reason } : {}) } };
   }
 
   // ─── Recovery ───────────────────────────────────────────────────────────────
@@ -475,7 +551,7 @@ export class TimerCheckpointStore {
     } else if (outcome.kind === 'refused' && outcome.cause !== 'not-sent') {
       // YouTrack refused it: nothing was logged, and sending it again would be
       // refused again. Held for the user, never re-posted at the next start.
-      const held = this.holdRecord(record, minutes, outcome.cause, outcome.error);
+      const held = this.holdRecord(record, minutes, outcome.cause, outcome.error, outcome.reason);
       try {
         await this.atomicWrite(file, held);
       } catch {
@@ -526,7 +602,7 @@ export class TimerCheckpointStore {
       }
       if (outcome.kind === 'refused' && outcome.cause !== 'not-sent') {
         // YouTrack refused the new submission: nothing was logged by it. Held (VERM-207).
-        const held = this.holdRecord(record, p.entry.minutes, outcome.cause, outcome.error);
+        const held = this.holdRecord(record, p.entry.minutes, outcome.cause, outcome.error, outcome.reason);
         try {
           await this.atomicWrite(p.file, held);
         } catch {
@@ -613,7 +689,7 @@ export class TimerCheckpointStore {
       // another ticket, keeps the earlier one.
       const own = outcome.cause !== 'not-sent' && !otherTicket;
       const cause = outcome.cause !== 'not-sent' && !otherTicket ? outcome.cause : h.entry.cause;
-      const held = this.holdRecord(h.record, minutes, cause, own ? outcome.error : h.entry.error);
+      const held = this.holdRecord(h.record, minutes, cause, own ? outcome.error : h.entry.error, own ? outcome.reason : h.entry.reason);
       await this.atomicWrite(h.file, held).catch(() => undefined); // if that fails the file stays `posting`: asked, never re-posted
       this.holds.delete(id);
       const entry = this.trackHeld(id, h.file, held);

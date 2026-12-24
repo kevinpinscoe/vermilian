@@ -2248,6 +2248,14 @@ process owns it, and logs each timer's time at most once.
   *Keep holding* asks again at the next start. *Discard…* asks for a second confirmation, then
   removes the time without logging it. If a new submission's answer is lost, the time moves to
   **Was this time logged?**; if YouTrack refuses it again, it stays held with the new reason.
+- **Stop without logging** (VERM-290). The focus overlay and break banner offer it beside
+  *Stop & log*, and a refused *Stop & log* offers it in its **Time not logged** dialog, which says
+  why: "time tracking is turned off for this ticket's YouTrack project" only when the project's
+  time-tracking setting reads as off; any other 403 is reported as a likely permission problem.
+  Confirming sends nothing and removes `timer-state.json`, so the time is not recovered later.
+  It never touches `timer-recovery-*` files (held or "Was this time logged?" time), and it refuses
+  to discard a `posting` or `posted` checkpoint unless that post is known to have been refused.
+  This is the way to clear the timer files before a data restore when time tracking is off.
 - **Never recovered:** this run's own timer (closing Settings, or any view, logs nothing), and a
   checkpoint or recovery file whose owning Vermilian process is still running.
 - **Was this time logged?** Open the issue in YouTrack and check its time log. *It is not there:

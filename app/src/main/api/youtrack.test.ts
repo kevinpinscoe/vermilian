@@ -16,6 +16,7 @@ import {
   getProjectFieldMetadata,
   getPriorityOrder,
   postWorklog,
+  getIssueTimeTrackingEnabled,
 } from './youtrack';
 import { rejectInvalidStandupQuery } from './fakeYouTrack';
 import { buildStandupPlan, buildStandupQuery } from '../../shared/youtrackStandup';
@@ -1096,5 +1097,37 @@ describe('postWorklog', () => {
     const err = await postWorklog(URL, TOKEN, '0-1', 5, 'Development').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TypeError);
     expect((err as { notSent?: boolean }).notSent).toBeUndefined();
+  });
+});
+
+// ─── getIssueTimeTrackingEnabled (VERM-290) ──────────────────────────────────
+
+describe('getIssueTimeTrackingEnabled', () => {
+  it("reads the issue's project, then that project's time-tracking setting", async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ project: { id: '0-7' } }));
+    fetchMock.mockResolvedValueOnce(jsonRes({ enabled: false }));
+    expect(await getIssueTimeTrackingEnabled(URL, TOKEN, '2-15')).toBe(false);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://yt.example.com/api/issues/2-15?fields=project(id)');
+    expect(fetchMock.mock.calls[1][0]).toBe('https://yt.example.com/api/admin/projects/0-7/timeTrackingSettings?fields=enabled');
+  });
+
+  it('returns true when time tracking is on', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ project: { id: '0-7' } }));
+    fetchMock.mockResolvedValueOnce(jsonRes({ enabled: true }));
+    expect(await getIssueTimeTrackingEnabled(URL, TOKEN, '2-15')).toBe(true);
+  });
+
+  it('an answer without the setting is an error, never a guess', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ project: { id: '0-7' } }));
+    fetchMock.mockResolvedValueOnce(jsonRes({}));
+    await expect(getIssueTimeTrackingEnabled(URL, TOKEN, '2-15')).rejects.toThrow();
+    fetchMock.mockResolvedValueOnce(jsonRes({}));
+    await expect(getIssueTimeTrackingEnabled(URL, TOKEN, '2-15')).rejects.toThrow();
+  });
+
+  it('a refused read is an error', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ project: { id: '0-7' } }));
+    fetchMock.mockResolvedValueOnce(jsonRes({ error: 'Forbidden' }, { ok: false, status: 403, statusText: 'Forbidden' }));
+    await expect(getIssueTimeTrackingEnabled(URL, TOKEN, '2-15')).rejects.toMatchObject({ status: 403 });
   });
 });

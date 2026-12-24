@@ -91,6 +91,7 @@ import {
   type TimerCheckpointData,
   type TimerRecoveryReport,
   type TimerStopResult,
+  type TimerStopWithoutLoggingResult,
   type UncertainWorklogAction,
   type UncertainWorklogResult,
   type HeldWorklogAction,
@@ -413,11 +414,13 @@ async function postWorklogClassified(issueId: string, minutes: number, worklogTy
     return { kind: 'refused', cause: 'not-sent', error: (e as { message?: string })?.message ?? 'No YouTrack connection.' };
   }
   if (!yt.ok) return { kind: 'refused', cause: 'not-sent', error: yt.error };
+  const tracker = youtrackTracker(yt.url, yt.token);
   try {
-    await youtrackTracker(yt.url, yt.token).postWorklog(issueId, minutes, worklogType);
+    await tracker.postWorklog(issueId, minutes, worklogType);
     return { kind: 'ok' };
   } catch (e) {
-    return checkpoint.classifyWorklogError(e);
+    // VERM-290: a refusal says why when the project's setting can tell.
+    return checkpoint.explainWorklogRefusal(e, checkpoint.classifyWorklogError(e), () => tracker.getIssueTimeTrackingEnabled(issueId));
   }
 }
 
@@ -3410,6 +3413,13 @@ export function registerIpc(): void {
     IPC.timerStopAndLog,
     (_e, data: TimerCheckpointData, minutes: number): Promise<TimerStopResult> =>
       checkpoint.timerStore().stopAndLog(data, minutes),
+  );
+
+  // VERM-290: stop without logging; the store refuses it without `confirmed: true`.
+  ipcMain.handle(
+    IPC.timerStopWithoutLogging,
+    (_e, data: TimerCheckpointData, confirmed: unknown): Promise<TimerStopWithoutLoggingResult> =>
+      checkpoint.timerStore().stopWithoutLogging(data, confirmed as true),
   );
 
   ipcMain.handle(IPC.timerRecover, (): Promise<TimerRecoveryReport> => checkpoint.timerStore().recover());

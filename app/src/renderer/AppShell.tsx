@@ -16,7 +16,8 @@ import { StandupModal } from './features/standup/StandupModal';
 import { DailyReviewModal } from './features/daily-review/DailyReviewModal';
 import { UncertainWorklogDialog } from './features/timer/UncertainWorklogDialog';
 import { HeldWorklogDialog } from './features/timer/HeldWorklogDialog';
-import type { HeldWorklog, UncertainWorklog } from '../shared/ipc';
+import { StopWithoutLoggingDialog } from './features/timer/StopWithoutLoggingDialog';
+import type { HeldWorklog, UncertainWorklog, WorklogRefusalReason } from '../shared/ipc';
 import { AboutDialog } from './features/about/AboutDialog';
 import { JiraListModal } from './features/jira-list/JiraListModal';
 import { FocusOverlay } from './features/timer/FocusOverlay';
@@ -24,7 +25,7 @@ import { BreakBanner } from './features/timer/BreakBanner';
 import { SearchBar } from './features/search/SearchBar';
 import { workspaceSwitchQueue } from './workspaceSwitchQueue';
 import { useWorkspaceStore } from './stores/workspace';
-import { useTimerStore, getTotalWorkMs } from './stores/timer';
+import { useTimerStore, getTotalWorkMs, fmtMs } from './stores/timer';
 import { useToastStore } from './stores/toast';
 import {
   useProjects,
@@ -267,6 +268,13 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
   const [uncertain, setUncertain] = useState<UncertainWorklog[]>([]);
   // Time YouTrack refused, held until the user decides (VERM-207).
   const [held, setHeld] = useState<HeldWorklog[]>([]);
+  // Stop without logging (VERM-290): asked for, or offered after a refused Stop & log.
+  const [stopNoLog, setStopNoLog] = useState<{
+    elapsedMs: number;
+    refusal: { reason?: WorklogRefusalReason; error: string } | null;
+  } | null>(null);
+  const [stopNoLogBusy, setStopNoLogBusy] = useState(false);
+  const [stopNoLogError, setStopNoLogError] = useState<string | null>(null);
 
   // Queries
   const config = useQuery({
@@ -420,12 +428,56 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
       setUncertain((u) => [...u.filter((x) => x.id !== result.entry.id), result.entry]);
       return true;
     }
-    showToast('negative', `Failed to log worklog: ${result.error}`, 5000);
+    // Nothing was logged and the timer keeps running. Say why, and offer to
+    // stop it without logging (VERM-290), so a project with time tracking off
+    // never leaves a timer that cannot be ended.
+    openStopWithoutLogging({ reason: result.reason, error: result.error });
     return false;
   }
 
   async function stopAndLog(): Promise<void> {
     await stopAndLogResult();
+  }
+
+  // ─── Stop without logging (VERM-290) ───────────────────────────────────────
+  function openStopWithoutLogging(refusal: { reason?: WorklogRefusalReason; error: string } | null = null) {
+    const current = useTimerStore.getState().timer;
+    if (!current) return;
+    setStopNoLogError(null);
+    setStopNoLog({ elapsedMs: getTotalWorkMs(current), refusal });
+  }
+
+  async function confirmStopWithoutLogging() {
+    const current = useTimerStore.getState().timer;
+    if (!current) {
+      setStopNoLog(null);
+      return;
+    }
+    const workMs = getTotalWorkMs(current);
+    setStopNoLogBusy(true);
+    const result = await window.vermilian.timerStopWithoutLogging(
+      {
+        issueId: current.issueId,
+        issueReadableId: current.issueReadableId,
+        summary: current.summary,
+        worklogType: current.worklogType,
+        checkpointWorkMs: workMs,
+        startedAt: current.startedAt,
+      },
+      true,
+    );
+    setStopNoLogBusy(false);
+    if (result.status === 'error') {
+      setStopNoLogError(result.error);
+      return;
+    }
+    clearTimer();
+    setStopNoLog(null);
+    showToast(
+      'warning',
+      `Timer stopped without logging. ${fmtMs(workMs)} (about ${result.minutes} min) on '${current.issueReadableId}' was not sent to YouTrack.`,
+      10000,
+    );
   }
 
   // ─── Workspace switching (VERM-46) ─────────────────────────────────────────
@@ -651,7 +703,12 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
 
       {/* Break banner — shown when break phase is active */}
       {isBreak && (
-        <BreakBanner pomodoro={pomodoro} osNotifications={osNotifications} onStopAndLog={stopAndLog} />
+        <BreakBanner
+          pomodoro={pomodoro}
+          osNotifications={osNotifications}
+          onStopAndLog={stopAndLog}
+          onStopWithoutLogging={() => openStopWithoutLogging()}
+        />
       )}
 
       <div className={styles.body}>
@@ -798,7 +855,22 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
           soundEnabled={soundEnabled}
           osNotifications={osNotifications}
           onStopAndLog={stopAndLog}
+          onStopWithoutLogging={() => openStopWithoutLogging()}
           onCheckpoint={handleCheckpoint}
+        />
+      )}
+
+      {/* Stop without logging (VERM-290) */}
+      {stopNoLog && timer && (
+        <StopWithoutLoggingDialog
+          issueReadableId={timer.issueReadableId}
+          summary={timer.summary}
+          elapsedMs={stopNoLog.elapsedMs}
+          refusal={stopNoLog.refusal}
+          busy={stopNoLogBusy}
+          error={stopNoLogError}
+          onConfirm={() => void confirmStopWithoutLogging()}
+          onKeep={() => setStopNoLog(null)}
         />
       )}
 

@@ -9,9 +9,11 @@ interface BreakBannerProps {
   pomodoro: PomodoroConfig;
   osNotifications: boolean;
   onStopAndLog: () => Promise<void>;
+  /** Asks to stop without logging (VERM-290); the caller confirms first. */
+  onStopWithoutLogging: () => void;
 }
 
-export function BreakBanner({ pomodoro, osNotifications, onStopAndLog }: BreakBannerProps) {
+export function BreakBanner({ pomodoro, osNotifications, onStopAndLog, onStopWithoutLogging }: BreakBannerProps) {
   const timer = useTimerStore((s) => s.timer);
   const advanceToWork = useTimerStore((s) => s.advanceToWork);
 
@@ -82,6 +84,9 @@ export function BreakBanner({ pomodoro, osNotifications, onStopAndLog }: BreakBa
         </Button>
         <Button data-testid="break-stop-btn" size="small" color="negative" onClick={handleStop} loading={stopping}>
           Stop &amp; log
+        </Button>
+        <Button data-testid="break-stop-no-log-btn" size="small" kind="tertiary" onClick={onStopWithoutLogging} disabled={stopping}>
+          Stop without logging
         </Button>
       </div>
     </div>
