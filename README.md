@@ -213,6 +213,10 @@ the workspace.
   nothing to Vermilian or the tracker, and suggests `<workspace>-runway-YYYYMMDD-HHMMSS.md`.
   Tracker priority, dependencies and project associations are not Runway data and are not in the
   file; the result says so.
+- **Find on Runways** (top bar, Ctrl+Shift+F / Cmd+Shift+F) answers "which Runways is this ticket
+  on?": type a key or paste a ticket link, and every workspace's Runway holding it is listed with
+  its Runway # and section. Choosing one opens that Runway at the row. Task detail shows the same
+  list as **On Runways**. It reads only this computer's data and changes nothing.
 
 A synthetic schedule:
 

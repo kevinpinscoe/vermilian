@@ -47,6 +47,8 @@ import type { ActiveBackendContext } from '../shared/activeWorkspace';
 import { ProjectsFailureNotice } from './features/tracker-credential/ProjectsFailureNotice';
 import type { StandupWindow } from '../shared/config';
 import type { BoardIssue } from '../shared/workspace';
+import { FindOnRunways } from './features/runway-locate/FindOnRunways';
+import { useRunwayJump } from './features/runway-locate/jump';
 import styles from './AppShell.module.css';
 
 interface AppShellProps {
@@ -471,7 +473,8 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
     const target = pendingSwitch;
     setPendingSwitch(null);
     // A refused worklog keeps the timer, so the switch does not happen.
-    if (stopped) await performWorkspaceSwitch(target.id);
+    if (stopped) openJumpRunway(target.id, await performWorkspaceSwitch(target.id));
+    else openJumpRunway(target.id, false);
   }
 
   // ─── Start timer ───────────────────────────────────────────────────────────
@@ -503,6 +506,28 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
     setStandupWindow(win);
     await window.vermilian.saveConfig({ standupWindow: win });
   }
+
+  // ─── Find on Runways: jump to a row (VERM-281) ──────────────────────────────
+  // Through the usual switch, so a running timer still asks first; then the
+  // Runway opens and the view scrolls to the row. Nothing else changes.
+  const pendingJump = useRunwayJump((s) => s.pending);
+  function openJumpRunway(workspaceId: string, switched: boolean) {
+    const jump = useRunwayJump.getState();
+    if (jump.pending?.workspaceId !== workspaceId) return;
+    if (!switched) return jump.cancel();
+    setSelectedJiraIssue(null);
+    useWorkspaceStore.getState().openRunway();
+    jump.opened();
+  }
+  useEffect(() => {
+    if (!pendingJump) return;
+    void requestWorkspaceSwitch(pendingJump.workspaceId).then((switched) => {
+      // False with a timer running: the switch dialog decides (handleSwitchStopTimer, or Cancel).
+      if (switched) openJumpRunway(pendingJump.workspaceId, true);
+    });
+    // Each jump request once, by its nonce.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingJump?.nonce]);
 
   async function handleCrossBoardConfirm() {
     if (!crossBoardDrop) return;
@@ -543,6 +568,7 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
               ? setSelectedJiraIssue({ workspaceId: activeContext.data.workspaceId, issueKey: issue.idReadable })
               : setSelectedIssue(issue.id)}
         />
+        <FindOnRunways />
         <div className={styles.topBarSpacer} />
         {activeContext.data?.backend && (
           <span
@@ -879,7 +905,10 @@ export function AppShell({ onOpenSettings }: AppShellProps) {
           targetName={pendingSwitch.name}
           stopping={switchStopping}
           onStop={() => void handleSwitchStopTimer()}
-          onCancel={() => setPendingSwitch(null)}
+          onCancel={() => {
+            if (pendingSwitch) openJumpRunway(pendingSwitch.id, false);
+            setPendingSwitch(null);
+          }}
         />
       )}
 

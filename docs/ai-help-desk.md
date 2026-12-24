@@ -55,6 +55,7 @@ relative to `app/src/` unless they start with `app/` or `docs/`, and `tid` means
 | Runway # on a Desk card, Now / Next / Then on a Runway row | Both | [Runway # and Desk slot](#runway--and-desk-slot) |
 | Import a schedule or plan from Markdown | Both | [Import a schedule from Markdown](#import-a-schedule-from-markdown) |
 | Export a Runway as Markdown, share or review it with an AI, move it to another workspace | Both | [Export a Runway as Markdown](#export-a-runway-as-markdown) |
+| Which Runways is a ticket on, find a ticket on the Runways, jump to it | Both | [Find on Runways](#find-on-runways) |
 | Import the same file again, add new tickets to a Runway that has rows | Both | [Import again](#import-again-into-a-runway-that-has-rows) |
 | Not readable, Missing or not readable, on a Runway ticket | Both | [Runway ticket states](#runway-ticket-states) |
 | Back up or restore Runways, Jira ranks, Runway snapshot | Both | [Runway snapshots](#runway-snapshots) |
@@ -685,6 +686,29 @@ names the file and counts its tickets, sections and notes. Cancelling writes not
   again. No credential, credential source, file path or setting is ever written to the file.
 - A write that fails (a read-only folder, a full disk) says why and leaves any file already there
   unchanged.
+
+### Find on Runways
+
+**Find on Runways** in the top bar (Ctrl+Shift+F, or Cmd+Shift+F on macOS) answers "which Runways
+is this ticket on?". Type a key (`READ-12`, either tracker, any case), a YouTrack internal ID
+(`2-45`) or paste a ticket link, then **Find**:
+
+- Each result shows the workspace, the tracker, the **Runway #** and the headings above the row
+  (`Runway #2 · Later › Soon`). The same key on YouTrack and on Jira is two different tickets; a
+  key typed alone finds both, a link only its own tracker's.
+- *Not on any Runway on this computer* is an answer, not an error.
+- Click a workspace name to jump: Vermilian switches to it (with a timer running it asks first,
+  as any switch does), opens its Runway and scrolls to and highlights the row.
+- *Hidden there by the Affected host filter* means the Runway's filter hides that row. Jumping
+  to it says so; the filter is never changed. **Reset filter** in that Runway shows it.
+- *Not every Runway could be checked* names workspaces held by an unfinished operation (such as a
+  move), workspaces that are quarantined, invalid or no longer listed (their Runway rows are still
+  searched, but cannot be opened), and rows stored by YouTrack internal ID, which a key cannot
+  match without asking the tracker; search by the internal ID, or open the ticket and use its
+  **On Runways** list, which knows both.
+
+Task detail, for YouTrack and Jira tickets, shows the same list as **On Runways**. Everything is
+read from this computer; nothing is changed and no tracker is asked.
 
 ### Runway ticket states
 

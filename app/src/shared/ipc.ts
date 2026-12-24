@@ -107,6 +107,8 @@ export const IPC = {
   runwayClearRecovery: 'runway:clear-recovery',
   runwayClearRestore: 'runway:clear-restore',
   runwayClearDismiss: 'runway:clear-dismiss',
+  // Find on Runways (VERM-281): read-only, local data only.
+  runwayLocate: 'runway:locate',
   runwayItemsResolve: 'runway-items:resolve',
   // Each YouTrack project's Priority bundle order (VERM-92), read-only.
   youtrackPriorityOrders: 'youtrack:priorityOrders',
@@ -1167,6 +1169,8 @@ export interface VermilianAPI {
   runwayClearRestore(args: RunwayClearRestoreArgs): Promise<RunwayItemsResult>;
   /** Keeps a replaced Runway: removes the workspace's replace recovery record, so Restore is no longer offered (VERM-225). */
   runwayClearDismiss(args: RunwayItemsListArgs): Promise<RunwayItemsResult>;
+  /** Find on Runways (VERM-281): every Runway on this computer holding a ticket, from local data only. Read-only. */
+  runwayLocate(args: import('./runwayLocate').RunwayLocateArgs): Promise<import('./runwayLocate').RunwayLocateResult>;
   // Each Runway ticket's tracker data, read on the workspace's own connection
   // only (VERM-84). Read-only: any configured workspace. See
   // shared/runwayTicket.ts for the states and errors.

@@ -271,6 +271,12 @@ test.describe('Runway, sort and import start no agent, send nothing to tmux and 
       expect(fs.readFileSync(markdownFile, 'utf8')).toMatch(/^## Workspace A\n/);
     });
 
+    // ── 7. Find on Runways (VERM-281): local data only.
+    await s.step('runwayLocate', async () => {
+      const r = await page.evaluate(() => window.vermilian.runwayLocate({ text: 'READ-14' }));
+      expect(r.ok && r.locations.length).toBeGreaterThan(0);
+    });
+
     // Nothing in the whole run was anything but the credential command.
     const all = await launches(page);
     expect(all.length).toBeGreaterThan(0);

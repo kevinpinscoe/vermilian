@@ -93,6 +93,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credential-source commands; backups are unencrypted; keep backups private and restore only
   archives you trust.
 
+- **Find on Runways** (VERM-281): which workspaces' Runways hold a ticket, and a jump to it. The
+  top bar's *Find on Runways* (Ctrl+Shift+F, Cmd+Shift+F on macOS) takes a YouTrack or Jira key,
+  a YouTrack internal ID or a pasted ticket link, and lists every Runway on this computer holding
+  it with the workspace, tracker, Runway # and the headings above it, or says it is on none.
+  Choosing a result switches workspace (a running timer still asks first), opens the Runway and
+  scrolls to and highlights the row; a row the Affected host filter hides there is reported, and
+  the filter is not changed. Task detail (YouTrack and Jira) shows the same *On Runways* list.
+  Local data only (the workspace list and the Runway database), read-only, no tracker request.
+  Quarantined, invalid, locked and unlisted workspaces and rows that cannot be matched by key are
+  named, never skipped.
 - **Move workspaces to this computer: apply, commit point and crash recovery** (VERM-252,
   ADR-0015 D8 step 5 and D13, I4b). After the preview, *Move selected workspaces…* asks for
   confirmation, then applies the selection from the saved migration source, never from a second

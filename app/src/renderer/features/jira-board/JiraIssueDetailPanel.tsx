@@ -19,6 +19,7 @@ import { useManualRefresh } from '../refresh/useManualRefresh';
 import { RefreshErrors } from '../refresh/RefreshErrors';
 import { JiraRunwaySection } from './JiraRunwaySection';
 import { RunwayNumberControl } from '../runway/RunwayNumberControl';
+import { OnRunways } from '../runway-locate/OnRunways';
 import { useWorkInContower, WorkInContowerButton, WorkInContowerChoice, WorkInContowerResult } from '../work-in-contower/WorkInContower';
 import styles from './JiraIssueDetailPanel.module.css';
 
@@ -250,6 +251,8 @@ export function JiraIssueDetailPanel({ workspaceId, issueKey, onClose, runwayIte
             ticket={{ tracker: 'jira', keys: [loaded.issue.idReadable, issueKey], entityId: null }}
             displayKey={loaded.issue.idReadable}
           />
+          {/* Every Runway on this computer holding this ticket (VERM-281). */}
+          <OnRunways key={loaded.issue.idReadable} ticket={{ tracker: 'jira', keys: [...new Set([loaded.issue.idReadable, issueKey])], entityId: null }} />
 
           <JiraRunwaySection workspaceId={workspaceId} issueKey={loaded.issue.idReadable} />
 
