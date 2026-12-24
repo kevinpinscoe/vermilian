@@ -219,6 +219,7 @@ const api: VermilianAPI = {
         debugImportAssociationAwaiting: () => ipcRenderer.invoke('e2e:importAssociationAwaiting'),
         debugImportAssociationDecide: (operationId: string, action: 'complete' | 'discard' | 'leave') => ipcRenderer.invoke('e2e:importAssociationDecide', operationId, action),
         debugGetTicketReads: () => ipcRenderer.invoke('e2e:getTicketReads'),
+        debugGetAttributedTicketReads: () => ipcRenderer.invoke('e2e:getAttributedTicketReads'),
         debugHeldTicketReads: () => ipcRenderer.invoke('e2e:heldTicketReads'),
         debugReleaseTicketReads: () => ipcRenderer.invoke('e2e:releaseTicketReads'),
         debugSetTicketFaults: (map: Record<string, number | string> | null) => ipcRenderer.invoke('e2e:setTicketFaults', map),

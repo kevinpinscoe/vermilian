@@ -1277,6 +1277,12 @@ export interface VermilianAPI {
   debugImportAssociationDecide?(operationId: string, action: 'complete' | 'discard' | 'leave'): Promise<{ ok: boolean; status?: string; message?: string; reasons?: string[]; conflicts?: { workspaceId: string; key: string; projectId?: string; detail: string }[] }>;
   /** e2e build only (VERM-204): each fake ticket read, with the kind of synthetic token it used (a label, never the token). */
   debugGetTicketReads?(): Promise<Array<{ tracker: 'youtrack' | 'jira'; key: string; token: 'limited' | 'revoked' | 'replacement' | 'other' }>>;
+  /**
+   * e2e build only (VERM-146): the same reads, each with the server it was sent to and the
+   * credential reference its fictional stand-in token names (a name, never a value); null for
+   * a token that is not a stand-in.
+   */
+  debugGetAttributedTicketReads?(): Promise<Array<{ tracker: 'youtrack' | 'jira'; key: string; token: 'limited' | 'revoked' | 'replacement' | 'other'; credentialRef: string | null; serverUrl: string | null }>>;
   /** e2e build only (VERM-204): how many fake ticket reads are waiting on a "hold" fault. */
   debugHeldTicketReads?(): Promise<number>;
   /** e2e build only (VERM-204): lets every held fake ticket read answer. */

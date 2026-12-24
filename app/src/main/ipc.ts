@@ -5,7 +5,7 @@ import { classifyTicketReadError, classifyTrackerListError, trackerIpcError, Tra
 import { createJiraProviderCache } from './services/jiraProviderCache';
 import { IMPORT_ASSOCIATION_KILL_POINTS, ImportAssociation, type ImportAssociationAction, type ImportAssociationKillPoint } from './services/importAssociation';
 import { createTrackerContext, credentialMaterial, SUPERSEDED } from './services/trackerContext';
-import { heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
+import { attributedTicketReadsForTests, heldTicketReadsForTests, releaseTicketReadsForTests, setTicketFaultsForTests, ticketReadsForTests, type TicketFault } from './api/fakeTicketFaults';
 import { EMPTY_UNSAVED_STATE, normaliseUnsavedState, type QuitChoice, type QuitScope, type UnsavedQuitRequest, type UnsavedState } from '../shared/quitGuard';
 import { createUnsavedStateQuery } from './services/unsavedStateQuery';
 import { generateWorkspaceStandup, getWorkspaceDailyReview, type WorkspaceReportSourceDeps } from './services/workspaceStandup';
@@ -1989,6 +1989,7 @@ export function registerIpc(): void {
         return applicationWriteGate.exclusive(() => svc.decide(operationId, action));
       });
       ipcMain.handle('e2e:getTicketReads', () => ticketReadsForTests());
+      ipcMain.handle('e2e:getAttributedTicketReads', () => attributedTicketReadsForTests());
       ipcMain.handle('e2e:heldTicketReads', () => heldTicketReadsForTests());
       ipcMain.handle('e2e:releaseTicketReads', () => releaseTicketReadsForTests());
       ipcMain.handle('e2e:setTicketFaults', (_e, map: unknown) => setTicketFaultsForTests(map as Record<string, TicketFault> | null));

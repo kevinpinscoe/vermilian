@@ -458,6 +458,51 @@ test.describe('membership is never saved while the project list is unknown', () 
 /** The fake YouTrack's own record of each tracker read, by key and token label (never the value). */
 const ticketReads = () => page.evaluate(() => window.vermilian.debugGetTicketReads!());
 
+/**
+ * The same reads, each with the server it went to and the credential reference its fictional
+ * stand-in token names (VERM-146): a name, never a value.
+ */
+const attributedReads = () => page.evaluate(() => window.vermilian.debugGetAttributedTicketReads!());
+type AttributedRead = Awaited<ReturnType<typeof attributedReads>>[number];
+
+/**
+ * A read Resolving PC makes for itself: its own reference, bound only to its own server. A
+ * switch moves the tracker context before it writes the new choice (VERM-248), so the renderer
+ * can read once more while the stored choice still names Resolving PC; that read is legitimate
+ * and is set aside by what it was made with, never by when it arrived.
+ */
+const ownRead = (r: AttributedRead) => r.tracker === 'youtrack' && r.credentialRef === 'youtrack-pc-good' && r.serverUrl === 'http://e2e.local';
+
+/**
+ * Holds the write of the active-workspace choice (userData/active-workspace.json) until released,
+ * as a slow disk would, so a switch stays between its two context moves (VERM-248). Wrapped in
+ * the main process of the app under test, like holdIpc; `reached` says the write was held.
+ */
+async function holdActiveWorkspaceWrite() {
+  await app.evaluate(() => {
+    type Fsp = Record<string, (...a: unknown[]) => Promise<unknown>>;
+    const fsp = (process as never as { getBuiltinModule(n: string): { promises: Fsp } }).getBuiltinModule('node:fs').promises;
+    const rename = fsp.rename;
+    let open!: () => void;
+    const opened = new Promise<void>((r) => { open = r; });
+    const state = { reached: false, open };
+    (globalThis as never as Record<string, unknown>).__vermActiveWrite = state;
+    fsp.rename = async (from: unknown, to: unknown) => {
+      if (String(to).endsWith('active-workspace.json')) {
+        state.reached = true;
+        fsp.rename = rename;
+        await opened;
+      }
+      return rename.call(fsp, from, to);
+    };
+  });
+  type Held = Record<string, { reached: boolean; open: () => void }>;
+  return {
+    reached: () => app.evaluate(() => (globalThis as never as Held).__vermActiveWrite.reached),
+    release: () => app.evaluate(() => (globalThis as never as Held).__vermActiveWrite.open()),
+  };
+}
+
 /** Overwrites a workspace's article as another computer would (no binding check runs there). */
 async function writeElsewhere(workspaceId: string, change: (d: WorkspaceDocument) => WorkspaceDocument) {
   const articles = await page.evaluate(() => window.vermilian.debugGetWorkspaceArticles!());
@@ -465,6 +510,33 @@ async function writeElsewhere(workspaceId: string, change: (d: WorkspaceDocument
   expect(article, workspaceId).toBeDefined();
   const next = change(JSON.parse(article!.content) as WorkspaceDocument);
   expect(await page.evaluate(([id, c]) => window.vermilian.debugWriteWorkspaceArticle!(id, c), [article!.id, JSON.stringify(next, null, 2)] as const)).toBe(true);
+}
+
+/**
+ * Shows Resolving PC with every start-up read answered, then stores three mismatched
+ * bindings as another computer would (VERM-233).
+ */
+async function settleThenWriteMismatches() {
+  // The renderer reads the active workspace's projects (Resolving PC, bound to its own
+  // server) twice at start-up, both legitimately: once at once, and again when main's
+  // tracker context id arrives, because a list read before the context was known is
+  // dropped (VERM-248). It then reads the board. All of it must have answered before a
+  // test takes its baseline. The id is held until the first list is on screen, so the second
+  // read always comes after the project rows, as it once did on a slow runner (VERM-268); the
+  // board's tickets are read only from the second list, so they show that it is all done.
+  // After this, only a switch away can begin one more of Resolving PC's own reads (ownRead).
+  await holdIpc(app, 'tracker:getContext');
+  await showWorkspace('ws-e2epc1', 'Resolving PC');
+  await expect(tid(page, 'nav-project').first()).toBeVisible();
+  await expect(tid(page, 'ws-issue-row')).toHaveCount(0);
+  await releaseIpc(app, 'tracker:getContext');
+  await expect(tid(page, 'ws-issue-row').first()).toBeVisible();
+
+  // Written by "another computer": a reference bound here to another YouTrack server,
+  // an Anthropic reference, and that other server's YouTrack reference on a Jira workspace.
+  await writeElsewhere('ws-e2epc2', (d) => ({ ...d, backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: 'youtrack-other' } }));
+  await writeElsewhere('ws-e2epc3', (d) => ({ ...d, backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: 'anthropic-e2e' } }));
+  await writeElsewhere('ws-e2epc4', (d) => ({ ...d, backend: { ...(d.backend as Extract<WorkspaceDocument['backend'], { kind: 'jira' }>), credentialRef: 'youtrack-other' } }));
 }
 
 test.describe('A: a tracker credential is bound to its own tracker, checked in the main process', () => {
@@ -523,28 +595,9 @@ test.describe('A: a tracker credential is bound to its own tracker, checked in t
   });
 
   test('a mismatched binding stored elsewhere is refused before any credential is resolved or sent, to YouTrack or Jira', async () => {
-    // The renderer reads the active workspace's projects (Resolving PC, bound to its own
-    // server) twice at start-up, both legitimately: once at once, and again when main's
-    // tracker context id arrives, because a list read before the context was known is
-    // dropped (VERM-248). It then reads the board. All of it must have answered before the
-    // baseline below. The id is held until the first list is on screen, so the second read
-    // always comes after the project rows, as it once did on a slow runner (VERM-268); the
-    // board's tickets are read only from the second list, so they show that it is all done.
-    // Nothing after this point reads with a valid binding.
-    await holdIpc(app, 'tracker:getContext');
-    await showWorkspace('ws-e2epc1', 'Resolving PC');
-    await expect(tid(page, 'nav-project').first()).toBeVisible();
-    await expect(tid(page, 'ws-issue-row')).toHaveCount(0);
-    await releaseIpc(app, 'tracker:getContext');
-    await expect(tid(page, 'ws-issue-row').first()).toBeVisible();
+    await settleThenWriteMismatches();
 
-    // Written by "another computer": a reference bound here to another YouTrack server,
-    // an Anthropic reference, and that other server's YouTrack reference on a Jira workspace.
-    await writeElsewhere('ws-e2epc2', (d) => ({ ...d, backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: 'youtrack-other' } }));
-    await writeElsewhere('ws-e2epc3', (d) => ({ ...d, backend: { kind: 'youtrack', serverUrl: 'http://e2e.local', credentialRef: 'anthropic-e2e' } }));
-    await writeElsewhere('ws-e2epc4', (d) => ({ ...d, backend: { ...(d.backend as Extract<WorkspaceDocument['backend'], { kind: 'jira' }>), credentialRef: 'youtrack-other' } }));
-
-    const before = (await ticketReads()).length;
+    const before = (await attributedReads()).length;
     for (const [id, ref, says] of [['ws-e2epc2', 'youtrack-other', 'http://other.e2e.local'], ['ws-e2epc3', 'anthropic-e2e', 'Anthropic']] as const) {
       await activate(id);
       const f = await projectsFailure();
@@ -557,8 +610,9 @@ test.describe('A: a tracker credential is bound to its own tracker, checked in t
     // Its owner on the other server is now refused too: the reference is bound here to other trackers as well, so it fails closed.
     await activate('ws-e2epc6');
     expect(await projectsFailure()).toMatchObject({ cause: 'credential', credential: { kind: 'binding', credentialRef: 'youtrack-other' }, message: expect.stringContaining('Jira https://example.atlassian.net') });
-    // No tracker read was made with any of them.
-    expect((await ticketReads()).slice(before)).toEqual([]);
+    // No tracker read was made with any of them. Only Resolving PC's own reads, made with its own
+    // reference to its own server, are set aside: one can begin during the first switch (VERM-146).
+    expect((await attributedReads()).slice(before).filter((r) => !ownRead(r))).toEqual([]);
 
     // The banner names it as a binding, offers another reference, and no token entry.
     await showWorkspace('ws-e2epc2', 'Unbound PC');
@@ -567,9 +621,45 @@ test.describe('A: a tracker credential is bound to its own tracker, checked in t
     await expect(banner.locator('[data-testid="tracker-reconnect-token"]')).toHaveCount(0);
     await expect(banner.locator('[data-testid="tracker-reconnect-bind"]')).toBeVisible();
 
-    // Positive control: a workspace whose reference is bound only to its own server still reads.
+    // Positive control: a workspace whose reference is bound only to its own server still reads,
+    // and the read is attributed to that reference and server.
     await activate('ws-e2epc1');
     expect(await projectsFailure()).toBe('listed');
+    expect((await attributedReads()).filter((r) => r.key === 'projects:list').at(-1)).toEqual({ tracker: 'youtrack', key: 'projects:list', token: 'other', credentialRef: 'youtrack-pc-good', serverUrl: 'http://e2e.local' });
+  });
+
+  test('a read that begins while a switch is being written is the previous workspace\'s own, never one with a mismatched reference (VERM-146)', async () => {
+    await settleThenWriteMismatches();
+    const before = (await attributedReads()).length;
+
+    // The switch moves the tracker context, then writes the choice; the write is held between the
+    // two, as a slow disk would (the main CI failure of d607fc0). The renderer reads the project
+    // list again at the first move, while the stored choice still names Resolving PC.
+    const write = await holdActiveWorkspaceWrite();
+    const switching = page.evaluate(() => window.vermilian.setActiveWorkspace('ws-e2epc2'));
+    await expect.poll(async () => (await attributedReads()).slice(before).some((r) => r.key === 'projects:list')).toBe(true);
+    expect(await write.reached()).toBe(true);
+    const during = (await attributedReads()).slice(before);
+    // That read is legitimate: Resolving PC's own reference, sent to its own server, and nothing else.
+    expect(during.find((r) => r.key === 'projects:list')).toEqual({ tracker: 'youtrack', key: 'projects:list', token: 'other', credentialRef: 'youtrack-pc-good', serverUrl: 'http://e2e.local' });
+    expect(during.filter((r) => !ownRead(r))).toEqual([]);
+    await write.release();
+    expect((await switching).ok).toBe(true);
+
+    // Once the switch is written, the mismatched reference is refused, and nothing is ever sent with
+    // it or with any reference but Resolving PC's own.
+    const f = await projectsFailure();
+    expect(f).toMatchObject({ cause: 'credential', credential: { kind: 'binding', credentialRef: 'youtrack-other', workspaceId: 'ws-e2epc2' } });
+    await activate('ws-e2epc6');
+    expect(await projectsFailure()).toMatchObject({ cause: 'credential', credential: { kind: 'binding', credentialRef: 'youtrack-other' } });
+    const after = (await attributedReads()).slice(before);
+    expect(after.filter((r) => !ownRead(r))).toEqual([]);
+    expect(after.filter((r) => r.credentialRef === 'youtrack-other' || r.credentialRef === 'anthropic-e2e')).toEqual([]);
+
+    // Positive control: Resolving PC still reads, attributed to its own reference and server.
+    await activate('ws-e2epc1');
+    expect(await projectsFailure()).toBe('listed');
+    expect((await attributedReads()).filter((r) => r.key === 'projects:list').at(-1)).toEqual({ tracker: 'youtrack', key: 'projects:list', token: 'other', credentialRef: 'youtrack-pc-good', serverUrl: 'http://e2e.local' });
   });
 });
 
